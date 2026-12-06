@@ -1114,6 +1114,8 @@ impl<P: Program> App<P> {
         self.renderer.resize(viewport.w as u32, viewport.h as u32);
         self.layout_cache.clear();
         self.retained = Retained::default();
+        self.last_root_hash = None;
+        self.hit_index_valid = false;
         self.deps.clear();
     }
 
@@ -1236,7 +1238,7 @@ impl<P: Program> App<P> {
         // avoided. The hash covers untracked model reads; signal deps are
         // still recorded for diagnostics.
         let root_hash = hash_subtree(&mut self.arena, root);
-        let hover_now = self.hover_at(input.mouse, &self.retained, true);
+        let hover_now = self.hover_at(input.mouse);
         let hover_changed = hover_now != self.last_hover;
         let identical = self.last_root_hash == Some(root_hash);
         // Active motion springs and externally requested repaints must also
@@ -1252,6 +1254,7 @@ impl<P: Program> App<P> {
             && identical
             && !motions_active
             && self.pending_force.is_empty()
+            && forced.is_empty()
         {
             self.deps = deps;
             self.stats.skipped_frames += 1;
@@ -1355,7 +1358,7 @@ impl<P: Program> App<P> {
         }
 
         let mut damage = diff(&self.retained, &self.new_rects, &self.new_hashes);
-        let mut forced_all = forced.clone();
+        let mut forced_all = forced;
         forced_all.append(&mut self.pending_force);
         for id in &forced_all {
             if let Some(r) = self.new_rects.get(id) {
@@ -1371,15 +1374,11 @@ impl<P: Program> App<P> {
                     damage.add(*r);
                 }
             }
-            let new_hover = self.hover_at(
+            let new_hover = Self::hover_in_order(
                 input.mouse,
-                &Retained {
-                    rects: self.new_rects.clone(),
-                    hashes: self.new_hashes.clone(),
-                    info: self.new_info.clone(),
-                    order: self.new_order.clone(),
-                },
-                false,
+                &self.new_order,
+                &self.new_rects,
+                &self.new_info,
             );
             if let Some(id) = new_hover {
                 if let Some(r) = self.new_rects.get(&id) {
@@ -1501,32 +1500,30 @@ impl<P: Program> App<P> {
         out
     }
 
-    fn hover_at(
-        &self,
-        mouse: Option<Point>,
-        retained: &Retained,
-        use_index: bool,
-    ) -> Option<NodeId> {
+    fn hover_at(&self, mouse: Option<Point>) -> Option<NodeId> {
         let m = mouse?;
-        if use_index && self.hit_index_valid && retained.order.len() > 256 {
+        let retained = &self.retained;
+        if self.hit_index_valid && retained.order.len() > 256 {
             return self
                 .hit_index
                 .query(m, &retained.rects)
                 .into_iter()
                 .find(|id| retained.info.get(id).map(|(k, _)| *k) == Some(Kind::Button));
         }
-        for &id in retained.order.iter().rev() {
-            if let Some(&(kind, _)) = retained.info.get(&id) {
-                if kind == Kind::Button {
-                    if let Some(r) = retained.rects.get(&id) {
-                        if r.contains(m) {
-                            return Some(id);
-                        }
-                    }
-                }
-            }
-        }
-        None
+        Self::hover_in_order(mouse, &retained.order, &retained.rects, &retained.info)
+    }
+
+    fn hover_in_order(
+        mouse: Option<Point>,
+        order: &[NodeId],
+        rects: &FastMap<NodeId, Rect>,
+        info: &FastMap<NodeId, (Kind, InternId)>,
+    ) -> Option<NodeId> {
+        let m = mouse?;
+        order.iter().rev().copied().find(|id| {
+            info.get(id).is_some_and(|(kind, _)| *kind == Kind::Button)
+                && rects.get(id).is_some_and(|rect| rect.contains(m))
+        })
     }
 
     // -- queries (hit-testing, automation, tests, screenshots)
