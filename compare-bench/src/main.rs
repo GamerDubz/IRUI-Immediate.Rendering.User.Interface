@@ -148,18 +148,20 @@ enum IcedMsg {
     None,
 }
 
-fn iced_view(tick: u64) -> iced::Element<'static, IcedMsg> {
-    use iced::widget::{button, row, text, Column, Space};
+type IcedElement<'a> = iced_core::Element<'a, IcedMsg, iced_core::Theme, iced_tiny_skia::Renderer>;
+
+fn iced_view(tick: u64) -> IcedElement<'static> {
+    use iced_widget::{button, row, text, Column, Space};
     let mut col = Column::new()
         .push(text(format!("frame tick {tick}")))
         .spacing(4)
         .padding(10);
     for i in 0..60 {
-        let r: iced::Element<'_, IcedMsg> = row![
+        let r: IcedElement<'_> = row![
             text(format!("row {i}")),
             button("open"),
             text("ready"),
-            Space::new().width(iced::Length::Fill),
+            Space::new().width(iced_core::Length::Fill),
         ]
         .into();
         col = col.push(r);
