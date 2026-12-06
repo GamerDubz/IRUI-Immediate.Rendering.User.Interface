@@ -1234,26 +1234,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fusion-compare-bench"
-version = "0.1.0"
-dependencies = [
- "egui",
- "fusion-ui",
- "iced_core",
- "iced_graphics",
- "iced_renderer",
- "iced_tiny_skia",
- "iced_widget",
- "slint",
- "slint-build",
- "tiny-skia 0.11.4",
-]
-
-[[package]]
-name = "fusion-ui"
-version = "0.1.0"
-
-[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4498,6 +4478,26 @@ name = "unty"
 version = "0.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
+
+[[package]]
+name = "unui"
+version = "0.1.0"
+
+[[package]]
+name = "unui-compare-bench"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "iced_core",
+ "iced_graphics",
+ "iced_renderer",
+ "iced_tiny_skia",
+ "iced_widget",
+ "slint",
+ "slint-build",
+ "tiny-skia 0.11.4",
+ "unui",
+]
 
 [[package]]
 name = "url"
