@@ -11,7 +11,7 @@
 //! fusion render [path]    render the demo counter scene to a PPM
 //!                          (default: fusion.ppm) and print frame stats
 //! fusion mcp              serve MCP tools over stdio (initialize,
-//!                          tools/list, tools/call, ping)
+//!                          tools/list, tools/call, ping; read-only)
 //! ```
 
 use fusion_ui::*;
@@ -67,14 +67,6 @@ fn tool_scene_texts() -> String {
     let mut out = app.scene_texts().join("\n");
     out.push_str(&format!("\n---\n{}", stats_line(&app)));
     out
-}
-
-fn tool_render(path: &str) -> String {
-    let app = demo_app();
-    match app.write_ppm(path) {
-        Ok(()) => format!("wrote {path}\n{}", stats_line(&app)),
-        Err(e) => format!("error writing {path}: {e}"),
-    }
 }
 
 // ------------------------------------------------------------ minimal JSON
@@ -176,7 +168,7 @@ fn text_content(text: &str) -> String {
 }
 
 // Single-line: MCP stdio framing is newline-delimited.
-const TOOLS_JSON: &str = r#"{"tools":[{"name":"fusion_version","description":"Print the fusion-ui crate version.","inputSchema":{"type":"object","properties":{}}},{"name":"fusion_features","description":"List cargo features compiled into the fusion binary.","inputSchema":{"type":"object","properties":{}}},{"name":"fusion_scene_texts","description":"Render the built-in demo counter scene headlessly and return its texts plus frame stats.","inputSchema":{"type":"object","properties":{}}},{"name":"fusion_render","description":"Render the built-in demo counter scene to a PPM file.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Output PPM path (default fusion.ppm)."}}}}]}"#;
+const TOOLS_JSON: &str = r#"{"tools":[{"name":"fusion_version","description":"Print the fusion-ui crate version.","inputSchema":{"type":"object","properties":{}}},{"name":"fusion_features","description":"List cargo features compiled into the fusion binary.","inputSchema":{"type":"object","properties":{}}},{"name":"fusion_scene_texts","description":"Render the built-in demo counter scene headlessly and return its texts plus frame stats.","inputSchema":{"type":"object","properties":{}}}]}"#;
 
 /// Handle one JSON-RPC line; returns the response line, if any (notifications
 /// get none).
@@ -198,11 +190,6 @@ fn handle_line(line: &str) -> Option<String> {
                 "fusion_version" => tool_version(),
                 "fusion_features" => tool_features(),
                 "fusion_scene_texts" => tool_scene_texts(),
-                "fusion_render" => {
-                    let path =
-                        string_field(line, "path").unwrap_or_else(|| "fusion.ppm".to_string());
-                    tool_render(&path)
-                }
                 other => return respond(rpc_error(&id, -32602, &format!("unknown tool: {other}"))),
             };
             respond(rpc_result(&id, &text_content(&text)))
