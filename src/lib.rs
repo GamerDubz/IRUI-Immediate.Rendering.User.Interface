@@ -154,6 +154,8 @@ pub use tree::{
 };
 #[cfg(feature = "persistent-arena")]
 pub use tree::{build_scene_persistent, PrevScene};
-pub use ui::{App, BoundValue, FrameInput, FrameStats, Program, Stats, TestHarness, Ui, ROOT_ID};
+pub use ui::{
+    App, BoundValue, FlightRecord, FrameInput, FrameStats, Program, Stats, TestHarness, Ui, ROOT_ID,
+};
 #[cfg(feature = "vello-cpu")]
 pub use vello_backend::VelloCpuDevice;
