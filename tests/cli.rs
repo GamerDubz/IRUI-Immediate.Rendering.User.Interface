@@ -30,7 +30,7 @@ fn cli_version_and_features() {
 }
 
 #[test]
-fn mcp_stdio_initialize_list_and_call() {
+fn mcp_stdio_only_exposes_read_only_tools() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fusion"))
         .arg("mcp")
         .stdin(Stdio::piped())
@@ -44,6 +44,7 @@ fn mcp_stdio_initialize_list_and_call() {
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fusion_version","arguments":{}}}"#,
         r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fusion_scene_texts","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fusion_render","arguments":{}}}"#,
     ] {
         writeln!(stdin, "{line}").expect("write request");
     }
@@ -52,10 +53,10 @@ fn mcp_stdio_initialize_list_and_call() {
     assert!(out.status.success(), "mcp exit: {:?}", out.status);
     let text = String::from_utf8_lossy(&out.stdout);
 
-    // 4 responses (the notification gets none), ids echoed in order.
+    // Five responses (the notification gets none), ids echoed in order.
     let responses: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(responses.len(), 4, "responses: {text}");
-    for (resp, id) in responses.iter().zip([1, 2, 3, 4]) {
+    assert_eq!(responses.len(), 5, "responses: {text}");
+    for (resp, id) in responses.iter().zip([1, 2, 3, 4, 5]) {
         assert!(
             resp.contains(&format!("\"id\":{id}")),
             "response for id {id}: {resp}"
@@ -65,8 +66,33 @@ fn mcp_stdio_initialize_list_and_call() {
         text.contains("\"protocolVersion\":\"2024-11-05\""),
         "{text}"
     );
+    assert!(!responses[1].contains("fusion_render"), "{}", responses[1]);
+    assert!(
+        responses[4].contains(r#""code":-32602"#),
+        "{}",
+        responses[4]
+    );
     assert!(text.contains("fusion_version"), "{text}");
     assert!(text.contains("fusion_scene_texts"), "{text}");
     assert!(text.contains("count: 0"), "demo scene texts: {text}");
     assert!(text.contains("fusion-ui"), "version tool result: {text}");
+}
+
+#[test]
+fn cli_can_render_to_an_explicit_output_path() {
+    let dir = std::env::temp_dir().join(format!(
+        "fusion-cli-render-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("preview.ppm");
+    let out = fusion(&["render", path.to_str().unwrap()]);
+    let preview = std::fs::read(&path);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    assert!(preview.unwrap().starts_with(b"P6\n400 300\n255\n"));
 }
