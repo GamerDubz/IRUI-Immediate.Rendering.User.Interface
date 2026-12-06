@@ -30,7 +30,7 @@ pub struct VelloDevice {
 
 fn target_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("fusion-vello-target"),
+        label: Some("unui-vello-target"),
         size: wgpu::Extent3d {
             width,
             height,
@@ -106,7 +106,7 @@ impl VelloDevice {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .map_err(|e| format!("request_adapter failed: {e:?}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("fusion-vello"),
+            label: Some("unui-vello"),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::default(),
@@ -181,7 +181,7 @@ impl VelloDevice {
             })
             .ok_or("no non-srgb surface format for vello blit")?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("fusion-vello"),
+            label: Some("unui-vello"),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::default(),
@@ -241,7 +241,7 @@ impl VelloDevice {
                 let mut enc = self
                     .device
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("fusion-vello-blit"),
+                        label: Some("unui-vello-blit"),
                     });
                 blitter.copy(&self.device, &mut enc, src, &view);
                 self.queue.submit(Some(enc.finish()));
@@ -267,7 +267,7 @@ impl VelloDevice {
         let (w, h) = (self.width, self.height);
         let row_pitch = (w * 4).div_ceil(256) * 256;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("fusion-vello-readback"),
+            label: Some("unui-vello-readback"),
             size: (row_pitch * h) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
@@ -275,7 +275,7 @@ impl VelloDevice {
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("fusion-vello-copy"),
+                label: Some("unui-vello-copy"),
             });
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -369,7 +369,7 @@ impl GpuDevice for VelloDevice {
                 DisplayItem::Text(t) => {
                     let Some(sys) = &self.text else {
                         if self.frames == 0 {
-                            eprintln!("fusion vello: Text items present but no text system installed (VelloDevice::set_text_system) - text skipped");
+                            eprintln!("unui vello: Text items present but no text system installed (VelloDevice::set_text_system) - text skipped");
                         }
                         continue;
                     };
@@ -407,7 +407,7 @@ impl GpuDevice for VelloDevice {
             self.renderer
                 .render_to_texture(&self.device, &self.queue, &scene, &view, &params)
         {
-            eprintln!("fusion vello: render failed: {e:?}");
+            eprintln!("unui vello: render failed: {e:?}");
             return;
         }
         if self.surface.is_some() {
