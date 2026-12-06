@@ -29,6 +29,27 @@ the resulting binaries. Work counts matched. A separate deterministic
 counters where both implementations were defined. These numbers do not
 measure shaped text, actual display present, or a physical GPU.
 
+## Linux comparison: headless 60-row workload
+
+Three pinned release process runs of `compare-bench` on the same type of
+cloud host, 900×700. Each value is the range of process medians.
+The benchmark checks that Slint really paints nonempty damage on every tick.
+
+| Framework and timed scope | µs/frame |
+|---|---:|
+| Fusion: view, layout, damage and CPU paint | 98.4–103.0 |
+| Fusion: unchanged view, skipping layout and paint | 46.0–54.4 |
+| egui 0.38: layout, shapes and tessellation; no GPU draw | 234.7–262.3 |
+| Slint 1.19: software paint to a buffer; no presentation | 202.4–205.1 |
+| Iced 0.14: view construction only; no layout or paint | 15.9–16.8 |
+| Iced 0.14: hand-driven software-frame approximation | 36,994–57,841 |
+
+Fusion was faster than these egui and Slint timings for this workload.
+They do not represent identical rendering work or all workloads. The Iced
+manual driver is not an Iced application runtime and its whole-frame
+number must not be used for a speed-up claim. No GPUI, CPUI, physical GPU,
+or platform presentation comparison was run here.
+
 ## Fusion frame costs — `examples/bench.rs`
 
 303-node tree (tick label + 60 rows × label/button/label/spacer), 900×700.
