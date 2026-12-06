@@ -7,13 +7,18 @@ are cited as theirs and never mixed into Fusion rows.
 
 ## Fusion frame costs — `examples/bench.rs`
 
-303-node tree (tick label + 60 rows × label/button/label/spacer), 900×700:
+303-node tree (tick label + 60 rows × label/button/label/spacer), 900×700.
+Last measured 2026-12-06 with `/perf-run` (5 runs; 2000/2000/500 frames
+per regime; Ryzen 5 2600, GTX 1070, Windows 11, rustc 1.99.0, release with
+fat LTO). The ranges cover the min to max across those runs, and the
+median is in brackets. The spread between runs is wide (up to ~60%), so
+treat the low end as the uncontended cost.
 
 | Regime | µs/frame | Notes |
 |---|---|---|
-| Idle (identical view → skipped) | ~25–45 | View rebuild + hash only; dominated by the bench app's own `format!` calls |
-| Signal tick (one label changes) | ~300–350 | Full pipeline incl. CPU paint of damaged label line |
-| Structural churn (every label changes) | ~3,000–3,300 | Worst case: every row re-interns/re-measures |
+| Idle (identical view → skipped) | 40–76 (48) | View rebuild + hash only; dominated by the bench app's own `format!` calls |
+| Signal tick (one label changes) | 343–540 (444) | Full pipeline incl. CPU paint of damaged label line |
+| Structural churn (every label changes) | 1,767–2,822 (2,207) | Worst case: every row re-interns/re-measures. Earlier runs recorded ~3,000–3,300; current code measures lower |
 
 Cache effectiveness over a mixed run: layout-cache hit rate 86.0%,
 text-cache hit rate 86.6%. Interned strings are bounded by distinct texts
@@ -23,9 +28,10 @@ expected and documented; steady-state apps reuse the same strings).
 ### Large-tree ceiling — `examples/bench_large.rs`
 
 Flat column of 10,000 labels (10,003 nodes, deliberately *unvirtualized*),
-900×4000 viewport: idle (view+hash, skipped) **2.75ms/frame** (dominated by
-the view's 10k `format!` allocations), tick frame (full layout + scene
-rebuild + CPU paint) **18.9ms/frame** — over a 60fps budget. This is the
+600×4000 viewport, 5 runs on 2026-12-06: idle (view+hash, skipped)
+**2.51–3.13ms/frame** (median 2.76, dominated by the view's 10k `format!`
+allocations), tick frame (full layout + scene rebuild + CPU paint)
+**18.1–24.5ms/frame** (median 20.1) — over a 60fps budget. This is the
 measured ceiling that justifies the mitigations Fusion already has
 (`ui.virtual_list` renders a viewport of the 10k, `ui.memo` skips unchanged
 subtrees entirely) and sets the trigger for a persistent-arena prototype
