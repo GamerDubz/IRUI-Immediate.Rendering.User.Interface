@@ -1,0 +1,9 @@
+# Store and check out text as LF on every platform, so rustfmt output and
+# diffs are byte-identical whatever core.autocrlf a contributor has.
+* text=auto eol=lf
+
+# Shell scripts must stay LF or bash fails on \r.
+*.sh text eol=lf
+
+*.png binary
+*.ppm binary
