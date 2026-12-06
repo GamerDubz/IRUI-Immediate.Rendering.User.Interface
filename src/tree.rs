@@ -1,0 +1,1334 @@
+//! Retained element tree (arena + sibling linked lists, no per-node allocation),
+//! single-pass flex layout with a structural-hash cache, frame diffing into
+//! damage rects, and scene building (GPUI's "elements -> scene" step).
+
+use crate::core::*;
+use crate::render::{DisplayItem, TextItem};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Container,
+    Label,
+    Button,
+    TextInput,
+    Checkbox,
+    Slider,
+    Image,
+    /// User widget supplied through the `CustomWidget` trait (see `extend`).
+    Custom,
+}
+
+/// A widget from another toolkit (Floem/Xilem-style custom view) hosted inside
+/// Fusion's tree: it measures itself, paints into the shared scene, and
+/// receives pointer events. Implementations are recreated by the view each
+/// frame (immediate mode) and registered by node id for layout/paint.
+pub trait CustomWidget: 'static {
+    fn measure(&self, avail: Size) -> Size;
+    fn paint(&self, rect: Rect, out: &mut Vec<DisplayItem>);
+    /// Return true if consumed. `clicked` is a press edge inside `rect`
+    /// (from last frame's layout, like every other widget). Once pressed,
+    /// the widget captures the pointer: subsequent `dragging` events are
+    /// delivered even outside `rect`, ending with `released`.
+    fn on_event(&self, rect: Rect, ev: &WidgetEvent) -> bool {
+        let _ = (rect, ev);
+        false
+    }
+    /// Repaint-request protocol: change this value when internal state that
+    /// affects painting changes. It is mixed into the node's own-hash, so
+    /// diffing damages the widget exactly when the key changes.
+    fn damage_key(&self) -> u64 {
+        0
+    }
+    /// Optional accessibility description; without it screen readers see a
+    /// blank custom control.
+    fn accessibility(&self) -> Option<AccessInfo> {
+        None
+    }
+    /// Whether this widget participates in keyboard focus (Tab cycling,
+    /// click-to-focus, gated editing like the built-in text widgets).
+    fn focusable(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccessInfo {
+    pub role: AccessRole,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessRole {
+    Button,
+    Slider,
+    TextInput,
+    Text,
+    Generic,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WidgetEvent {
+    pub mouse: Option<Point>,
+    pub clicked: bool,
+    pub dragging: bool,
+    pub released: bool,
+}
+
+pub type WidgetRegistry = FastMap<NodeId, Box<dyn CustomWidget>>;
+
+#[derive(Debug, Clone)]
+pub struct Node {
+    pub id: NodeId,
+    pub kind: Kind,
+    pub text: InternId,
+    /// Slider position 0..1; otherwise unused.
+    pub value: f64,
+    pub checked: bool,
+    pub style: Style,
+    pub first_child: Option<usize>,
+    pub last_child: Option<usize>,
+    pub next_sibling: Option<usize>,
+    pub child_count: u32,
+    /// Structural hash of this subtree, filled by `hash_subtree` each frame.
+    pub hash: u64,
+    /// Hash of this node's own fields only (no children). This is what frame
+    /// diffing compares: a changed leaf damages itself, not every ancestor.
+    pub own_hash: u64,
+    /// `CustomWidget::damage_key` snapshot (0 for built-in widgets), mixed
+    /// into `own_hash`.
+    pub custom_hash: u64,
+    /// Motion key for frame-to-frame rect interpolation (0 = static).
+    /// See `Ui::motion`.
+    pub motion_key: u64,
+}
+impl Node {
+    pub fn new(id: NodeId, kind: Kind) -> Self {
+        Self {
+            id,
+            kind,
+            text: InternId(0),
+            value: 0.0,
+            checked: false,
+            style: Style::default(),
+            first_child: None,
+            last_child: None,
+            next_sibling: None,
+            child_count: 0,
+            hash: 0,
+            own_hash: 0,
+            custom_hash: 0,
+            motion_key: 0,
+        }
+    }
+}
+
+/// One node of the live accessibility tree (`App::accessibility_tree`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccessNode {
+    pub id: NodeId,
+    pub parent: Option<NodeId>,
+    pub role: AccessRole,
+    pub label: String,
+    pub rect: Rect,
+    pub focused: bool,
+}
+
+/// Snapshot a subtree as a standalone template (links remapped to template
+/// indices, root's `next_sibling` cleared) for `Ui::memo` cloning.
+pub fn capture_subtree(arena: &Arena<Node>, root: usize) -> Vec<Node> {
+    fn visit(
+        arena: &Arena<Node>,
+        idx: usize,
+        map: &mut FastMap<usize, usize>,
+        out: &mut Vec<Node>,
+    ) {
+        let new_idx = out.len();
+        map.insert(idx, new_idx);
+        out.push(arena.get(idx).clone());
+        let mut cur = arena.get(idx).first_child;
+        while let Some(c) = cur {
+            visit(arena, c, map, out);
+            cur = arena.get(c).next_sibling;
+        }
+    }
+    let mut map: FastMap<usize, usize> = FastMap::default();
+    let mut out: Vec<Node> = Vec::new();
+    visit(arena, root, &mut map, &mut out);
+    for (&old, &new) in &map {
+        let (fc, lc, ns) = {
+            let n = arena.get(old);
+            (n.first_child, n.last_child, n.next_sibling)
+        };
+        let node = &mut out[new];
+        node.first_child = fc.and_then(|c| map.get(&c).copied());
+        node.last_child = lc.and_then(|c| map.get(&c).copied());
+        node.next_sibling = ns.and_then(|c| map.get(&c).copied());
+    }
+    if let Some(root_node) = out.first_mut() {
+        root_node.next_sibling = None;
+    }
+    out
+}
+
+/// Children of `idx` in order, without mutating the arena.
+pub fn children(arena: &Arena<Node>, idx: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut cur = arena.get(idx).first_child;
+    while let Some(i) = cur {
+        out.push(i);
+        cur = arena.get(i).next_sibling;
+    }
+    out
+}
+
+pub fn hash_subtree(arena: &mut Arena<Node>, idx: usize) -> u64 {
+    let mut h = {
+        let n = arena.get(idx);
+        let mut h = mix_u64(0x2545_f491_4f6c_dd1d, n.id);
+        h = mix_u64(h, n.kind as u64);
+        h = mix_u64(h, n.text.0 as u64);
+        h = mix_u64(h, n.value.to_bits());
+        h = mix_u64(h, n.checked as u64);
+        h = mix_u64(h, n.custom_hash);
+        h = mix_u64(h, n.child_count as u64);
+        mix_u64(h, n.style.hash())
+    };
+    let own = h;
+    let mut cur = arena.get(idx).first_child;
+    while let Some(c) = cur {
+        let next = arena.get(c).next_sibling;
+        let ch = hash_subtree(arena, c);
+        h = mix_u64(h, ch);
+        cur = next;
+    }
+    let node = arena.get_mut(idx);
+    node.hash = h;
+    node.own_hash = own;
+    h
+}
+
+// ---------------------------------------------------------------- layout
+
+#[derive(Default)]
+pub struct LayoutCache {
+    map: FastMap<(u64, u32, u32), Size>,
+    pub hits: u64,
+    pub misses: u64,
+}
+impl LayoutCache {
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+fn leaf_size(
+    node: &Node,
+    interner: &Interner,
+    text: &mut TextCache,
+    customs: Option<&WidgetRegistry>,
+    avail: Size,
+) -> Size {
+    let pad = node.style.padding;
+    let text_size = text
+        .measure_str(interner, node.text, node.style.font_size)
+        .size;
+    let s = match node.kind {
+        Kind::Label => {
+            // Wrap long labels to the available width (height grows).
+            let avail_w = avail.w - pad.horizontal();
+            let ts = if avail_w > 0.0 && text_size.w > avail_w {
+                text.measure_wrapped_str(interner, node.text, node.style.font_size, avail_w)
+            } else {
+                text_size
+            };
+            Size::new(ts.w + pad.horizontal(), ts.h + pad.vertical())
+        }
+        Kind::Button => Size::new(
+            (text_size.w + pad.horizontal()).max(64.0),
+            (text_size.h + pad.vertical()).max(30.0),
+        ),
+        Kind::TextInput => Size::new(
+            (text_size.w + pad.horizontal()).max(140.0),
+            (text_size.h + pad.vertical()).max(30.0),
+        ),
+        Kind::Checkbox => Size::new(
+            18.0 + 6.0 + text_size.w + pad.horizontal(),
+            (18.0f32).max(text_size.h) + pad.vertical(),
+        ),
+        Kind::Slider => Size::new(node.style.width.unwrap_or(160.0), 24.0),
+        Kind::Image => Size::new(
+            node.style.width.unwrap_or(48.0),
+            node.style.height.unwrap_or(48.0),
+        ),
+        Kind::Custom => customs
+            .and_then(|r| r.get(&node.id))
+            .map(|w| w.measure(avail))
+            .unwrap_or(Size::new(48.0, 48.0)),
+        Kind::Container => Size::ZERO,
+    };
+    Size::new(
+        node.style.width.unwrap_or(s.w),
+        node.style.height.unwrap_or(s.h),
+    )
+}
+
+/// intrinsic (border-box, excl. own margin) size. Cached by structural hash.
+pub fn measure(
+    arena: &Arena<Node>,
+    interner: &Interner,
+    text: &mut TextCache,
+    cache: &mut LayoutCache,
+    idx: usize,
+    avail: Size,
+) -> Size {
+    measure_ex(arena, interner, text, cache, idx, avail, None)
+}
+
+/// `measure` with a custom-widget registry (for `Kind::Custom` subtrees).
+#[allow(clippy::too_many_arguments)]
+pub fn measure_ex(
+    arena: &Arena<Node>,
+    interner: &Interner,
+    text: &mut TextCache,
+    cache: &mut LayoutCache,
+    idx: usize,
+    avail: Size,
+    customs: Option<&WidgetRegistry>,
+) -> Size {
+    let node_hash = arena.get(idx).hash;
+    let key = (node_hash, avail.w.to_bits(), avail.h.to_bits());
+    if let Some(&s) = cache.map.get(&key) {
+        cache.hits += 1;
+        return s;
+    }
+    cache.misses += 1;
+    let node = arena.get(idx).clone();
+    let size = if node.kind != Kind::Container {
+        leaf_size(&node, interner, text, customs, avail)
+    } else if let Some(cols) = node.style.grid_cols.filter(|&c| c > 0) {
+        // Equal-track grid measure: width from widest cell, height from rows.
+        let pad = node.style.padding;
+        let n = node.child_count as usize;
+        let rows = n.div_ceil(cols);
+        let mut col_w = 0.0f32;
+        let mut row_hs = vec![0.0f32; rows];
+        let mut cur = node.first_child;
+        let mut i = 0usize;
+        while let Some(c) = cur {
+            cur = arena.get(c).next_sibling;
+            let cs = measure_ex(arena, interner, text, cache, c, avail, customs);
+            let m = arena.get(c).style.margin;
+            col_w = col_w.max(cs.w + m.horizontal());
+            let r = i / cols;
+            row_hs[r] = row_hs[r].max(cs.h + m.vertical());
+            i += 1;
+        }
+        let gap = node.style.gap;
+        let w = cols as f32 * col_w + (cols.saturating_sub(1) as f32) * gap + pad.horizontal();
+        let h = row_hs.iter().sum::<f32>() + (rows.saturating_sub(1) as f32) * gap + pad.vertical();
+        Size::new(
+            node.style.width.unwrap_or(w),
+            node.style.height.unwrap_or(h),
+        )
+    } else {
+        let pad = node.style.padding;
+        let n = node.child_count as usize;
+        let gap_total = if n > 1 {
+            node.style.gap * (n as f32 - 1.0)
+        } else {
+            0.0
+        };
+        let mut main = 0.0f32;
+        let mut cross = 0.0f32;
+        let mut cur = node.first_child;
+        while let Some(c) = cur {
+            cur = arena.get(c).next_sibling;
+            let cs = measure_ex(arena, interner, text, cache, c, avail, customs);
+            let m = arena.get(c).style.margin;
+            let (cm, cc) = match node.style.direction {
+                Direction::Row => (cs.w + m.horizontal(), cs.h + m.vertical()),
+                Direction::Column => (cs.h + m.vertical(), cs.w + m.horizontal()),
+            };
+            main += cm;
+            cross = cross.max(cc);
+        }
+        let (w, h) = match node.style.direction {
+            Direction::Row => (main + gap_total + pad.horizontal(), cross + pad.vertical()),
+            Direction::Column => (cross + pad.horizontal(), main + gap_total + pad.vertical()),
+        };
+        Size::new(
+            node.style.width.unwrap_or(w),
+            node.style.height.unwrap_or(h),
+        )
+    };
+    cache.map.insert(key, size);
+    size
+}
+
+#[cfg(feature = "taffy-layout")]
+fn to_taffy_style(style: &Style, leaf: Option<Size>) -> taffy::Style {
+    use taffy::prelude::*;
+    let mut ts = taffy::Style::default();
+    let dim = |v: Option<f32>| v.map(Dimension::length);
+    ts.display = if style.grid_cols.is_some() {
+        Display::Grid
+    } else {
+        Display::Flex
+    };
+    if let Some(cols) = style.grid_cols {
+        ts.grid_template_columns = vec![
+            GridTemplateComponent::Single(TrackSizingFunction {
+                min: MinTrackSizingFunction::AUTO,
+                max: MaxTrackSizingFunction::fr(1.0),
+            });
+            cols.max(1)
+        ];
+    }
+    ts.flex_direction = match style.direction {
+        Direction::Row => FlexDirection::Row,
+        Direction::Column => FlexDirection::Column,
+    };
+    ts.align_items = match style.align {
+        Align::Start => AlignItems::FLEX_START,
+        Align::Center => AlignItems::CENTER,
+        Align::End => AlignItems::FLEX_END,
+        Align::Stretch => AlignItems::STRETCH,
+    };
+    ts.justify_content = match style.justify {
+        Justify::Start => JustifyContent::FLEX_START,
+        Justify::Center => JustifyContent::CENTER,
+        Justify::End => JustifyContent::FLEX_END,
+        Justify::SpaceBetween => JustifyContent::SPACE_BETWEEN,
+    };
+    ts.gap = Size {
+        width: length(style.gap),
+        height: length(style.gap),
+    };
+    ts.padding = Rect {
+        left: length(style.padding.left),
+        right: length(style.padding.right),
+        top: length(style.padding.top),
+        bottom: length(style.padding.bottom),
+    };
+    ts.margin = Rect {
+        left: length(style.margin.left),
+        right: length(style.margin.right),
+        top: length(style.margin.top),
+        bottom: length(style.margin.bottom),
+    };
+    ts.flex_grow = style.grow;
+    if let Some(s) = leaf {
+        ts.size = Size {
+            width: length(s.w),
+            height: length(s.h),
+        };
+    }
+    if let Some(w) = dim(style.width) {
+        ts.size.width = w;
+    }
+    if let Some(h) = dim(style.height) {
+        ts.size.height = h;
+    }
+    ts
+}
+
+/// Whole-tree arrangement via taffy (feature `taffy-layout`): builds a
+/// TaffyTree mirroring the arena (leaf sizes from our cached measure),
+/// solves once, and writes absolute rects in DFS order.
+#[cfg(feature = "taffy-layout")]
+#[allow(clippy::too_many_arguments)]
+pub fn arrange_taffy(
+    arena: &Arena<Node>,
+    interner: &Interner,
+    text: &mut TextCache,
+    cache: &mut LayoutCache,
+    idx: usize,
+    rect: Rect,
+    rects: &mut FastMap<NodeId, Rect>,
+    order: &mut Vec<NodeId>,
+    customs: Option<&WidgetRegistry>,
+) {
+    use taffy::TaffyTree;
+    fn build(
+        tree: &mut TaffyTree<()>,
+        map: &mut Vec<(taffy::NodeId, NodeId)>,
+        arena: &Arena<Node>,
+        idx: usize,
+        map_root: (usize, Size),
+    ) -> taffy::NodeId {
+        let node = arena.get(idx).clone();
+        let kids = children(arena, idx);
+        // Leaf intrinsic sizes come from the measure callback at solve time
+        // (not baked into the style), so stretch alignment still applies.
+        let mut style = to_taffy_style(&node.style, None);
+        if idx == map_root.0 {
+            // Taffy sizes an auto root to fit-content; our root is the
+            // viewport rect by definition.
+            style.size = taffy::Size {
+                width: taffy::Dimension::length(map_root.1.w),
+                height: taffy::Dimension::length(map_root.1.h),
+            };
+        }
+        let tid = if kids.is_empty() {
+            tree.new_leaf(style).expect("taffy leaf")
+        } else {
+            let child_tids: Vec<taffy::NodeId> = kids
+                .iter()
+                .map(|&c| build(tree, map, arena, c, map_root))
+                .collect();
+            tree.new_with_children(style, &child_tids)
+                .expect("taffy container")
+        };
+        map.push((tid, node.id));
+        tid
+    }
+    fn walk(
+        tree: &TaffyTree<()>,
+        map: &FastMap<taffy::NodeId, NodeId>,
+        tid: taffy::NodeId,
+        parent_abs: Point,
+        rects: &mut FastMap<NodeId, Rect>,
+    ) {
+        let layout = tree.layout(tid).expect("taffy layout");
+        let abs = Point::new(
+            parent_abs.x + layout.location.x,
+            parent_abs.y + layout.location.y,
+        );
+        if let Some(id) = map.get(&tid) {
+            rects.insert(
+                *id,
+                Rect::new(abs.x, abs.y, layout.size.width, layout.size.height),
+            );
+        }
+        for child in tree.children(tid).unwrap_or_default() {
+            walk(tree, map, child, abs, rects);
+        }
+    }
+    // DFS order from the arena itself (paint order).
+    fn dfs(arena: &Arena<Node>, idx: usize, order: &mut Vec<NodeId>) {
+        order.push(arena.get(idx).id);
+        for c in children(arena, idx) {
+            dfs(arena, c, order);
+        }
+    }
+    dfs(arena, idx, order);
+    let mut tree: TaffyTree<()> = TaffyTree::new();
+    let mut pairs: Vec<(taffy::NodeId, NodeId)> = Vec::new();
+    let root_tid = build(
+        &mut tree,
+        &mut pairs,
+        arena,
+        idx,
+        (idx, Size::new(rect.w, rect.h)),
+    );
+    let map: FastMap<taffy::NodeId, NodeId> = pairs.iter().copied().collect();
+    let arena_idx: FastMap<taffy::NodeId, usize> = pairs
+        .iter()
+        .map(|(tid, id)| {
+            let aidx = arena
+                .iter_alive()
+                .find(|(_, n)| n.id == *id)
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            (*tid, aidx)
+        })
+        .collect();
+    let _ = tree.compute_layout_with_measure(
+        root_tid,
+        taffy::Size {
+            width: taffy::AvailableSpace::Definite(rect.w),
+            height: taffy::AvailableSpace::Definite(rect.h),
+        },
+        |input, tid, _ctx, _style| {
+            let known = input.known_dimensions;
+            let available = input.available_space;
+            let fallback = Size::new(rect.w, rect.h);
+            let mut meas = |aidx: usize| {
+                measure_ex(
+                    arena,
+                    interner,
+                    text,
+                    cache,
+                    aidx,
+                    Size::new(
+                        match available.width {
+                            taffy::AvailableSpace::Definite(v) => v,
+                            _ => known.width.unwrap_or(fallback.w),
+                        },
+                        match available.height {
+                            taffy::AvailableSpace::Definite(v) => v,
+                            _ => known.height.unwrap_or(fallback.h),
+                        },
+                    ),
+                    customs,
+                )
+            };
+            let size = match arena_idx.get(&tid) {
+                Some(&aidx) => {
+                    let s = meas(aidx);
+                    taffy::Size {
+                        width: known.width.unwrap_or(s.w),
+                        height: known.height.unwrap_or(s.h),
+                    }
+                }
+                None => taffy::Size {
+                    width: known.width.unwrap_or(fallback.w),
+                    height: known.height.unwrap_or(fallback.h),
+                },
+            };
+            let mut out = taffy::tree::LayoutOutput::HIDDEN;
+            out.size = size;
+            out
+        },
+    );
+    walk(&tree, &map, root_tid, Point::new(rect.x, rect.y), rects);
+}
+
+/// Top-down arrangement. `rects`/`order` (DFS paint order) are rebuilt each
+/// non-skipped frame; measuring is what the cache saves.
+#[allow(clippy::too_many_arguments)] // one arena-view struct would just mirror these
+pub fn arrange(
+    arena: &Arena<Node>,
+    interner: &Interner,
+    text: &mut TextCache,
+    cache: &mut LayoutCache,
+    idx: usize,
+    rect: Rect,
+    rects: &mut FastMap<NodeId, Rect>,
+    order: &mut Vec<NodeId>,
+) {
+    arrange_ex(arena, interner, text, cache, idx, rect, rects, order, None)
+}
+
+/// `arrange` with a custom-widget registry (for `Kind::Custom` subtrees).
+#[allow(clippy::too_many_arguments)]
+pub fn arrange_ex(
+    arena: &Arena<Node>,
+    interner: &Interner,
+    text: &mut TextCache,
+    cache: &mut LayoutCache,
+    idx: usize,
+    rect: Rect,
+    rects: &mut FastMap<NodeId, Rect>,
+    order: &mut Vec<NodeId>,
+    customs: Option<&WidgetRegistry>,
+) {
+    let node = arena.get(idx).clone();
+    rects.insert(node.id, rect);
+    order.push(node.id);
+    if node.kind != Kind::Container {
+        return;
+    }
+    let pad = node.style.padding;
+    let content = Rect::new(
+        rect.x + pad.left,
+        rect.y + pad.top,
+        (rect.w - pad.horizontal()).max(0.0),
+        (rect.h - pad.vertical()).max(0.0),
+    );
+    let n_kids = node.child_count as usize;
+    if n_kids == 0 {
+        return;
+    }
+    if let Some(cols) = node.style.grid_cols.filter(|&c| c > 0) {
+        let gap = node.style.gap;
+        let cell_w = ((content.w - (cols - 1) as f32 * gap) / cols as f32).max(0.0);
+        let kids = children(arena, idx);
+        let sizes: Vec<Size> = kids
+            .iter()
+            .map(|&c| {
+                measure_ex(
+                    arena,
+                    interner,
+                    text,
+                    cache,
+                    c,
+                    Size::new(cell_w, content.h),
+                    customs,
+                )
+            })
+            .collect();
+        let mut y = content.y;
+        for (row, chunk) in sizes.chunks(cols).enumerate() {
+            let row_h = chunk.iter().map(|s| s.h).fold(0.0f32, f32::max);
+            for (col, cs) in chunk.iter().enumerate() {
+                let cc = kids[row * cols + col];
+                let m = arena.get(cc).style.margin;
+                let w = match node.style.align {
+                    Align::Stretch => (cell_w - m.horizontal()).max(0.0),
+                    _ => cs.w.min(cell_w),
+                };
+                let child_rect = Rect::new(
+                    content.x + col as f32 * (cell_w + gap) + m.left,
+                    y + m.top,
+                    w,
+                    cs.h,
+                );
+                arrange_ex(
+                    arena, interner, text, cache, cc, child_rect, rects, order, customs,
+                );
+            }
+            y += row_h + gap;
+        }
+        return;
+    }
+    let is_row = node.style.direction == Direction::Row;
+    let content_main = if is_row { content.w } else { content.h };
+    let content_cross = if is_row { content.h } else { content.w };
+    let gap_total = if n_kids > 1 {
+        node.style.gap * (n_kids as f32 - 1.0)
+    } else {
+        0.0
+    };
+
+    // Measure children, distribute leftover main-axis space to `grow`.
+    let mut sizes: Vec<Size> = Vec::with_capacity(n_kids);
+    let mut fixed_main = 0.0f32;
+    let mut total_grow = 0.0f32;
+    let mut cur = node.first_child;
+    while let Some(c) = cur {
+        cur = arena.get(c).next_sibling;
+        let cs = measure_ex(
+            arena,
+            interner,
+            text,
+            cache,
+            c,
+            content_main.size(content_cross),
+            customs,
+        );
+        sizes.push(cs);
+        let m = arena.get(c).style.margin;
+        fixed_main += if is_row {
+            cs.w + m.horizontal()
+        } else {
+            cs.h + m.vertical()
+        };
+        total_grow += arena.get(c).style.grow.max(0.0);
+    }
+    let leftover = (content_main - fixed_main - gap_total).max(0.0);
+    let mut used_main = fixed_main + gap_total;
+    if total_grow > 0.0 {
+        let mut i = 0usize;
+        let mut cur = node.first_child;
+        while let Some(c) = cur {
+            cur = arena.get(c).next_sibling;
+            let g = arena.get(c).style.grow.max(0.0);
+            if g > 0.0 {
+                let extra = leftover * g / total_grow;
+                if is_row {
+                    sizes[i].w += extra
+                } else {
+                    sizes[i].h += extra
+                }
+            }
+            i += 1;
+        }
+        used_main = content_main;
+    }
+    let free = (content_main - used_main).max(0.0);
+    let (mut cursor, spread_gap) = match node.style.justify {
+        Justify::Start => (0.0f32, 0.0f32),
+        Justify::Center => (free / 2.0, 0.0),
+        Justify::End => (free, 0.0),
+        Justify::SpaceBetween => {
+            let g = if n_kids > 1 {
+                free / (n_kids as f32 - 1.0)
+            } else {
+                0.0
+            };
+            (0.0, g)
+        }
+    };
+
+    let mut i = 0usize;
+    let mut cur = node.first_child;
+    while let Some(c) = cur {
+        cur = arena.get(c).next_sibling;
+        let child = arena.get(c).clone();
+        let m = child.style.margin;
+        let mut cs = sizes[i];
+        let (m_main_start, m_cross_start, m_main, m_cross) = if is_row {
+            (m.left, m.top, m.horizontal(), m.vertical())
+        } else {
+            (m.top, m.left, m.vertical(), m.horizontal())
+        };
+        // Cross axis: stretch fills unless an explicit cross size is set
+        // (CSS semantics, matching the taffy backend); otherwise measured.
+        let cross_avail = (content_cross - m_cross).max(0.0);
+        let explicit_cross = if is_row {
+            child.style.height
+        } else {
+            child.style.width
+        };
+        let child_cross = match node.style.align {
+            Align::Stretch => explicit_cross.map_or(cross_avail, |v| v.min(cross_avail)),
+            _ => {
+                let measured = if is_row { cs.h } else { cs.w };
+                measured.min(cross_avail)
+            }
+        };
+        if is_row {
+            cs.h = child_cross
+        } else {
+            cs.w = child_cross
+        }
+        let cross_off = match node.style.align {
+            Align::Start | Align::Stretch => 0.0,
+            Align::Center => (cross_avail - child_cross) / 2.0,
+            Align::End => cross_avail - child_cross,
+        };
+        let main_pos = cursor + m_main_start;
+        let child_rect = if is_row {
+            Rect::new(
+                content.x + main_pos,
+                content.y + m_cross_start + cross_off,
+                cs.w,
+                cs.h,
+            )
+        } else {
+            Rect::new(
+                content.x + m_cross_start + cross_off,
+                content.y + main_pos,
+                cs.w,
+                cs.h,
+            )
+        };
+        arrange_ex(
+            arena, interner, text, cache, c, child_rect, rects, order, customs,
+        );
+        let child_main = if is_row { cs.w + m_main } else { cs.h + m_main };
+        cursor += child_main + node.style.gap + spread_gap;
+        i += 1;
+    }
+}
+
+trait SizeExt {
+    fn size(self, cross: f32) -> Size;
+}
+impl SizeExt for f32 {
+    fn size(self, cross: f32) -> Size {
+        Size::new(self, cross)
+    }
+}
+
+// ---------------------------------------------------------------- retained diff / damage
+
+#[derive(Default, Clone)]
+pub struct Damage {
+    pub rects: Vec<Rect>,
+}
+impl Damage {
+    pub fn add(&mut self, r: Rect) {
+        if r.is_empty() {
+            return;
+        }
+        // Coalesce overlapping rects; collapse to one bounding rect if fragmented.
+        for existing in self.rects.iter_mut() {
+            if existing.intersect(r.inflate(1.0)).area() > 0.0 || existing.intersect(r).area() > 0.0
+            {
+                *existing = existing.union(r);
+                return;
+            }
+        }
+        self.rects.push(r);
+        if self.rects.len() > 32 {
+            let all = self.rects.iter().fold(Rect::EMPTY, |a, r| a.union(*r));
+            self.rects.clear();
+            self.rects.push(all);
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.rects.iter().all(|r| r.is_empty())
+    }
+    pub fn bounds(&self) -> Rect {
+        self.rects.iter().fold(Rect::EMPTY, |a, r| a.union(*r))
+    }
+    pub fn clear(&mut self) {
+        self.rects.clear();
+    }
+}
+
+#[derive(Default)]
+pub struct Retained {
+    pub rects: FastMap<NodeId, Rect>,
+    pub hashes: FastMap<NodeId, u64>,
+    pub info: FastMap<NodeId, (Kind, InternId)>,
+    pub order: Vec<NodeId>,
+}
+
+/// Uniform-grid spatial index over retained rects (rstar-style hit testing
+/// without the dependency): point queries touch one cell plus the
+/// always-checked `large` list (rects spanning many cells).
+pub struct SpatialIndex {
+    cell: f32,
+    map: FastMap<(i32, i32), Vec<(usize, NodeId)>>,
+    large: Vec<(usize, NodeId)>,
+}
+impl Default for SpatialIndex {
+    fn default() -> Self {
+        Self {
+            cell: 128.0,
+            map: FastMap::default(),
+            large: Vec::new(),
+        }
+    }
+}
+impl SpatialIndex {
+    pub fn build(rects: &FastMap<NodeId, Rect>, order: &[NodeId]) -> Self {
+        let cell = 128.0f32;
+        let mut ix = Self {
+            cell,
+            map: FastMap::default(),
+            large: Vec::new(),
+        };
+        for (pos, &id) in order.iter().enumerate() {
+            let Some(r) = rects.get(&id) else { continue };
+            if r.is_empty() {
+                continue;
+            }
+            let x0 = (r.x / cell).floor() as i32;
+            let x1 = ((r.right() - 0.01) / cell).floor() as i32;
+            let y0 = (r.y / cell).floor() as i32;
+            let y1 = ((r.bottom() - 0.01) / cell).floor() as i32;
+            let ncells = ((x1 - x0 + 1) * (y1 - y0 + 1)).max(0);
+            if ncells > 64 {
+                ix.large.push((pos, id));
+            } else {
+                for cx in x0..=x1 {
+                    for cy in y0..=y1 {
+                        ix.map.entry((cx, cy)).or_default().push((pos, id));
+                    }
+                }
+            }
+        }
+        ix
+    }
+    /// Candidate node ids containing `p`, topmost (latest paint order) first.
+    pub fn query(&self, p: Point, rects: &FastMap<NodeId, Rect>) -> Vec<NodeId> {
+        let key = (
+            (p.x / self.cell).floor() as i32,
+            (p.y / self.cell).floor() as i32,
+        );
+        let mut cand: Vec<(usize, NodeId)> = Vec::new();
+        if let Some(v) = self.map.get(&key) {
+            cand.extend(v.iter().copied());
+        }
+        cand.extend(self.large.iter().copied());
+        cand.sort_by_key(|e| std::cmp::Reverse(e.0));
+        cand.into_iter()
+            .map(|(_, id)| id)
+            .filter(|id| rects.get(id).is_some_and(|r| r.contains(p)))
+            .collect()
+    }
+}
+
+/// Diff new layout against the retained frame -> damaged screen rects.
+pub fn diff(
+    old: &Retained,
+    new_rects: &FastMap<NodeId, Rect>,
+    new_hashes: &FastMap<NodeId, u64>,
+) -> Damage {
+    let mut d = Damage::default();
+    for (id, &nr) in new_rects {
+        match old.rects.get(id) {
+            None => d.add(nr),
+            Some(&or) => {
+                if old.hashes.get(id) != new_hashes.get(id) || or != nr {
+                    d.add(or.union(nr));
+                }
+            }
+        }
+    }
+    for (id, &or) in &old.rects {
+        if !new_rects.contains_key(id) {
+            d.add(or); // removed node: repaint what was under it
+        }
+    }
+    d
+}
+
+// ---------------------------------------------------------------- scene building
+
+/// Walk the laid-out tree into the pooled scene buffer. `ui_state` carries the
+/// pointer position so buttons can paint their hover variant.
+pub fn build_scene(
+    arena: &Arena<Node>,
+    idx: usize,
+    rects: &FastMap<NodeId, Rect>,
+    interner: &mut Interner,
+    text: &mut TextCache,
+    hover: Option<Point>,
+    items: &mut Vec<DisplayItem>,
+) {
+    build_scene_ex(arena, idx, rects, interner, text, hover, items, None)
+}
+
+/// `build_scene` with a custom-widget registry (for `Kind::Custom` subtrees).
+#[allow(clippy::too_many_arguments)]
+pub fn build_scene_ex(
+    arena: &Arena<Node>,
+    idx: usize,
+    rects: &FastMap<NodeId, Rect>,
+    interner: &mut Interner,
+    text: &mut TextCache,
+    hover: Option<Point>,
+    items: &mut Vec<DisplayItem>,
+    customs: Option<&WidgetRegistry>,
+) {
+    let node = arena.get(idx).clone();
+    let rect = rects[&node.id];
+    let st = &node.style;
+    let text_size =
+        |t: &mut TextCache, inr: &Interner| t.measure_str(inr, node.text, st.font_size).size;
+
+    match node.kind {
+        Kind::Container => {
+            if let Some(bg) = st.bg {
+                items.push(DisplayItem::Rect {
+                    rect,
+                    color: bg,
+                    radius: st.radius,
+                    border: st.border,
+                });
+            }
+        }
+        Kind::Label => {
+            let max_w = (rect.w - st.padding.horizontal()).max(0.0);
+            let full = interner.resolve(node.text).to_owned();
+            // Fast path: single line fits — avoid per-word measuring.
+            let lines = if max_w <= 0.0 || text.measure_any(&full, st.font_size) <= max_w {
+                vec![full]
+            } else {
+                wrap_lines(&full, max_w, |s| text.measure_any(s, st.font_size))
+            };
+            if lines.len() <= 1 {
+                items.push(DisplayItem::Text(TextItem {
+                    origin: Point::new(rect.x + st.padding.left, rect.y + st.padding.top),
+                    text: node.text,
+                    size: st.font_size,
+                    color: st.fg,
+                }));
+            } else {
+                let line_h = st.font_size * 1.25;
+                for (i, line) in lines.iter().enumerate() {
+                    let id = interner.get_or_intern(line);
+                    items.push(DisplayItem::Text(TextItem {
+                        origin: Point::new(
+                            rect.x + st.padding.left,
+                            rect.y + st.padding.top + i as f32 * line_h,
+                        ),
+                        text: id,
+                        size: st.font_size,
+                        color: st.fg,
+                    }));
+                }
+            }
+        }
+        Kind::Button => {
+            let is_hover = hover.is_some_and(|p| rect.contains(p));
+            let bg = st.bg.unwrap_or(Color::from_hex(0x2e8bff));
+            let bg = if is_hover {
+                bg.lerp(Color::WHITE, 0.18)
+            } else {
+                bg
+            };
+            items.push(DisplayItem::Rect {
+                rect,
+                color: bg,
+                radius: st.radius.max(6.0),
+                border: st.border,
+            });
+            let ts = text_size(text, interner);
+            items.push(DisplayItem::Text(TextItem {
+                origin: Point::new(
+                    rect.x + (rect.w - ts.w) / 2.0,
+                    rect.y + (rect.h - ts.h) / 2.0,
+                ),
+                text: node.text,
+                size: st.font_size,
+                color: st.fg,
+            }));
+        }
+        Kind::TextInput => {
+            let bg = st.bg.unwrap_or(Color::from_hex(0x1b1b22));
+            items.push(DisplayItem::Rect {
+                rect,
+                color: bg,
+                radius: st.radius.max(4.0),
+                border: st.border.or(Some(Color::from_hex(0x55555f))),
+            });
+            let full = interner.resolve(node.text).to_owned();
+            let shown = if full.is_empty() {
+                "…"
+            } else {
+                full.as_str()
+            };
+            if shown.contains('\n') {
+                let line_h = st.font_size * 1.25;
+                let x = rect.x + st.padding.left.max(8.0);
+                let y0 = rect.y + st.padding.top.max(6.0);
+                for (i, line) in shown.split('\n').enumerate() {
+                    let id = interner.get_or_intern(line);
+                    items.push(DisplayItem::Text(TextItem {
+                        origin: Point::new(x, y0 + i as f32 * line_h),
+                        text: id,
+                        size: st.font_size,
+                        color: st.fg,
+                    }));
+                }
+            } else {
+                let ts = text_size(text, interner);
+                items.push(DisplayItem::Text(TextItem {
+                    origin: Point::new(
+                        rect.x + st.padding.left.max(8.0),
+                        rect.y + (rect.h - ts.h) / 2.0,
+                    ),
+                    text: node.text,
+                    size: st.font_size,
+                    color: st.fg,
+                }));
+            }
+        }
+        Kind::Checkbox => {
+            let box_rect = Rect::new(rect.x, rect.y + (rect.h - 18.0) / 2.0, 18.0, 18.0);
+            let fill = if node.checked {
+                st.fg
+            } else {
+                Color::from_hex(0x2a2a33)
+            };
+            items.push(DisplayItem::Rect {
+                rect: box_rect,
+                color: fill,
+                radius: 4.0,
+                border: Some(st.fg),
+            });
+            if node.checked {
+                let inner = Rect::new(box_rect.x + 5.0, box_rect.y + 5.0, 8.0, 8.0);
+                items.push(DisplayItem::Rect {
+                    rect: inner,
+                    color: Color::from_hex(0x111116),
+                    radius: 2.0,
+                    border: None,
+                });
+            }
+            let ts = text_size(text, interner);
+            items.push(DisplayItem::Text(TextItem {
+                origin: Point::new(rect.x + 24.0, rect.y + (rect.h - ts.h) / 2.0),
+                text: node.text,
+                size: st.font_size,
+                color: st.fg,
+            }));
+        }
+        Kind::Slider => {
+            let track_h = 4.0;
+            let track = Rect::new(rect.x, rect.y + (rect.h - track_h) / 2.0, rect.w, track_h);
+            items.push(DisplayItem::Rect {
+                rect: track,
+                color: Color::from_hex(0x3c3c48),
+                radius: 2.0,
+                border: None,
+            });
+            let frac = node.value.clamp(0.0, 1.0) as f32;
+            let filled_w = rect.w * frac;
+            if filled_w > 0.0 {
+                items.push(DisplayItem::Rect {
+                    rect: Rect::new(rect.x, track.y, filled_w, track_h),
+                    color: st.bg.unwrap_or(Color::from_hex(0x2e8bff)),
+                    radius: 2.0,
+                    border: None,
+                });
+            }
+            let thumb_r = 8.0;
+            let thumb = Rect::new(
+                rect.x + filled_w - thumb_r,
+                rect.y + (rect.h - thumb_r * 2.0) / 2.0,
+                thumb_r * 2.0,
+                thumb_r * 2.0,
+            );
+            items.push(DisplayItem::Rect {
+                rect: thumb,
+                color: Color::WHITE,
+                radius: thumb_r,
+                border: Some(Color::from_hex(0x888893)),
+            });
+        }
+        Kind::Image => {
+            // Draw at the styled size centred in the laid-out rect (a stretch
+            // parent must not silently enlarge the image).
+            let dw = st.width.map_or(rect.w, |w| w.min(rect.w));
+            let dh = st.height.map_or(rect.h, |h| h.min(rect.h));
+            let draw = Rect::new(
+                rect.x + (rect.w - dw) / 2.0,
+                rect.y + (rect.h - dh) / 2.0,
+                dw,
+                dh,
+            );
+            items.push(DisplayItem::Image {
+                rect: draw,
+                path: node.text,
+                radius: st.radius,
+            });
+        }
+        Kind::Custom => match customs.and_then(|r| r.get(&node.id)) {
+            Some(w) => w.paint(rect, items),
+            None => items.push(DisplayItem::Rect {
+                rect,
+                color: Color::from_hex(0x55555f),
+                radius: st.radius,
+                border: st.border,
+            }),
+        },
+    }
+    let mut cur = node.first_child;
+    while let Some(c) = cur {
+        cur = arena.get(c).next_sibling;
+        build_scene_ex(arena, c, rects, interner, text, hover, items, customs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_row() -> (Arena<Node>, Interner, usize) {
+        let mut arena = Arena::default();
+        let mut inr = Interner::new();
+        let add = |arena: &mut Arena<Node>,
+                   inr: &mut Interner,
+                   id: u64,
+                   kind: Kind,
+                   txt: &str,
+                   style: Style| {
+            let mut n = Node::new(id, kind);
+            n.text = inr.get_or_intern(txt);
+            n.style = style;
+            arena.alloc(n)
+        };
+        let root = add(
+            &mut arena,
+            &mut inr,
+            1,
+            Kind::Container,
+            "",
+            Style::default().row().gap(10.0).size(300.0, 50.0),
+        );
+        let a = add(
+            &mut arena,
+            &mut inr,
+            2,
+            Kind::Container,
+            "",
+            Style::default().width(50.0),
+        );
+        let b = add(
+            &mut arena,
+            &mut inr,
+            3,
+            Kind::Container,
+            "",
+            Style::default().grow(1.0),
+        );
+        for c in [a, b] {
+            let last = arena.get(root).last_child;
+            arena.get_mut(c).next_sibling = None;
+            if let Some(l) = last {
+                arena.get_mut(l).next_sibling = Some(c);
+            } else {
+                arena.get_mut(root).first_child = Some(c);
+            }
+            arena.get_mut(root).last_child = Some(c);
+            arena.get_mut(root).child_count += 1;
+        }
+        (arena, inr, root)
+    }
+
+    #[test]
+    fn spatial_index_query_topmost_first() {
+        let mut rects = FastMap::default();
+        rects.insert(1, Rect::new(0.0, 0.0, 100.0, 100.0));
+        rects.insert(2, Rect::new(10.0, 10.0, 100.0, 100.0));
+        rects.insert(3, Rect::new(500.0, 500.0, 20.0, 20.0));
+        let ix = SpatialIndex::build(&rects, &[1, 2, 3]);
+        assert_eq!(ix.query(Point::new(50.0, 50.0), &rects), vec![2, 1]);
+        assert_eq!(ix.query(Point::new(505.0, 505.0), &rects), vec![3]);
+        assert!(ix.query(Point::new(300.0, 50.0), &rects).is_empty());
+    }
+
+    #[test]
+    fn row_layout_grow_and_gap() {
+        let (mut arena, inr, root) = build_row();
+        hash_subtree(&mut arena, root);
+        let mut text = TextCache::default();
+        let mut cache = LayoutCache::default();
+        let mut rects = FastMap::default();
+        let mut order = Vec::new();
+        arrange(
+            &arena,
+            &inr,
+            &mut text,
+            &mut cache,
+            root,
+            Rect::new(0.0, 0.0, 300.0, 50.0),
+            &mut rects,
+            &mut order,
+        );
+        assert_eq!(rects[&2], Rect::new(0.0, 0.0, 50.0, 50.0));
+        // b grows: 300 - 50 - gap10 = 240
+        assert_eq!(rects[&3], Rect::new(60.0, 0.0, 240.0, 50.0));
+    }
+
+    #[test]
+    fn damage_empty_when_identical() {
+        let (mut arena, inr, root) = build_row();
+        hash_subtree(&mut arena, root);
+        let mut text = TextCache::default();
+        let mut cache = LayoutCache::default();
+        let mut rects = FastMap::default();
+        let mut order = Vec::new();
+        arrange(
+            &arena,
+            &inr,
+            &mut text,
+            &mut cache,
+            root,
+            Rect::new(0.0, 0.0, 300.0, 50.0),
+            &mut rects,
+            &mut order,
+        );
+        let mut hashes = FastMap::default();
+        for id in rects.keys() {
+            hashes.insert(*id, arena.get(root).hash);
+        }
+        // simpler: build retained from same rects/hashes twice
+        let old = Retained {
+            rects: rects.clone(),
+            hashes: hashes.clone(),
+            info: FastMap::default(),
+            order: Vec::new(),
+        };
+        let d = diff(&old, &rects, &hashes);
+        assert!(
+            d.is_empty(),
+            "identical frame must produce no damage: {:?}",
+            d.rects
+        );
+        // second measure pass must hit the layout cache
+        let hits_before = cache.hits;
+        let _ = measure(
+            &arena,
+            &inr,
+            &mut text,
+            &mut cache,
+            root,
+            Size::new(300.0, 50.0),
+        );
+        assert!(cache.hits > hits_before);
+    }
+}

@@ -1,0 +1,4 @@
+/target
+/compare-bench/target
+*.ppm
+*.png

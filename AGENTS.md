@@ -1,0 +1,81 @@
+# AGENTS.md — working on Fusion UI
+
+Fusion UI is an immediate-mode Rust UI that sleeps when nothing changes and
+renders on CPU or GPU from one scene. It borrows one idea each from GPUI, CPUI,
+egui, Iced and Slint; it is not compatible with them (see `ARCHITECTURE.md` for how, and `PLAN.md` for where we
+are). Read those two files before changing the core.
+
+## Build & gates
+
+The default toolchain on this machine (`gnullvm`) has no linker. Use MSVC:
+
+```sh
+cargo +stable-x86_64-pc-windows-msvc test
+cargo +stable-x86_64-pc-windows-msvc test --features window
+cargo +stable-x86_64-pc-windows-msvc test --features shaped-text
+cargo +stable-x86_64-pc-windows-msvc clippy --all-targets --features window   # zero warnings
+cargo +stable-x86_64-pc-windows-msvc fmt
+```
+
+Examples: `counter`, `dashboard`, `bench` (headless), `gpu_smoke`
+(offscreen GPU proof, needs `--features window`), `windowed` (real window;
+set `FUSION_SMOKE_SECONDS=8` for a self-terminating smoke run).
+Comparisons live in the separate `compare-bench/` crate — it has its own
+target dir and lockfile; never add egui/iced/slint deps to the main crate.
+
+## Architecture invariants (do not break)
+
+1. **Core crate is dependency-free.** `wgpu`/`winit`/`pollster` sit behind the
+   `window` feature; `cosmic-text` behind `shaped-text`. Default builds must
+   work anywhere with std only.
+2. **Immediate view execution is the primary model.** The view closure runs
+   every frame. Skipping happens at layout/scene/paint level via the
+   structural-hash gate — never by skipping view logic (inline hit handling
+   would break). Signals are wakeup triggers + dependency records, not the
+   skip gate. `Signal::set` with an equal value is a no-op (no version bump,
+   no wakeup).
+3. **Ordering contract.** Queued `Msg`s drain into `update` *after the whole
+   view completes*, in order; inline mutations during the view are visible to
+   `update` in the same frame. Widget hit-testing uses last frame's rects
+   (known before the view runs). Documented on `Program` in `src/ui.rs` and
+   covered by `queued_msgs_run_after_view_and_see_inline_mutations`.
+4. **Identity excludes dynamic text.** Node id = `hash(parent, kind, sibling
+   index)` or `hash(parent, kind, key)` when keyed. Never hash display text
+   or widget content into identity (focus/hover/capture must survive typing
+   and label toggles). Text changes are detected by own-hash diffing.
+   `ui.scope(name, ..)` wraps a subtree in a keyed container;
+   `ui.key(k)` keys the next widget. `node_id_peek` must mirror `push_node`.
+5. **Damage correctness over cleverness.** Diff compares per-node own-hash
+   *and* rect; damage = union of old∪new rects for every changed/moved node,
+   plus old rects of removed nodes, plus `force_damage` ids. A cache miss is
+   acceptable; a stale pixel is not.
+6. **Custom widgets** (`CustomWidget`): `measure` drives layout,
+   `damage_key()` is the repaint-request protocol (mixed into own-hash),
+   pointer capture delivers drags outside the rect until release, and
+   `accessibility()` should be implemented for interactive widgets.
+7. **Internal maps use `FastMap`** (FxHash-style, `src/core.rs`) — SipHash on
+   integer keys was measured in the hot path. Not for untrusted input.
+
+## Where things live
+
+| Area | File |
+|---|---|
+| Geometry, style, arena, interner, signals, text cache/system | `src/core.rs` |
+| Element tree, flex layout + cache, diff/damage, scene build, `CustomWidget` | `src/tree.rs` |
+| Scene items, batching, `GpuDevice`, CPU rasterizer (+5×7 font) | `src/render.rs` |
+| `Ui` + widgets, `Program`, `App` frame pipeline, stats | `src/ui.rs` |
+| App-shape adapters (`ImmediateApp`, `ViewProgram`) | `src/extend.rs` |
+| cosmic-text shaping/raster backend | `src/shaping.rs` (feature `shaped-text`) |
+| wgpu renderer + winit runner, signal wakeup user-event | `src/gpu.rs` (feature `window`) |
+
+## Rules of engagement
+
+- Every bug fix gets a regression test that would have caught it
+  (see `leaf_growth_damages_reflowed_siblings`, the wakeup test).
+- Numbers in `PERF.md` must come from an actual run on this machine, quoted
+  as ranges across repetitions with methodology. Never copy another
+  project's numbers without attribution (CPUI's table is cited as theirs).
+- Keep `PLAN.md` milestone statuses truthful: a row is "done" only when its
+  tests/commands were run. Update it in the same change that completes work.
+- Commits: `type(scope): plain-English behaviour change`, e.g.
+  `fix(diff): damage reflowed siblings when a leaf grows`.

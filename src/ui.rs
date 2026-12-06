@@ -1,0 +1,1608 @@
+//! Immediate-mode `Ui` (egui) on top of a retained arena tree (GPUI), Elm
+//! `Program` loop (Iced), reactive-signal dependency tracking (Slint), and the
+//! frame pipeline: view -> hash -> cached layout -> diff -> damage -> pooled
+//! scene -> batched GPU calls + CPU rasterizer.
+
+use crate::core::*;
+use crate::render::*;
+use crate::tree::*;
+
+pub const ROOT_ID: NodeId = 0xffff_ffff_ffff_fffe;
+
+#[derive(Debug, Clone, Default)]
+pub struct FrameInput {
+    pub mouse: Option<Point>,
+    /// Pointer pressed this frame (edge, not held). Hit-testing uses last
+    /// frame's laid-out rects, available before the view runs.
+    pub click_edge: bool,
+    /// Pointer currently held down (slider drags, etc.).
+    pub mouse_down: bool,
+    pub text: String,
+    pub backspace: bool,
+    /// Clipboard paste payload for this frame (platform-filled, e.g. Ctrl+V).
+    pub paste: Option<String>,
+    /// IME pre-edit composition string (display only until commit).
+    pub ime_composition: Option<String>,
+    /// IME committed string to insert at the cursor.
+    pub ime_commit: Option<String>,
+    /// Discrete editing key for this frame.
+    pub key: Option<KeyAction>,
+}
+impl FrameInput {
+    pub fn has_events(&self) -> bool {
+        self.click_edge
+            || self.mouse_down
+            || !self.text.is_empty()
+            || self.backspace
+            || self.paste.is_some()
+            || self.ime_composition.is_some()
+            || self.ime_commit.is_some()
+            || self.key.is_some()
+    }
+}
+
+/// Elm architecture (from Iced). `view` may both return widget responses for
+/// direct mutation (egui style) and queue messages via `*_msg` widgets which
+/// the app drains into `update` after the view (Iced style).
+///
+/// Ordering contract (important when mixing both styles in one view):
+/// all queued `Msg`s execute **after the entire view closure completes**, in
+/// queue order. Inline mutations made during the view (e.g.
+/// `ui.text_input(&mut model.name, ...)`) are therefore already visible to
+/// `update` in the same frame. Don't queue a message expecting state from
+/// *before* an inline mutation that precedes it in the same view — or record
+/// the value you need inside the message itself.
+///
+/// Widget responses (`button().clicked()` etc.) hit-test against **last
+/// frame's laid-out rects**, which are known before the view runs: a click
+/// on a widget that first appears this frame registers next frame
+/// (one-frame latency for newly-created widgets only).
+pub trait Program {
+    type Model;
+    type Msg: Clone;
+    fn update(model: &mut Self::Model, msg: Self::Msg);
+    fn view(model: &mut Self::Model, ui: &mut Ui<'_, Self::Msg>);
+}
+
+// ---------------------------------------------------------------- Ui
+
+/// A signal bound to a retained node: the fine-grained reactivity path.
+/// Unlike `signal.get()` reads in the view, bindings mutate the node in
+/// place after the view (before hashing), so a signal change alone —
+/// with an otherwise identical view — still produces correct damage.
+pub enum BoundValue {
+    Text(Signal<String>),
+    Number(Signal<f64>),
+    Bool(Signal<bool>),
+    /// Derived text recomputed each frame from captured state (Teksilo
+    /// `Signal::map`-style): applied pre-hash like other bindings.
+    DerivedText(std::rc::Rc<dyn Fn() -> String>),
+}
+
+pub struct Ui<'a, M> {
+    arena: &'a mut Arena<Node>,
+    interner: &'a mut Interner,
+    prev_rects: &'a FastMap<NodeId, Rect>,
+    input: &'a FrameInput,
+    customs: &'a mut WidgetRegistry,
+    access: &'a mut FastMap<NodeId, AccessInfo>,
+    capture: &'a mut Option<NodeId>,
+    bindings: &'a mut Vec<(NodeId, BoundValue)>,
+    motions: &'a mut Vec<(u64, crate::anim::Spring)>,
+    focus: &'a mut Option<NodeId>,
+    focusables: &'a mut Vec<NodeId>,
+    memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
+    loc_counts: std::cell::RefCell<FastMap<(NodeId, u64, u8), u32>>,
+    memo_hits: &'a mut u64,
+    memo_misses: &'a mut u64,
+    stack: Vec<usize>,
+    next_key: Option<u64>,
+    next_motion: Option<(u64, crate::anim::Spring)>,
+    context: &'a Option<Box<dyn std::any::Any + Send>>,
+    pub pending: Vec<M>,
+    /// Node ids whose paint must be damaged this frame even if their
+    /// structural hash is unchanged (custom-widget internal state changes).
+    pub force_damage: Vec<NodeId>,
+}
+
+impl<'a, M> Ui<'a, M> {
+    #[allow(clippy::too_many_arguments)] // one context bundle per collaborator; mirrors App fields
+    pub fn new(
+        arena: &'a mut Arena<Node>,
+        interner: &'a mut Interner,
+        prev_rects: &'a FastMap<NodeId, Rect>,
+        input: &'a FrameInput,
+        customs: &'a mut WidgetRegistry,
+        access: &'a mut FastMap<NodeId, AccessInfo>,
+        capture: &'a mut Option<NodeId>,
+        bindings: &'a mut Vec<(NodeId, BoundValue)>,
+        motions: &'a mut Vec<(u64, crate::anim::Spring)>,
+        context: &'a Option<Box<dyn std::any::Any + Send>>,
+        focus: &'a mut Option<NodeId>,
+        focusables: &'a mut Vec<NodeId>,
+        memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
+        memo_hits: &'a mut u64,
+        memo_misses: &'a mut u64,
+        root: usize,
+    ) -> Self {
+        Self {
+            arena,
+            interner,
+            prev_rects,
+            input,
+            customs,
+            access,
+            capture,
+            bindings,
+            motions,
+            next_motion: None,
+            context,
+            focus,
+            focusables,
+            memo_templates,
+            loc_counts: std::cell::RefCell::new(FastMap::default()),
+            memo_hits,
+            memo_misses,
+            stack: vec![root],
+            next_key: None,
+            pending: Vec::new(),
+            force_damage: Vec::new(),
+        }
+    }
+
+    /// Scope all widget identities created inside `f` under `name` by
+    /// wrapping them in a transparent container whose identity is keyed by
+    /// the scope name *instead of* sibling position. Sibling insertions
+    /// outside the scope (e.g. a toggling banner) then cannot shift the
+    /// subtree's ids, preserving focus/hover/capture identity.
+    #[track_caller]
+    pub fn scope(&mut self, name: &str, f: impl FnOnce(&mut Self)) {
+        self.next_key = Some(fnv1a(0x2545_f491_4f6c_dd1d, name.as_bytes()) ^ 0x5c09_e700);
+        let idx = self.push_node(Kind::Container, "", Style::default(), 0.0, false);
+        self.stack.push(idx);
+        f(self);
+        self.stack.pop();
+    }
+
+    /// Give the *next* widget created an explicit identity key: its node id
+    /// is derived from the key instead of sibling position, so it stays
+    /// stable when siblings are inserted/removed around it (dynamic lists).
+    pub fn key(&mut self, key: u64) {
+        self.next_key = Some(key);
+    }
+
+    /// Animate the *next* widget's rect toward its layout target with a
+    /// spring (blit-style motion): layout still solves the target rect each
+    /// frame; the springs (fixed 1/60 step per frame) interpolate the
+    /// rendered rect from last frame's. First sight of a key snaps to target.
+    pub fn motion(&mut self, key: u64, spring: crate::anim::Spring) {
+        self.next_motion = Some((key, spring));
+    }
+
+    /// Typed ambient context set via `App::set_context` (blit-style `C`
+    /// context, without the generic threading): theme/services lookup.
+    pub fn context<T: std::any::Any>(&self) -> Option<&T> {
+        self.context.as_deref().and_then(|b| b.downcast_ref::<T>())
+    }
+
+    /// Register a focusable widget id; returns whether it currently has
+    /// keyboard focus. First focusable auto-focuses (so single-input apps
+    /// work without a click); clicking a focusable widget focuses it;
+    /// Tab/BackTab cycle (handled by `App` before the view).
+    fn focus_register(&mut self, id: NodeId) -> bool {
+        if self.focus.is_none() {
+            *self.focus = Some(id);
+        }
+        if self.input.click_edge {
+            if let Some(r) = self.prev_rect(id) {
+                if self.input.mouse.is_some_and(|m| r.contains(m)) {
+                    *self.focus = Some(id);
+                }
+            }
+        }
+        self.focusables.push(id);
+        *self.focus == Some(id)
+    }
+
+    /// Memoized subtree: when `inputs` is unchanged since the last build
+    /// under `key`, the closure is **not run at all** — the previously built
+    /// subtree is cloned from template into this frame's arena. This lifts
+    /// the per-wake view-build ceiling for large static regions (headers,
+    /// sidebars, list rows that repeat). The container is keyed by `key`,
+    /// so identity is position-independent.
+    #[track_caller]
+    pub fn memo(&mut self, key: u64, inputs: u64, f: impl FnOnce(&mut Self)) {
+        if let Some((inp, template)) = self.memo_templates.get(&key) {
+            if *inp == inputs {
+                let template = template.clone();
+                *self.memo_hits += 1;
+                self.append_template(&template);
+                return;
+            }
+        }
+        *self.memo_misses += 1;
+        self.next_key = Some(key ^ 0x4d45_4d4f);
+        let idx = self.push_node(Kind::Container, "", Style::default(), 0.0, false);
+        self.stack.push(idx);
+        f(self);
+        self.stack.pop();
+        let template = capture_subtree(self.arena, idx);
+        self.memo_templates.insert(key, (inputs, template));
+    }
+
+    fn append_template(&mut self, template: &[Node]) {
+        if template.is_empty() {
+            return;
+        }
+        let mut map: FastMap<usize, usize> = FastMap::default();
+        for (ti, tn) in template.iter().enumerate() {
+            let idx = self.arena.alloc(tn.clone());
+            map.insert(ti, idx);
+        }
+        for (ti, tn) in template.iter().enumerate() {
+            let idx = map[&ti];
+            let node = self.arena.get_mut(idx);
+            node.first_child = tn.first_child.and_then(|c| map.get(&c).copied());
+            node.last_child = tn.last_child.and_then(|c| map.get(&c).copied());
+            node.next_sibling = tn.next_sibling.and_then(|c| map.get(&c).copied());
+        }
+        let root_new = map[&0];
+        let parent = *self.stack.last().unwrap();
+        let last = self.arena.get(parent).last_child;
+        if let Some(l) = last {
+            self.arena.get_mut(l).next_sibling = Some(root_new);
+        } else {
+            self.arena.get_mut(parent).first_child = Some(root_new);
+        }
+        self.arena.get_mut(parent).last_child = Some(root_new);
+        self.arena.get_mut(parent).child_count += 1;
+    }
+
+    #[track_caller]
+    fn push_node(
+        &mut self,
+        kind: Kind,
+        text: &str,
+        mut style: Style,
+        value: f64,
+        checked: bool,
+    ) -> usize {
+        let parent = *self.stack.last().unwrap();
+        let text_id = self.interner.get_or_intern(text);
+        let parent_id = self.arena.get(parent).id;
+        // Identity deliberately excludes dynamic display text: a text input's
+        // content changes per keystroke and a button label may toggle
+        // ("Connect"/"Disconnect") — neither must mint a new identity (that
+        // would drop focus/hover/capture). Text changes are still detected
+        // by the node's own-hash in diffing. Unkeyed identity is call-site
+        // location + per-location ordinal (blit-style): conditional siblings
+        // inserted above do not shift this widget's id. Use scope()/key()
+        // for position-independent identity across different call sites.
+        let loc = std::panic::Location::caller();
+        let loc_hash = mix_u64(
+            fnv1a(0x9e37_79b9_7f4a_7c15, loc.file().as_bytes()),
+            loc.line() as u64,
+        );
+        let loc_hash = mix_u64(loc_hash, loc.column() as u64);
+        let mut id = mix_u64(parent_id, kind as u64 + 1);
+        match self.next_key.take() {
+            // Keyed identity replaces location/ordinal entirely.
+            Some(k) => id = mix_u64(id, k ^ 0x4b45_795f),
+            None => {
+                let ordinal = {
+                    let mut counts = self.loc_counts.borrow_mut();
+                    let e = counts.entry((parent_id, loc_hash, kind as u8)).or_insert(0);
+                    let o = *e;
+                    *e += 1;
+                    o
+                };
+                id = mix_u64(id, loc_hash);
+                id = mix_u64(id, ordinal as u64);
+            }
+        }
+        if style.width.is_none() && kind == Kind::Slider {
+            style.width = Some(160.0);
+        }
+        let mut node = Node::new(id, kind);
+        node.text = text_id;
+        node.style = style;
+        node.value = value;
+        node.checked = checked;
+        if let Some((mk, tmpl)) = self.next_motion.take() {
+            node.motion_key = mk;
+            self.motions.push((mk, tmpl));
+        }
+        let idx = self.arena.alloc(node);
+        // link into parent's child/sibling list (no allocation)
+        let last = self.arena.get(parent).last_child;
+        self.arena.get_mut(idx).next_sibling = None;
+        if let Some(l) = last {
+            self.arena.get_mut(l).next_sibling = Some(idx);
+        } else {
+            self.arena.get_mut(parent).first_child = Some(idx);
+        }
+        self.arena.get_mut(parent).last_child = Some(idx);
+        self.arena.get_mut(parent).child_count += 1;
+        idx
+    }
+
+    #[track_caller]
+    fn node_id_peek(&self, kind: Kind, _text: &str) -> NodeId {
+        // Must mirror push_node's id computation for the *next* child.
+        let parent = *self.stack.last().unwrap();
+        let parent_id = self.arena.get(parent).id;
+        let id = mix_u64(parent_id, kind as u64 + 1);
+        match self.next_key {
+            Some(k) => mix_u64(id, k ^ 0x4b45_795f),
+            None => {
+                let loc = std::panic::Location::caller();
+                let loc_hash = mix_u64(
+                    fnv1a(0x9e37_79b9_7f4a_7c15, loc.file().as_bytes()),
+                    loc.line() as u64,
+                );
+                let loc_hash = mix_u64(loc_hash, loc.column() as u64);
+                let ordinal = self
+                    .loc_counts
+                    .borrow()
+                    .get(&(parent_id, loc_hash, kind as u8))
+                    .copied()
+                    .unwrap_or(0);
+                mix_u64(mix_u64(id, loc_hash), ordinal as u64)
+            }
+        }
+    }
+
+    fn prev_rect(&self, id: NodeId) -> Option<Rect> {
+        self.prev_rects.get(&id).copied()
+    }
+    fn clicked_rect(&self, rect: Rect) -> bool {
+        self.input.click_edge && self.input.mouse.is_some_and(|m| rect.contains(m))
+    }
+
+    // -- containers
+    #[track_caller]
+    pub fn container(&mut self, style: Style, f: impl FnOnce(&mut Self)) {
+        let idx = self.push_node(Kind::Container, "", style, 0.0, false);
+        self.stack.push(idx);
+        f(self);
+        self.stack.pop();
+    }
+    #[track_caller]
+    pub fn column(&mut self, style: Style, f: impl FnOnce(&mut Self)) {
+        self.container(style.direction(Direction::Column), f)
+    }
+    #[track_caller]
+    pub fn row(&mut self, style: Style, f: impl FnOnce(&mut Self)) {
+        self.container(style.direction(Direction::Row), f)
+    }
+    /// Equal-track grid container (Taffy/Flexbox parity, simplified):
+    /// children flow row-major into `cols` tracks of equal width.
+    #[track_caller]
+    pub fn grid(&mut self, cols: usize, style: Style, f: impl FnOnce(&mut Self)) {
+        self.container(style.grid_cols(cols), f)
+    }
+    /// Titled window panel (microui `begin_window` analogue): a bordered
+    /// container with a title label; body widgets go inside `f`.
+    #[track_caller]
+    pub fn window(&mut self, title: &str, style: Style, f: impl FnOnce(&mut Self)) {
+        let pad = if style.padding == Edges::ZERO {
+            Edges::all(12.0)
+        } else {
+            style.padding
+        };
+        let gap = if style.gap == 0.0 { 8.0 } else { style.gap };
+        let radius = style.radius.max(8.0);
+        let st = style
+            .direction(Direction::Column)
+            .padding(pad)
+            .gap(gap)
+            .radius(radius);
+        let st = if st.bg.is_none() {
+            st.bg(Color::from_hex(0x1e1e28))
+        } else {
+            st
+        };
+        let st = if st.border.is_none() {
+            st.border(Color::from_hex(0x3c3c48))
+        } else {
+            st
+        };
+        self.container(st, |ui| {
+            ui.label_styled(title, Style::default().fg(Color::WHITE).font_size(16.0));
+            f(ui);
+        });
+    }
+
+    /// Set the root container's style (call first in view).
+    pub fn root_style(&mut self, style: Style) {
+        let r = self.stack[0];
+        self.arena.get_mut(r).style = style;
+    }
+
+    // -- widgets
+    #[track_caller]
+    pub fn label(&mut self, text: &str) {
+        self.push_node(Kind::Label, text, Style::default(), 0.0, false);
+    }
+    #[track_caller]
+    pub fn label_styled(&mut self, text: &str, style: Style) {
+        self.push_node(Kind::Label, text, style, 0.0, false);
+    }
+    #[track_caller]
+    pub fn spacer(&mut self, style: Style) {
+        self.push_node(Kind::Container, "", style, 0.0, false);
+    }
+    #[track_caller]
+    pub fn image(&mut self, path: &str, style: Style) {
+        self.push_node(Kind::Image, path, style, 0.0, false);
+    }
+
+    #[track_caller]
+    pub fn button(&mut self, text: &str) -> bool {
+        self.button_styled(text, Style::default())
+    }
+    #[track_caller]
+    pub fn button_styled(&mut self, text: &str, style: Style) -> bool {
+        let id = self.node_id_peek(Kind::Button, text);
+        let pad = if style.padding == Edges::ZERO {
+            Edges::symmetric(14.0, 7.0)
+        } else {
+            style.padding
+        };
+        let style = style.fg(Color::WHITE).padding(pad).radius(6.0);
+        let style = if style.bg.is_none() {
+            style.bg(Color::from_hex(0x2e8bff))
+        } else {
+            style
+        };
+        self.push_node(Kind::Button, text, style, 0.0, false);
+        self.prev_rect(id).is_some_and(|r| self.clicked_rect(r))
+    }
+    #[track_caller]
+    pub fn button_msg(&mut self, text: &str, msg: M) -> bool
+    where
+        M: Clone,
+    {
+        let hit = self.button(text);
+        if hit {
+            self.pending.push(msg);
+        }
+        hit
+    }
+    #[track_caller]
+    pub fn button_msg_styled(&mut self, text: &str, style: Style, msg: M) -> bool
+    where
+        M: Clone,
+    {
+        let hit = self.button_styled(text, style);
+        if hit {
+            self.pending.push(msg);
+        }
+        hit
+    }
+
+    #[track_caller]
+    pub fn checkbox(&mut self, text: &str, value: &mut bool) -> bool {
+        let id = self.node_id_peek(Kind::Checkbox, text);
+        let hit = self.prev_rect(id).is_some_and(|r| self.clicked_rect(r));
+        if hit {
+            *value = !*value;
+        }
+        let v = *value;
+        self.push_node(Kind::Checkbox, text, Style::default(), 0.0, v);
+        hit
+    }
+
+    /// Returns (changed, new_value 0..1).
+    #[track_caller]
+    pub fn slider(&mut self, value: f64, style: Style) -> (bool, f64) {
+        let id = self.node_id_peek(Kind::Slider, "");
+        let mut v = value.clamp(0.0, 1.0);
+        let mut changed = false;
+        if let Some(r) = self.prev_rect(id) {
+            if self.input.mouse_down {
+                if let Some(m) = self.input.mouse {
+                    if r.inflate(6.0).contains(m) {
+                        let nv = ((m.x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64;
+                        if (nv - v).abs() > f64::EPSILON {
+                            v = nv;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        let style = if style.bg.is_none() {
+            style.bg(Color::from_hex(0x2e8bff))
+        } else {
+            style
+        };
+        self.push_node(Kind::Slider, "", style, v, false);
+        (changed, v)
+    }
+
+    /// Signal-bound label: the retained node is mutated in place from the
+    /// signal after the view (no `get()` tracking needed in the view).
+    #[track_caller]
+    pub fn label_signal(&mut self, sig: &Signal<String>) {
+        self.label_signal_styled(sig, Style::default());
+    }
+    #[track_caller]
+    pub fn label_signal_styled(&mut self, sig: &Signal<String>, style: Style) {
+        let id = self.node_id_peek(Kind::Label, "");
+        let initial = sig.peek();
+        self.push_node(Kind::Label, &initial, style, 0.0, false);
+        self.bindings.push((id, BoundValue::Text(sig.clone())));
+    }
+
+    /// Derived label: `compute` runs once per frame during binding
+    /// application (pre-hash); the node is mutated in place like other
+    /// bindings. Capture signals/state by reference or clone as needed.
+    pub fn label_derived(&mut self, compute: impl Fn() -> String + 'static) {
+        self.label_derived_styled(compute, Style::default());
+    }
+    pub fn label_derived_styled(&mut self, compute: impl Fn() -> String + 'static, style: Style) {
+        let id = self.node_id_peek(Kind::Label, "");
+        let initial = compute();
+        self.push_node(Kind::Label, &initial, style, 0.0, false);
+        self.bindings
+            .push((id, BoundValue::DerivedText(std::rc::Rc::new(compute))));
+    }
+
+    /// Signal-bound checkbox: writes back to the signal on click.
+    #[track_caller]
+    pub fn checkbox_signal(&mut self, text: &str, sig: &Signal<bool>) -> bool {
+        let id = self.node_id_peek(Kind::Checkbox, text);
+        let hit = self.prev_rect(id).is_some_and(|r| self.clicked_rect(r));
+        if hit {
+            sig.set(!sig.peek());
+        }
+        self.push_node(Kind::Checkbox, text, Style::default(), 0.0, sig.peek());
+        self.bindings.push((id, BoundValue::Bool(sig.clone())));
+        hit
+    }
+
+    /// Signal-bound slider: drags write back to the signal.
+    #[track_caller]
+    pub fn slider_signal(&mut self, sig: &Signal<f64>, style: Style) -> bool {
+        let (changed, v) = self.slider(sig.peek(), style);
+        if changed {
+            sig.set(v);
+        }
+        // slider() already pushed a node with the pre-write value; register
+        // the binding against that node's id (peek recomputes the same id
+        // only before push — instead, bind by the id slider() used: it is
+        // the last node created under the current parent).
+        let last = self
+            .arena
+            .get(*self.stack.last().unwrap())
+            .last_child
+            .unwrap();
+        let id = self.arena.get(last).id;
+        self.bindings.push((id, BoundValue::Number(sig.clone())));
+        changed
+    }
+
+    fn apply_edit(&self, buf: &mut String) -> bool {
+        let mut changed = false;
+        if self.input.backspace && buf.pop().is_some() {
+            changed = true;
+        }
+        if let Some(p) = &self.input.paste {
+            if !p.is_empty() {
+                buf.push_str(p);
+                changed = true;
+            }
+        }
+        if let Some(c) = &self.input.ime_commit {
+            if !c.is_empty() {
+                buf.push_str(c);
+                changed = true;
+            }
+        }
+        if !self.input.text.is_empty() {
+            buf.push_str(&self.input.text);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Multi-line editor widget over a cursor-based `TextEditor`:
+    /// discrete keys (arrows/home/end/delete), paste and IME commit insert
+    /// at the cursor; IME composition is displayed at the cursor without
+    /// mutating the buffer until commit.
+    #[track_caller]
+    pub fn text_editor(&mut self, ed: &mut TextEditor, placeholder: &str, style: Style) -> bool {
+        let id = self.node_id_peek(Kind::TextInput, "");
+        let focused = self.focus_register(id);
+        let before = ed.clone();
+        if focused {
+            if let Some(k) = self.input.key {
+                ed.apply_key(k);
+            }
+            if self.input.backspace {
+                ed.backspace();
+            }
+            if let Some(p) = &self.input.paste {
+                let p = p.clone();
+                ed.insert_str(&p);
+            }
+            if let Some(c) = &self.input.ime_commit {
+                let c = c.clone();
+                ed.insert_str(&c);
+            }
+            if !self.input.text.is_empty() {
+                let t = self.input.text.clone();
+                ed.insert_str(&t);
+            }
+        }
+        let changed = *ed != before;
+        let shown = if ed.text.is_empty() {
+            match &self.input.ime_composition {
+                Some(comp) if !comp.is_empty() => comp.clone(),
+                _ => placeholder.to_owned(),
+            }
+        } else {
+            match &self.input.ime_composition {
+                Some(comp) if !comp.is_empty() => {
+                    let cur = ed.cursor.min(ed.text.len());
+                    format!("{}{}{}", &ed.text[..cur], comp, &ed.text[cur..])
+                }
+                _ => ed.text.clone(),
+            }
+        };
+        let st = if ed.text.is_empty()
+            && self
+                .input
+                .ime_composition
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+        {
+            style.fg(Color::from_hex(0x8a8a95))
+        } else {
+            style
+        };
+        self.push_node(Kind::TextInput, &shown, st, 0.0, false);
+        changed
+    }
+
+    /// Single-line text input. Keyboard editing applies only while this
+    /// widget has focus (click-to-focus, Tab cycling, first focusable
+    /// auto-focuses — see `focus_register`).
+    #[track_caller]
+    pub fn text_input(&mut self, buf: &mut String, placeholder: &str, style: Style) -> bool {
+        let id = self.node_id_peek(Kind::TextInput, "");
+        let focused = self.focus_register(id);
+        let changed = if focused { self.apply_edit(buf) } else { false };
+        let comp = if focused {
+            self.input.ime_composition.clone().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let (shown, st) = if buf.is_empty() && comp.is_empty() {
+            (placeholder.to_owned(), style.fg(Color::from_hex(0x8a8a95)))
+        } else {
+            (format!("{buf}{comp}"), style)
+        };
+        self.push_node(Kind::TextInput, &shown, st, 0.0, false);
+        changed
+    }
+
+    /// Multi-line editor over a rope-backed buffer (feature `rope`):
+    /// same focus/editing semantics as `text_editor`.
+    #[cfg(feature = "rope")]
+    #[track_caller]
+    pub fn text_rope_editor(
+        &mut self,
+        ed: &mut crate::rope_editor::RopeEditor,
+        placeholder: &str,
+        style: Style,
+    ) -> bool {
+        let id = self.node_id_peek(Kind::TextInput, "");
+        let focused = self.focus_register(id);
+        let before = ed.text();
+        if focused {
+            if let Some(k) = self.input.key {
+                ed.apply_key(k);
+            }
+            if self.input.backspace {
+                ed.backspace();
+            }
+            if let Some(p) = &self.input.paste {
+                let p = p.clone();
+                ed.insert_str(&p);
+            }
+            if let Some(c) = &self.input.ime_commit {
+                let c = c.clone();
+                ed.insert_str(&c);
+            }
+            if !self.input.text.is_empty() {
+                let t = self.input.text.clone();
+                ed.insert_str(&t);
+            }
+        }
+        let text = ed.text();
+        let changed = text != before;
+        let shown = if text.is_empty() {
+            match &self.input.ime_composition {
+                Some(comp) if focused && !comp.is_empty() => comp.clone(),
+                _ => placeholder.to_owned(),
+            }
+        } else {
+            match &self.input.ime_composition {
+                Some(comp) if focused && !comp.is_empty() => {
+                    let cur = ed.cursor.min(text.len());
+                    format!("{}{}{}", &text[..cur], comp, &text[cur..])
+                }
+                _ => text,
+            }
+        };
+        let st = if shown == placeholder {
+            style.fg(Color::from_hex(0x8a8a95))
+        } else {
+            style
+        };
+        self.push_node(Kind::TextInput, &shown, st, 0.0, false);
+        changed
+    }
+
+    /// Multi-line text area backed by a plain `String` (a rope-backed editor
+    /// widget can replace this via `CustomWidget`). Same editing/shortcut
+    /// semantics as `text_input`; `\n` in typed/pasted text breaks lines.
+    #[track_caller]
+    pub fn text_area(&mut self, buf: &mut String, placeholder: &str, style: Style) -> bool {
+        let id = self.node_id_peek(Kind::TextInput, "");
+        let focused = self.focus_register(id);
+        let changed = if focused { self.apply_edit(buf) } else { false };
+        let (shown, st) = if buf.is_empty() {
+            (placeholder.to_owned(), style.fg(Color::from_hex(0x8a8a95)))
+        } else {
+            (buf.clone(), style)
+        };
+        self.push_node(Kind::TextInput, &shown, st, 0.0, false);
+        changed
+    }
+
+    /// Host a foreign/custom widget (measured, painted, evented through the
+    /// `CustomWidget` trait). Returns true if it consumed an event this frame.
+    /// Pressing the widget captures the pointer: drag events keep arriving
+    /// (with `dragging=true`) even outside its rect, until release.
+    /// Repaints are driven by the widget's `damage_key()` (mixed into its
+    /// node hash) plus forced damage when an event is handled.
+    #[track_caller]
+    pub fn custom(&mut self, widget: Box<dyn CustomWidget>, style: Style) -> bool {
+        let id = self.node_id_peek(Kind::Custom, "");
+        let prev = self.prev_rect(id);
+        let clicked = prev.is_some_and(|r| self.clicked_rect(r));
+        let was_captured = *self.capture == Some(id);
+        if clicked {
+            *self.capture = Some(id);
+        }
+        let released = was_captured && !self.input.mouse_down;
+        let dragging = self.input.mouse_down && (clicked || was_captured);
+        let ev = WidgetEvent {
+            mouse: self.input.mouse,
+            clicked,
+            dragging,
+            released,
+        };
+        let handled = if clicked || was_captured {
+            prev.is_some_and(|r| widget.on_event(r, &ev))
+        } else {
+            false
+        };
+        if released {
+            *self.capture = None;
+        }
+        if widget.focusable() {
+            self.focus_register(id);
+        }
+        let damage_key = widget.damage_key();
+        let access_info = widget.accessibility();
+        let idx = self.push_node(Kind::Custom, "", style, 0.0, false);
+        debug_assert_eq!(self.arena.get(idx).id, id);
+        self.arena.get_mut(idx).custom_hash = damage_key;
+        if handled {
+            self.force_damage.push(id);
+        }
+        if let Some(info) = access_info {
+            self.access.insert(id, info);
+        }
+        self.customs.insert(id, widget);
+        handled
+    }
+
+    /// Virtualised list (CPUI's headline case): renders only the rows inside
+    /// `[scroll, scroll + viewport_h)`, with spacer heights standing in for
+    /// the skipped ranges, so a 100,000-row list costs one viewport of nodes.
+    /// `render_row` must produce rows of exactly `row_h` height.
+    #[track_caller]
+    pub fn virtual_list(
+        &mut self,
+        total: usize,
+        row_h: f32,
+        scroll: f32,
+        viewport_h: f32,
+        mut render_row: impl FnMut(&mut Self, usize),
+    ) {
+        if row_h <= 0.0 || total == 0 {
+            return;
+        }
+        let max_scroll = (total as f32 * row_h - viewport_h).max(0.0);
+        let scroll = scroll.clamp(0.0, max_scroll);
+        let first = (scroll / row_h).floor() as usize;
+        let last = (((scroll + viewport_h) / row_h).ceil() as usize).min(total);
+        if first > 0 {
+            self.spacer(Style::default().height(first as f32 * row_h));
+        }
+        for i in first..last {
+            render_row(self, i);
+        }
+        let remaining = total - last;
+        if remaining > 0 {
+            self.spacer(Style::default().height(remaining as f32 * row_h));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- App
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameStats {
+    pub skipped: bool,
+    pub nodes: usize,
+    pub items: usize,
+    pub batches: usize,
+    pub damage_rects: usize,
+    pub damage_area: f32,
+    pub layout_hits: u64,
+    pub layout_misses: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct Stats {
+    pub frames: u64,
+    pub skipped_frames: u64,
+    pub paint_skipped_frames: u64,
+    pub nodes_total: u64,
+    pub items_total: u64,
+    pub batches_total: u64,
+    pub damage_rects_total: u64,
+    pub memo_hits: u64,
+    pub memo_misses: u64,
+}
+
+pub struct App<P: Program> {
+    pub model: P::Model,
+    pub viewport: Size,
+    arena: Arena<Node>,
+    interner: Interner,
+    text_cache: TextCache,
+    layout_cache: LayoutCache,
+    retained: Retained,
+    scene: Vec<DisplayItem>, // pooled: capacity retained across frames
+    customs: WidgetRegistry, // rebuilt by the view each frame; cleared at frame start
+    access_info: FastMap<NodeId, AccessInfo>, // ditto (custom-widget accessibility)
+    hit_index: SpatialIndex, // rebuilt when retained swaps; used for hover on large trees
+    hit_index_valid: bool,
+    clipboard: Option<Box<dyn Clipboard>>, // set via set_clipboard (feature `clipboard` impls)
+    bindings: Vec<(NodeId, BoundValue)>,   // rebuilt by view each frame; applied before hashing
+    motions_pending: Vec<(u64, crate::anim::Spring)>,
+    executor: crate::executor::Executor,
+    motion_states: FastMap<u64, [crate::anim::Spring; 4]>,
+    pending_force: Vec<NodeId>,
+    last_damage: Vec<Rect>,
+    context: Option<Box<dyn std::any::Any + Send>>,
+    focus: Option<NodeId>,
+    focusables: Vec<NodeId>, // previous frame's list at frame start (tab cycling), rebuilt by view
+    memo_templates: FastMap<u64, (u64, Vec<Node>)>,
+    memo_hits: u64,
+    memo_misses: u64,
+    capture: Option<NodeId>, // pointer-captured custom widget
+    pub renderer: CpuRenderer,
+    pub gpu: NullGpu,
+    pub stats: Stats,
+    deps: Vec<(u64, u64)>,
+    last_root_hash: Option<u64>,
+    wake_at: Option<std::time::Instant>,
+    last_root: usize,
+    last_hover: Option<NodeId>,
+    new_rects: FastMap<NodeId, Rect>,
+    new_hashes: FastMap<NodeId, u64>,
+    new_info: FastMap<NodeId, (Kind, InternId)>,
+    new_order: Vec<NodeId>,
+    _program: std::marker::PhantomData<P>,
+}
+
+impl<P: Program> App<P> {
+    pub fn new(model: P::Model, viewport: Size) -> Self {
+        Self {
+            model,
+            viewport,
+            arena: Arena::default(),
+            interner: Interner::new(),
+            text_cache: TextCache::default(),
+            layout_cache: LayoutCache::default(),
+            retained: Retained::default(),
+            scene: Vec::new(),
+            customs: FastMap::default(),
+            access_info: FastMap::default(),
+            hit_index: SpatialIndex::default(),
+            hit_index_valid: false,
+            clipboard: None,
+            bindings: Vec::new(),
+            motions_pending: Vec::new(),
+            executor: crate::executor::Executor::new(),
+            motion_states: FastMap::default(),
+            pending_force: Vec::new(),
+            last_damage: Vec::new(),
+            context: None,
+            focus: None,
+            focusables: Vec::new(),
+            memo_templates: FastMap::default(),
+            memo_hits: 0,
+            memo_misses: 0,
+            capture: None,
+            renderer: CpuRenderer::new(
+                viewport.w as u32,
+                viewport.h as u32,
+                Color::from_hex(0x14141a),
+            ),
+            gpu: NullGpu::default(),
+            stats: Stats::default(),
+            deps: Vec::new(),
+            last_root_hash: None,
+            wake_at: None,
+            last_root: 0,
+            last_hover: None,
+            new_rects: FastMap::default(),
+            new_hashes: FastMap::default(),
+            new_info: FastMap::default(),
+            new_order: Vec::new(),
+            _program: std::marker::PhantomData,
+        }
+    }
+
+    /// Install a shaping backend (e.g. cosmic-text); forces a full relayout.
+    pub fn set_text_system(&mut self, sys: std::rc::Rc<dyn TextSystem>) {
+        self.text_cache.set_system(sys);
+        self.layout_cache.clear();
+        self.retained = Retained::default();
+        self.last_root_hash = None;
+        self.deps.clear();
+    }
+
+    /// Schedule a wakeup after `dur` (animation/timer): the platform loop
+    /// sleeps until then (`WaitUntil`) instead of spinning. The frame at or
+    /// after the deadline clears it.
+    pub fn wake_in(&mut self, dur: std::time::Duration) {
+        self.wake_at = Some(std::time::Instant::now() + dur);
+    }
+    pub fn wake_deadline(&self) -> Option<std::time::Instant> {
+        self.wake_at
+    }
+    /// Spawn a cooperative task stepped once per frame (before the view).
+    pub fn spawn_task(
+        &mut self,
+        name: impl Into<String>,
+        f: impl FnMut() -> bool + 'static,
+    ) -> crate::executor::TaskId {
+        self.executor.spawn(name, f)
+    }
+    pub fn executor(&self) -> &crate::executor::Executor {
+        &self.executor
+    }
+    /// Set keyboard focus by node id (platform adapters / assistive tech).
+    pub fn set_focus_by_id(&mut self, id: Option<NodeId>) {
+        self.focus = id;
+    }
+    /// Store a typed ambient context readable via `Ui::context::<T>()`.
+    pub fn set_context<T: std::any::Any + Send + 'static>(&mut self, ctx: T) {
+        self.context = Some(Box::new(ctx));
+    }
+    /// Request a repaint of a node next frame (external invalidation).
+    pub fn request_repaint(&mut self, id: NodeId) {
+        self.pending_force.push(id);
+    }
+    /// Damage rects from the most recent non-skipped frame (empty if the
+    /// last frame was skipped). Used by present-with-damage backends.
+    pub fn last_damage_rects(&self) -> &[Rect] {
+        &self.last_damage
+    }
+
+    pub fn set_clipboard(&mut self, cb: Box<dyn Clipboard>) {
+        self.clipboard = Some(cb);
+    }
+    pub fn paste_from_clipboard(&mut self) -> Option<String> {
+        self.clipboard.as_mut().and_then(|c| c.get_text())
+    }
+    pub fn copy_to_clipboard(&mut self, text: &str) -> bool {
+        self.clipboard.as_mut().is_some_and(|c| c.set_text(text))
+    }
+
+    pub fn resize(&mut self, viewport: Size) {
+        self.viewport = viewport;
+        self.renderer.resize(viewport.w as u32, viewport.h as u32);
+        self.layout_cache.clear();
+        self.retained = Retained::default();
+        self.deps.clear();
+    }
+
+    pub fn frame(&mut self, input: &FrameInput) -> FrameStats {
+        // Default device is the counting NullGpu (CPU renderer still paints).
+        let mut dev = std::mem::take(&mut self.gpu);
+        let s = self.frame_with(input, &mut dev);
+        self.gpu = dev;
+        s
+    }
+
+    /// Frame with an explicit GPU device (e.g. the wgpu backend). The device
+    /// receives the batched scene exactly when damage exists.
+    pub fn frame_with(&mut self, input: &FrameInput, device: &mut dyn GpuDevice) -> FrameStats {
+        self.stats.frames += 1;
+        if self.wake_at.is_some_and(|t| std::time::Instant::now() >= t) {
+            self.wake_at = None;
+        }
+        self.executor.step_all();
+        self.arena.reset();
+        let mut root_node = Node::new(ROOT_ID, Kind::Container);
+        root_node.style = Style::default();
+        let root = self.arena.alloc(root_node);
+        self.last_root = root;
+
+        // Tab cycling uses last frame's focusable list, before it is rebuilt.
+        if matches!(input.key, Some(KeyAction::Tab) | Some(KeyAction::BackTab))
+            && !self.focusables.is_empty()
+        {
+            let n = self.focusables.len();
+            let cur = self
+                .focus
+                .and_then(|f| self.focusables.iter().position(|&x| x == f));
+            let next = match (input.key, cur) {
+                (Some(KeyAction::Tab), Some(i)) => (i + 1) % n,
+                (Some(KeyAction::Tab), None) => 0,
+                (Some(KeyAction::BackTab), Some(i)) => (i + n - 1) % n,
+                _ => n - 1,
+            };
+            self.focus = Some(self.focusables[next]);
+        }
+        self.customs.clear();
+        self.access_info.clear();
+        self.bindings.clear();
+        self.motions_pending.clear();
+        self.last_damage.clear();
+        self.focusables.clear();
+        let prev_rects = std::mem::take(&mut self.retained.rects);
+        let (pending, deps, forced) = {
+            let mut ui = Ui::new(
+                &mut self.arena,
+                &mut self.interner,
+                &prev_rects,
+                input,
+                &mut self.customs,
+                &mut self.access_info,
+                &mut self.capture,
+                &mut self.bindings,
+                &mut self.motions_pending,
+                &self.context,
+                &mut self.focus,
+                &mut self.focusables,
+                &mut self.memo_templates,
+                &mut self.memo_hits,
+                &mut self.memo_misses,
+                root,
+            );
+            let ((), deps) = track(|| P::view(&mut self.model, &mut ui));
+            (
+                std::mem::take(&mut ui.pending),
+                deps,
+                std::mem::take(&mut ui.force_damage),
+            )
+        };
+        self.retained.rects = prev_rects;
+
+        let had_msgs = !pending.is_empty();
+        for m in pending {
+            P::update(&mut self.model, m);
+        }
+
+        // Apply signal bindings: mutate retained nodes in place from their
+        // signals (fine-grained path). Runs before hashing so a signal-only
+        // change changes the structural hash and damages correctly.
+        if !self.bindings.is_empty() {
+            let bindings = std::mem::take(&mut self.bindings);
+            let by_id: FastMap<NodeId, usize> =
+                self.arena.iter_alive().map(|(i, n)| (n.id, i)).collect();
+            for (id, bound) in &bindings {
+                let Some(&idx) = by_id.get(id) else { continue };
+                match bound {
+                    BoundValue::Text(sig) => {
+                        let t = sig.peek();
+                        let interned = self.interner.get_or_intern(&t);
+                        self.arena.get_mut(idx).text = interned;
+                    }
+                    BoundValue::Number(sig) => {
+                        self.arena.get_mut(idx).value = sig.peek();
+                    }
+                    BoundValue::Bool(sig) => {
+                        self.arena.get_mut(idx).checked = sig.peek();
+                    }
+                    BoundValue::DerivedText(compute) => {
+                        let t = compute();
+                        let interned = self.interner.get_or_intern(&t);
+                        self.arena.get_mut(idx).text = interned;
+                    }
+                }
+            }
+        }
+
+        self.stats.memo_hits = self.memo_hits;
+        self.stats.memo_misses = self.memo_misses;
+
+        // Hash the view output (O(n) integer ops over the arena). A frame is
+        // skipped only when the new tree is structurally identical to the
+        // retained one, no events arrived, and hover did not move — layout,
+        // scene building and painting (the expensive parts) are then all
+        // avoided. The hash covers untracked model reads; signal deps are
+        // still recorded for diagnostics.
+        let root_hash = hash_subtree(&mut self.arena, root);
+        let hover_now = self.hover_at(input.mouse, &self.retained, true);
+        let hover_changed = hover_now != self.last_hover;
+        let identical = self.last_root_hash == Some(root_hash);
+        // Active motion springs and externally requested repaints must also
+        // block skipping: view output can be identical while rendered rects
+        // are still moving (or an external invalidation is pending).
+        let motions_active = self
+            .motion_states
+            .values()
+            .any(|ss| ss.iter().any(|s| !s.is_settled()));
+        if !had_msgs
+            && !input.has_events()
+            && !hover_changed
+            && identical
+            && !motions_active
+            && self.pending_force.is_empty()
+        {
+            self.deps = deps;
+            self.stats.skipped_frames += 1;
+            return FrameStats {
+                skipped: true,
+                nodes: self.arena.alive(),
+                items: self.scene.len(),
+                ..Default::default()
+            };
+        }
+        self.deps = deps;
+        self.last_root_hash = Some(root_hash);
+        let hits0 = self.layout_cache.hits;
+        let misses0 = self.layout_cache.misses;
+        self.new_rects.clear();
+        self.new_order.clear();
+        self.new_hashes.clear();
+        self.new_info.clear();
+        #[cfg(feature = "taffy-layout")]
+        crate::tree::arrange_taffy(
+            &self.arena,
+            &self.interner,
+            &mut self.text_cache,
+            &mut self.layout_cache,
+            root,
+            Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h),
+            &mut self.new_rects,
+            &mut self.new_order,
+            Some(&self.customs),
+        );
+        #[cfg(not(feature = "taffy-layout"))]
+        arrange_ex(
+            &self.arena,
+            &self.interner,
+            &mut self.text_cache,
+            &mut self.layout_cache,
+            root,
+            Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h),
+            &mut self.new_rects,
+            &mut self.new_order,
+            Some(&self.customs),
+        );
+        collect_info(&self.arena, root, &mut self.new_hashes, &mut self.new_info);
+
+        // Motion: spring animated rects from last frame toward layout targets.
+        if !self.motion_states.is_empty() || !self.motions_pending.is_empty() {
+            let mut targets: Vec<(NodeId, u64, Rect)> = Vec::new();
+            for (_, n) in self.arena.iter_alive() {
+                if n.motion_key != 0 {
+                    if let Some(r) = self.new_rects.get(&n.id) {
+                        targets.push((n.id, n.motion_key, *r));
+                    }
+                }
+            }
+            let pending = std::mem::take(&mut self.motions_pending);
+            for (id, key, target) in targets {
+                let springs = self.motion_states.entry(key).or_insert_with(|| {
+                    let mk = |v: f64| crate::anim::Spring {
+                        x: v,
+                        v: 0.0,
+                        target: v,
+                        stiffness: 90.0,
+                        damping: 14.0,
+                    };
+                    [
+                        mk(target.x as f64),
+                        mk(target.y as f64),
+                        mk(target.w as f64),
+                        mk(target.h as f64),
+                    ]
+                });
+                // Adopt template stiffness/damping for newly-seen keys.
+                if let Some((_, tmpl)) = pending.iter().find(|(k, _)| *k == key) {
+                    for s in springs.iter_mut() {
+                        s.stiffness = tmpl.stiffness;
+                        s.damping = tmpl.damping;
+                    }
+                }
+                let vals = [
+                    target.x as f64,
+                    target.y as f64,
+                    target.w as f64,
+                    target.h as f64,
+                ];
+                for (s, t) in springs.iter_mut().zip(vals) {
+                    s.target = t;
+                    s.step(1.0 / 60.0);
+                }
+                self.new_rects.insert(
+                    id,
+                    Rect::new(
+                        springs[0].x as f32,
+                        springs[1].x as f32,
+                        springs[2].x.max(0.0) as f32,
+                        springs[3].x.max(0.0) as f32,
+                    ),
+                );
+            }
+        }
+
+        let mut damage = diff(&self.retained, &self.new_rects, &self.new_hashes);
+        let mut forced_all = forced.clone();
+        forced_all.append(&mut self.pending_force);
+        for id in &forced_all {
+            if let Some(r) = self.new_rects.get(id) {
+                damage.add(*r);
+            }
+            if let Some(r) = self.retained.rects.get(id) {
+                damage.add(*r);
+            }
+        }
+        if hover_changed {
+            if let Some(id) = self.last_hover {
+                if let Some(r) = self.retained.rects.get(&id) {
+                    damage.add(*r);
+                }
+            }
+            let new_hover = self.hover_at(
+                input.mouse,
+                &Retained {
+                    rects: self.new_rects.clone(),
+                    hashes: self.new_hashes.clone(),
+                    info: self.new_info.clone(),
+                    order: self.new_order.clone(),
+                },
+                false,
+            );
+            if let Some(id) = new_hover {
+                if let Some(r) = self.new_rects.get(&id) {
+                    damage.add(*r);
+                }
+            }
+            self.last_hover = hover_now.or(new_hover);
+        } else {
+            self.last_hover = hover_now;
+        }
+
+        self.last_damage = damage.rects.clone();
+        let stats = FrameStats {
+            skipped: false,
+            nodes: self.arena.alive(),
+            items: 0,
+            batches: 0,
+            damage_rects: damage.rects.len(),
+            damage_area: damage.bounds().area(),
+            layout_hits: self.layout_cache.hits - hits0,
+            layout_misses: self.layout_cache.misses - misses0,
+        };
+
+        if damage.is_empty() {
+            self.stats.paint_skipped_frames += 1;
+            // Identical structure: retained remains valid.
+            return FrameStats {
+                items: self.scene.len(),
+                ..stats
+            };
+        }
+
+        self.scene.clear(); // pooled buffer: capacity retained
+        build_scene_ex(
+            &self.arena,
+            root,
+            &self.new_rects,
+            &mut self.interner,
+            &mut self.text_cache,
+            input.mouse,
+            &mut self.scene,
+            Some(&self.customs),
+        );
+        let batches = batch(&self.scene);
+        device.draw(&batches, &self.scene, &self.interner);
+        self.renderer.render_with_sys(
+            &self.scene,
+            &self.interner,
+            &damage,
+            self.text_cache.system(),
+        );
+
+        self.retained.rects = std::mem::take(&mut self.new_rects);
+        self.retained.hashes = std::mem::take(&mut self.new_hashes);
+        self.retained.info = std::mem::take(&mut self.new_info);
+        self.retained.order = std::mem::take(&mut self.new_order);
+        // Spatial index is only needed for hover queries (mouse present).
+        self.hit_index_valid = input.mouse.is_some();
+        if self.hit_index_valid {
+            self.hit_index = SpatialIndex::build(&self.retained.rects, &self.retained.order);
+        }
+
+        self.stats.nodes_total += stats.nodes as u64;
+        self.stats.items_total += self.scene.len() as u64;
+        self.stats.batches_total += batches.len() as u64;
+        self.stats.damage_rects_total += damage.rects.len() as u64;
+
+        FrameStats {
+            items: self.scene.len(),
+            batches: batches.len(),
+            ..stats
+        }
+    }
+
+    fn hover_at(
+        &self,
+        mouse: Option<Point>,
+        retained: &Retained,
+        use_index: bool,
+    ) -> Option<NodeId> {
+        let m = mouse?;
+        if use_index && self.hit_index_valid && retained.order.len() > 256 {
+            return self
+                .hit_index
+                .query(m, &retained.rects)
+                .into_iter()
+                .find(|id| retained.info.get(id).map(|(k, _)| *k) == Some(Kind::Button));
+        }
+        for &id in retained.order.iter().rev() {
+            if let Some(&(kind, _)) = retained.info.get(&id) {
+                if kind == Kind::Button {
+                    if let Some(r) = retained.rects.get(&id) {
+                        if r.contains(m) {
+                            return Some(id);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    // -- queries (hit-testing, automation, tests, screenshots)
+    /// All retained nodes containing `p`, topmost (latest paint order) first.
+    pub fn hit_test(&self, p: Point) -> Vec<NodeId> {
+        self.hit_index.query(p, &self.retained.rects)
+    }
+    pub fn find_rect(&self, text: &str) -> Option<Rect> {
+        for &id in self.retained.order.iter().rev() {
+            if let Some(&(_, t)) = self.retained.info.get(&id) {
+                if self.interner.resolve(t) == text {
+                    return self.retained.rects.get(&id).copied();
+                }
+            }
+        }
+        None
+    }
+    pub fn rect_of(&self, id: NodeId) -> Option<Rect> {
+        self.retained.rects.get(&id).copied()
+    }
+    pub fn scene(&self) -> &[DisplayItem] {
+        &self.scene
+    }
+    pub fn scene_texts(&self) -> Vec<String> {
+        self.scene
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Text(t) => Some(self.interner.resolve(t.text).to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+    pub fn interner(&self) -> &Interner {
+        &self.interner
+    }
+    pub fn text_cache(&self) -> &TextCache {
+        &self.text_cache
+    }
+    pub fn layout_cache(&self) -> &LayoutCache {
+        &self.layout_cache
+    }
+    /// Accessibility descriptions collected from custom widgets this frame,
+    /// keyed by node id (see `CustomWidget::accessibility`).
+    pub fn accessibility(&self) -> &FastMap<NodeId, AccessInfo> {
+        &self.access_info
+    }
+    /// Live accessibility tree data for this frame: built-in widgets get
+    /// roles/labels from their kind+text; custom widgets override via
+    /// `CustomWidget::accessibility`. Platform adapters (e.g.
+    /// `to_accesskit_node`, feature `accesskit`) consume this list.
+    pub fn accessibility_tree(&self) -> Vec<AccessNode> {
+        fn walk(
+            app: &App<impl Program>,
+            idx: usize,
+            parent: Option<NodeId>,
+            out: &mut Vec<AccessNode>,
+        ) {
+            let node = app.arena.get(idx);
+            let id = node.id;
+            let here_parent = parent;
+            if let Some(&rect) = app.retained.rects.get(&id) {
+                let custom = app.access_info.get(&id);
+                let mapped = match custom {
+                    Some(info) => Some((info.role, info.label.clone())),
+                    None => match node.kind {
+                        Kind::Button | Kind::Checkbox => Some((
+                            AccessRole::Button,
+                            app.interner.resolve(node.text).to_owned(),
+                        )),
+                        Kind::Slider => Some((
+                            AccessRole::Slider,
+                            app.interner.resolve(node.text).to_owned(),
+                        )),
+                        Kind::TextInput => Some((
+                            AccessRole::TextInput,
+                            app.interner.resolve(node.text).to_owned(),
+                        )),
+                        Kind::Label => {
+                            Some((AccessRole::Text, app.interner.resolve(node.text).to_owned()))
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some((role, label)) = mapped {
+                    out.push(AccessNode {
+                        id,
+                        parent: here_parent,
+                        role,
+                        label,
+                        rect,
+                        focused: app.focus == Some(id),
+                    });
+                    // Children of an included node parent to it.
+                    for c in children(&app.arena, idx) {
+                        walk(app, c, Some(id), out);
+                    }
+                    return;
+                }
+            }
+            for c in children(&app.arena, idx) {
+                walk(app, c, here_parent, out);
+            }
+        }
+        let mut out = Vec::new();
+        if self.arena.alive() > 0 {
+            walk(self, self.last_root, None, &mut out);
+        }
+        out
+    }
+    pub fn retained(&self) -> &Retained {
+        &self.retained
+    }
+    pub fn write_ppm(&self, path: &str) -> std::io::Result<()> {
+        self.renderer.write_ppm(path)
+    }
+    /// Dispatch a message outside a frame (Elm loop entry point).
+    pub fn dispatch(&mut self, msg: P::Msg) {
+        P::update(&mut self.model, msg);
+    }
+    /// Indented inspector dump of the last frame's tree (kind, rect, text) —
+    /// Floem-inspector-style debugging for tests and tooling.
+    pub fn debug_tree(&self) -> String {
+        if self.arena.alive() == 0 {
+            return "(no frame yet)".to_owned();
+        }
+        fn walk(app: &App<impl Program>, idx: usize, depth: usize, out: &mut String) {
+            let node = app.arena.get(idx);
+            let rect = app.retained.rects.get(&node.id);
+            let text = app.interner.resolve(node.text);
+            let short: String = text.chars().take(28).collect();
+            out.push_str(&format!(
+                "{}{:?} {:?} {:?}\n",
+                "  ".repeat(depth),
+                node.kind,
+                rect,
+                if short.is_empty() { "" } else { &short }
+            ));
+            for c in children(&app.arena, idx) {
+                walk(app, c, depth + 1, out);
+            }
+        }
+        let mut s = String::new();
+        walk(self, self.last_root, 0, &mut s);
+        s
+    }
+}
+
+/// Headless test harness (Masonry `TestHarness` pattern): drive a `Program`
+/// with simulated input and assert on model, scene texts, accessibility
+/// tree and pixels — no window involved.
+pub struct TestHarness<P: Program> {
+    pub app: App<P>,
+}
+impl<P: Program> TestHarness<P> {
+    pub fn new(model: P::Model, viewport: Size) -> Self {
+        let mut h = Self {
+            app: App::new(model, viewport),
+        };
+        h.frame(&FrameInput::default());
+        h
+    }
+    pub fn frame(&mut self, input: &FrameInput) -> FrameStats {
+        self.app.frame(input)
+    }
+    pub fn click_text(&mut self, text: &str) -> bool {
+        let Some(r) = self.app.find_rect(text) else {
+            return false;
+        };
+        self.app.frame(&FrameInput {
+            mouse: Some(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)),
+            click_edge: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+        self.app.frame(&FrameInput::default());
+        true
+    }
+    pub fn click_at(&mut self, p: Point) {
+        self.app.frame(&FrameInput {
+            mouse: Some(p),
+            click_edge: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+    }
+    pub fn type_text(&mut self, s: &str) {
+        self.app.frame(&FrameInput {
+            text: s.to_owned(),
+            ..Default::default()
+        });
+    }
+    pub fn press(&mut self, key: KeyAction) {
+        self.app.frame(&FrameInput {
+            key: Some(key),
+            ..Default::default()
+        });
+    }
+    pub fn texts(&self) -> Vec<String> {
+        self.app.scene_texts()
+    }
+}
+
+fn collect_info(
+    arena: &Arena<Node>,
+    idx: usize,
+    hashes: &mut FastMap<NodeId, u64>,
+    info: &mut FastMap<NodeId, (Kind, InternId)>,
+) {
+    let n = arena.get(idx);
+    hashes.insert(n.id, n.own_hash); // diffing uses own-field hashes
+    info.insert(n.id, (n.kind, n.text));
+    let mut cur = n.first_child;
+    while let Some(c) = cur {
+        cur = arena.get(c).next_sibling;
+        collect_info(arena, c, hashes, info);
+    }
+}

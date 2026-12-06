@@ -1,0 +1,67 @@
+[package]
+name = "fusion-ui"
+version = "0.1.0"
+edition = "2021"
+description = "Immediate-mode Rust UI that sleeps when nothing changes and renders on CPU or GPU from one scene, with damage-tracked repaint and a dependency-free core."
+license = "MIT OR Apache-2.0"
+keywords = ["gui", "ui", "immediate-mode", "gpu", "reactive"]
+categories = ["gui"]
+
+[lib]
+name = "fusion_ui"
+path = "src/lib.rs"
+
+[features]
+# Real window + GPU backend (winit + wgpu) over the batched scene. Off by
+# default so the core crate stays dependency-free and builds anywhere.
+window = ["dep:wgpu", "dep:winit", "dep:pollster"]
+# Real text shaping/rasterization via cosmic-text (HarfBuzz-class shaping,
+# swash rasterization, system font fallback).
+shaped-text = ["dep:cosmic-text"]
+# Reserved for future CLI/MCP tooling (src/bin/fusion.rs). Empty today so the
+# flag exists and `compiled_features()` can report it; add serde deps here then.
+mcp = []
+# OS clipboard via arboard (Ctrl+V paste in the winit runner).
+clipboard = ["dep:arboard"]
+# AccessKit tree conversion for CustomWidget::accessibility().
+accesskit = ["dep:accesskit"]
+# Live platform accessibility via accesskit_winit (winit adapter).
+accesskit-winit = ["dep:accesskit_winit", "accesskit", "window"]
+# Rope-backed editor buffer (ropey) for large documents.
+rope = ["dep:ropey"]
+# Taffy layout backend (flex/grid/block solver) behind the same Style.
+taffy-layout = ["dep:taffy"]
+# Zero-GPU window presentation: blit the CPU framebuffer via softbuffer.
+softbuffer = ["dep:softbuffer"]
+# Normalized pointer/keyboard/IME input types (winit conversion in runner).
+ui-events = ["dep:ui-events"]
+# Parley text layout backend (Fontique+HarfRust+Skrifa+ICU4X stack).
+parley-text = ["dep:parley"]
+# vello_cpu software rendering backend over the same scene.
+vello-cpu = ["dep:vello_cpu"]
+
+[dependencies]
+wgpu = { version = "31", optional = true }
+winit = { version = "0.30", optional = true }
+pollster = { version = "1.0", optional = true }
+cosmic-text = { version = "0.19", optional = true }
+arboard = { version = "3", optional = true }
+accesskit = { version = "0.25", optional = true }
+accesskit_winit = { version = "0.34", optional = true }
+ropey = { version = "1.6", optional = true }
+taffy = { version = "0.16", optional = true }
+softbuffer = { version = "0.4", optional = true }
+ui-events = { version = "0.3", optional = true }
+parley = { version = "0.14", optional = true }
+vello_cpu = { version = "0.4", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.bench]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

@@ -1,0 +1,156 @@
+# PLAN.md — Fusion UI milestones
+
+Status legend: ✅ done (tests/commands run) · 🔨 in progress · ⏭ next ·
+💡 deferred idea (see ARCHITECTURE.md). Update this file in the same change
+that completes a step. Measurements live in `PERF.md`, never from memory.
+
+## Current step
+
+⏭ **Next: M10 persistent-arena prototype, or M7/M8 remainders.**
+M6 (whole-frame benchmarks) is complete and published in `PERF.md`.
+Verified state (2026-12-06, just run): all-features suite **51/51 green**
+(26 unit + 24 integration + doctest, features: window, shaped-text,
+clipboard, accesskit, accesskit-winit, rope, taffy-layout, softbuffer,
+ui-events, parley-text, vello-cpu), clippy `--all-targets` clean,
+`cargo fmt --check` clean.
+Positioning (per AGENTS.md): immediate-mode UI that sleeps when nothing
+changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
+**not** source-compatible with them and no universal "miles better" claim
+(tick = parity with egui, ~10× cheaper idle frames — PERF.md).
+
+### Handoff snapshot (for a fresh session)
+
+- Read in order: `llms.txt` → `AGENTS.md` → this file → `ARCHITECTURE.md`
+  → `GUIDE.md`. ADRs in `docs/adr/` (0001 skip gate · 0002 identity ·
+  0003 seams · 0004 own-hash diffing · 0005 blit study).
+- Toolchain: `cargo +stable-x86_64-pc-windows-msvc …` (gnullvm default
+  has no linker on this machine).
+- Feature flags: `window` (wgpu+winit), `shaped-text` (cosmic-text),
+  `clipboard` (arboard), `accesskit` + `accesskit-winit` (live a11y in
+  wgpu runner), `rope` (ropey editor), `taffy-layout`, `softbuffer`
+  (CPU window), `ui-events` (input conversion), `parley-text`,
+  `vello-cpu`, `mcp` (reserved empty — CLI/MCP deferred to M9).
+- Known remaining gaps (honest): GPUI never benchmarked on this machine
+  (CPUI's published M4 numbers cited instead); AccessKit feeding only in
+  wgpu runner (not softbuffer CPU runner); bidi *rendering* via bitmap
+  atlas is LTR-only (cosmic shaping handles bidi measurement); no IME
+  candidate window (composition/commit consumed, platform draws it);
+  persistent-arena prototype not built (M10 trigger: >10k live nodes,
+  bench_large harness ready); vello GPU backend deferred (vello_cpu done).
+- Compare-bench methodology caveats live in PERF.md — do not quote its
+  Iced hand-driven whole-frame number without the caveat.
+
+## Milestones
+
+### ✅ M0 — Headless core
+`Program` (Elm) + immediate `Ui` + `Signal`, arena tree, flex layout,
+structural-hash skip, own-hash diff/damage, CPU renderer, PPM export.
+17 tests. (Superseded counts below.)
+
+### ✅ M1 — Widgets & interactions
+Button/checkbox/slider/text-input/image, hover, virtual lists (100k rows),
+simulated-input integration tests (clicks, drags, typing), pixel tests.
+
+### ✅ M2 — Real GPU/window backend (`window` feature)
+wgpu renderer over the batched scene (SDF rects, glyph atlas, exact CPU
+pixel parity offscreen on GTX 1070 via `gpu_smoke`), winit runner proven
+by a live windowed run + desktop screenshot (auto-exit smoke mode:
+`FUSION_SMOKE_SECONDS`).
+
+### ✅ M3 — Real text shaping (`shaped-text` feature)
+cosmic-text measurement (proportional advances, font fallback) + swash
+rasterization wired into the CPU renderer and the wgpu atlas
+(95-glyph shaped atlas installed in `gpu_smoke`; shaped dashboard PPM
+visually verified). Bitmap font remains the no-feature fallback.
+
+### ✅ M4 — Execution-model hardening (external review fixes)
+- Signal wakeups (`register_wakeup`, fired only on real change) + timer
+  wakeups (`App::wake_in` → runner `WaitUntil`), so idle loops sleep
+  instead of evaluating view+hash at refresh rate.
+- Identity excludes dynamic text; `ui.key(k)` and `ui.scope(name, ..)`
+  (keyed transparent container) stabilise identity under sibling edits.
+- `CustomWidget` protocols: `damage_key()` repaint requests, pointer
+  capture with drag/release events, `accessibility()` hook surfaced via
+  `App::accessibility()`.
+- Documented ordering contract (msgs drain after whole view; hit-test
+  against last frame's rects) with regression tests; damage propagation
+  regression test (height growth damages reflowed siblings).
+- 26 tests green (default + `window` + `shaped-text`), clippy clean.
+
+### ✅ M5 — Ecosystem breadth (from the full Rust GUI survey)
+Implemented from the wider ecosystem list, each behing existing seams:
+- Animation: `src/anim.rs` springs/easing/keyframes (Floem/Rosin-style),
+  driven by `App::wake_in`; `examples/animation.rs`.
+- Terminal backend: `TerminalDevice` ANSI `GpuDevice` (Ratatui-style).
+- Grid layout: `Style::grid_cols` + `ui.grid(..)` equal tracks
+  (Taffy/Floem/Bevy parity, simplified; full CSS grid deferred).
+- Spatial hit-testing: uniform-grid `SpatialIndex` (rstar-style),
+  used for hover on >256-node trees; `App::hit_test` public.
+- Multi-line `ui.text_area(..)` + clipboard paste (`FrameInput::paste`,
+  Ctrl+V in winit runner under feature `clipboard`, arboard).
+- AccessKit conversion (`to_accesskit_node`, feature `accesskit`).
+- Signal bindings: retained nodes mutated in place from signals
+  (`label_signal`/`checkbox_signal`/`slider_signal`, applied pre-hash).
+- Text: word wrapping (layout + render, cosmic `Wrap::Word` when shaped),
+  IME composition/commit display + insert, cursor `TextEditor`,
+  rope-backed `RopeEditor` (feature `rope`, ropey).
+- Focus model: click-to-focus, Tab/BackTab cycling, first-focusable
+  auto-focus, editing gated on focus; live `accessibility_tree()` data.
+- View-build memoization: `ui.memo(key, inputs, f)` clones unchanged
+  subtrees from template without running the closure.
+- Softbuffer CPU window path (`run_windowed_cpu`, feature `softbuffer`),
+  screenshot-verified; taffy layout backend (feature `taffy-layout`).
+- Blit blueprint study (ADR 0005): frame-to-frame rect motion springs
+  (`ui.motion`), typed ambient context (`App::set_context`/`Ui::context`),
+  derived signal bindings (`label_derived`), external repaint requests
+  (`App::request_repaint`), damage-scoped softbuffer present, terminal
+  cell-diff present. Tests: 48 green across all features.
+
+### ✅ M6 — Whole-frame competitive benchmarks
+
+- egui: layout+shapes+tessellation, same program — done (see PERF.md).
+- Iced: view-build lower bound — done. Whole-frame (diff+layout+draw+
+  tiny-skia paint into pixmap, driven by hand through its runtime
+  sequence) — measured ~117–144 ms/frame with that drive method (fresh
+  element tree/frame; bypasses runtime caching — see PERF.md caveat).
+- Slint 1.19: software-renderer whole-frame via `MinimalSoftwareWindow`
+  in `compare-bench` — done: ~215–416µs/frame (latest clean ~224µs;
+  required explicit `WindowSize::Physical` + trait `request_redraw`).
+- GPUI: not benchmarked on this machine (no stable crates.io whole-frame
+  headless path); rely on CPUI's published M4 comparison, cited as such.
+
+### ⏭ M7 — Text completeness
+Wrapping done (layout + render, cosmic `Wrap::Word` when shaped);
+rope-backed editing done (feature `rope`); remaining: bidi *rendering*
+(cosmic shapes/measures bidi, bitmap atlas path is LTR), colour-emoji
+coverage synthesis done in shaping (tinted, not full colour),
+emoji/colour-glyph fallback policy.
+
+### ⏭ M8 — Accessibility & platform services
+Done: clipboard (`arboard`, Ctrl+V), focus model (auto-first, click,
+Tab/BackTab, focus-gated editing), live AccessKit feeding in the wgpu
+runner via `accesskit_winit` (initial tree + per-frame updates +
+Click/Focus actions). Remaining: AccessKit in the softbuffer CPU runner,
+ IME candidate-window plumbing is the platform's (composition/commit
+events are consumed), native file dialogs/tray.
+
+### ⏭ M10 — Persistent-arena prototype (trigger met at 10k nodes)
+bench_large measured: 10,003 unvirtualized nodes → idle 2.75ms,
+tick 18.9ms (over 60fps). Prototype a persistent arena (Blit-style
+frame retention by call-site identity) behind a feature and compare
+against bench_large + the 303-node bench before adopting. Mitigations
+already shipped: virtual lists, ui.memo.
+
+### 💡 M9+ — Deferred evaluations (trigger-based, see ARCHITECTURE.md)
+CLI/MCP tooling (`src/bin/fusion.rs` + `mcp` feature deps; entry APIs
+`VERSION`/`compiled_features()`/`App::stats` already public) ·
+vello GPU backend (vello_cpu shipped) · hot reload · flight-recorder
+tracing (Rosace-style) · docking/plot widgets (egui_dock/iced_aw style).
+Implemented since the first draft of this list: taffy backend, generational
+arena handles, parley backend, spatial hit-index, AccessKit live feeding.
+
+## Non-goals (reaffirmed)
+
+No webview/DOM/JS runtime in the core; no OS-native widget bindings as the
+rendering model; no ECS-as-core; no five semantic framework adapters —
+three seams only (ARCHITECTURE.md).

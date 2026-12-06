@@ -1,0 +1,169 @@
+# GUIDE.md — Fusion UI tutorial
+
+Task-oriented walkthrough. Every snippet mirrors a runnable example in
+`examples/` (paths noted). Build commands use the MSVC toolchain on this
+machine: `cargo +stable-x86_64-pc-windows-msvc …` (see `CONTRIBUTING.md`).
+
+## 1. Elm counter (Iced shape) — `examples/counter.rs`
+
+```rust
+use fusion_ui::*;
+
+struct Model { count: i32 }
+#[derive(Clone)]
+enum Msg { Inc, Dec }
+struct CounterApp;
+
+impl Program for CounterApp {
+    type Model = Model;
+    type Msg = Msg;
+    fn update(m: &mut Model, msg: Msg) {
+        match msg { Msg::Inc => m.count += 1, Msg::Dec => m.count -= 1 }
+    }
+    fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
+        ui.column(Style::default().padding_all(16.0).gap(8.0).grow(1.0), |ui| {
+            ui.label(&format!("count: {}", m.count));
+            ui.row(Style::default().gap(8.0), |ui| {
+                ui.button_msg("-", Msg::Dec);
+                ui.button_msg("+", Msg::Inc);
+            });
+        });
+    }
+}
+
+let mut app = App::<CounterApp>::new(Model { count: 0 }, Size::new(400.0, 300.0));
+app.frame(&FrameInput::default());          // headless: no window needed
+app.write_ppm("frame.ppm").unwrap();        // CPU-rendered screenshot
+```
+
+`button_msg` clicks are queued during the view and drained into `update`
+**after the whole view completes** (see the ordering contract in
+`ARCHITECTURE.md`). Hit-testing uses last frame's rects — `app.find_rect("+")`
+in tests finds a button's laid-out rect for simulating clicks.
+
+## 2. Immediate responses (egui/CPUI shape)
+
+Skip messages when you want direct mutation:
+
+```rust
+fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
+    ui.column(Style::default().gap(8.0), |ui| {
+        if ui.button("save") { m.saved = true; }          // clicked?
+        ui.checkbox("enabled", &mut m.enabled);            // toggles *bool
+        if ui.text_input(&mut m.name, "name", Style::default()) { /* edited */ }
+    });
+}
+```
+
+Or write the app in egui/CPUI *style* directly against Fusion's `Ui` via the
+`ImmediateApp` adapter (`fn ui(&mut self, ui: &mut Ui<'_, NoMsg>)`, run as
+`App::<Immediate<MyApp>>`, `src/extend.rs`). Note: this is a shape wrapper
+for Fusion's own widgets — Fusion is not source-compatible with egui/CPUI,
+and no egui/CPUI code runs unmodified.
+
+## 3. Reactive signals (Slint/Floem shape)
+
+```rust
+struct Model { tick: Signal<u64>, volume: Signal<f64> }
+
+// in view:
+let t = model.tick.get();                    // tracked dependency
+ui.label(&format!("tick {t}"));
+
+// elsewhere (timer, worker, another widget):
+model.tick.set(42);                          // equal-value set = no-op, no wakeup
+model.volume.update(|v| *v = (*v + 0.1).min(1.0));
+```
+
+Signals are the *wakeup* trigger (registered wakers request a redraw; the
+winit runner sleeps when idle). Whether a frame repaints is decided by the
+structural hash of the view output — never by signal deps alone.
+
+## 4. Widgets & virtual lists — `examples/dashboard.rs`
+
+Labels, buttons, checkboxes, sliders (`ui.slider(v, style) -> (changed,
+value)`), text inputs, images (placeholders until a texture backend fills
+them), spacers, and `ui.virtual_list(total, row_h, scroll, viewport_h,
+render_row)` for 100k-row lists that only build a viewport of nodes.
+
+## 5. Custom widget (Floem/Xilem shape)
+
+```rust
+struct Dial { on: bool }
+impl CustomWidget for Dial {
+    fn measure(&self, _avail: Size) -> Size { Size::new(48.0, 48.0) }
+    fn paint(&self, rect: Rect, out: &mut Vec<DisplayItem>) {
+        let color = if self.on { Color::from_hex(0x22cc66) } else { Color::from_hex(0xcc3344) };
+        out.push(DisplayItem::Rect { rect, color, radius: 8.0, border: None });
+    }
+    fn damage_key(&self) -> u64 { self.on as u64 }   // repaint when this changes
+    fn accessibility(&self) -> Option<AccessInfo> {
+        Some(AccessInfo { role: AccessRole::Button, label: "dial".into() })
+    }
+}
+// in view:
+if ui.custom(Box::new(Dial { on: m.on }), Style::default()) { m.on = !m.on; }
+```
+
+Pressing the widget captures the pointer: drag events (`ev.dragging`)
+arrive even outside its rect until `ev.released`.
+
+## 6. Real window + GPU — `examples/windowed.rs`
+
+```sh
+cargo run --release --features window --example windowed
+FUSION_SMOKE_SECONDS=8 cargo run --release --features window --example windowed  # self-terminating smoke run
+```
+
+`run_windowed::<P>(model, title, size)` drives `App::frame_with` from winit
+events and presents the wgpu scene. Headless equivalent:
+`--features window --example gpu_smoke` renders offscreen and asserts GPU
+pixels match the CPU renderer.
+
+## 7. Real fonts — `shaped-text` feature
+
+```rust
+#[cfg(feature = "shaped-text")]
+app.set_text_system(std::rc::Rc::new(CosmicTextSystem::new()));
+```
+
+Enables cosmic-text measurement + swash rasterization on both renderers.
+The windowed runner installs it automatically under this feature.
+
+## 8. Identity in dynamic layouts
+
+Ids exclude dynamic text by design. When siblings insert/remove around a
+widget whose identity must survive (focus, capture):
+
+```rust
+ui.scope("form", |ui| { ui.text_input(&mut m.name, "name", Style::default()); });
+ui.key(42); ui.button("target");   // next widget only
+```
+
+## 9. More paths (all implemented, see examples/tests)
+
+- **Signal-bound widgets**: `label_signal` / `checkbox_signal` /
+  `slider_signal` — retained nodes mutated in place from signals without
+  `get()` reads in the view (fine-grained path).
+- **Memoized subtrees**: `ui.memo(key, inputs, |ui| ..)` — unchanged
+  inputs clone the template; the closure does not run.
+- **Focus**: text widgets auto-focus the first focusable, click-to-focus,
+  Tab/BackTab cycles; editing only applies to the focused widget.
+- **Text editing**: `text_editor` (cursor, arrows/Home/End/Delete, IME
+  composition preview + commit), `text_rope_editor` (feature `rope`),
+  wrapped labels, clipboard paste via `FrameInput::paste`.
+- **CPU-only window**: `run_windowed_cpu` (feature `softbuffer`) —
+  `examples/windowed_cpu.rs`; terminal output via `TerminalDevice`.
+- **Real editor app**: `examples/editor.rs` (gutter, wrapping, paste,
+  saved document + PPM screenshot output).
+- **Animations**: `Spring`/`Easing`/`Keyframes` (`src/anim.rs`) driven by
+  `App::wake_in` — `examples/animation.rs`.
+- **Debugging**: `App::debug_tree()` inspector dump, `TestHarness`
+  headless driver, `App::accessibility_tree()` (+ AccessKit conversion).
+
+## Next steps
+
+- `TESTING.md` — headless testing patterns (simulated input, pixel asserts).
+- `ARCHITECTURE.md` — seams, ecosystem mapping, invariants.
+- `PERF.md` — measured frame costs and comparisons.
+- Tooling (CLI/MCP) is planned for later (PLAN.md M9); the public entry APIs (`VERSION`, `compiled_features()`, `App::stats`) are already in place for it.

@@ -1,0 +1,962 @@
+//! Scene definition, draw-call batching (GPUI), a wgpu-ready GPU device trait,
+//! and the software CPU rasterizer (CPUI) that consumes the *same* scene.
+//! Damaged regions only are repainted; everything else keeps its pixels.
+
+use crate::core::*;
+use crate::tree::Damage;
+use std::io::Write;
+
+// ---------------------------------------------------------------- scene
+
+#[derive(Debug, Clone)]
+pub struct TextItem {
+    pub origin: Point,
+    pub text: InternId,
+    pub size: f32,
+    pub color: Color,
+}
+
+#[derive(Debug, Clone)]
+pub enum DisplayItem {
+    Rect {
+        rect: Rect,
+        color: Color,
+        radius: f32,
+        border: Option<Color>,
+    },
+    Text(TextItem),
+    Image {
+        rect: Rect,
+        path: InternId,
+        radius: f32,
+    },
+}
+impl DisplayItem {
+    pub fn bounds(&self) -> Rect {
+        match self {
+            DisplayItem::Rect { rect, .. } => *rect,
+            DisplayItem::Text(t) => Rect::new(t.origin.x, t.origin.y, 400.0, t.size * 1.25),
+            DisplayItem::Image { rect, .. } => *rect,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- batching
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchKind {
+    Rect,
+    Text,
+    Image,
+}
+#[derive(Debug, Clone)]
+pub struct Batch {
+    pub kind: BatchKind,
+    pub key: u64,
+    pub start: usize,
+    pub end: usize,
+}
+
+fn batch_key(item: &DisplayItem) -> (BatchKind, u64) {
+    match item {
+        DisplayItem::Rect { color, radius, .. } => (
+            BatchKind::Rect,
+            mix_u64(color.to_argb() as u64, radius.to_bits() as u64),
+        ),
+        DisplayItem::Text(t) => (
+            BatchKind::Text,
+            mix_u64(t.color.to_argb() as u64, t.size.to_bits() as u64),
+        ),
+        DisplayItem::Image { path, .. } => (BatchKind::Image, path.0 as u64),
+    }
+}
+
+/// Group *consecutive* same-material items (painter's order is preserved, so
+/// overlapping correctness never depends on the batcher).
+pub fn batch(items: &[DisplayItem]) -> Vec<Batch> {
+    let mut out: Vec<Batch> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let (kind, key) = batch_key(item);
+        match out.last_mut() {
+            Some(b) if b.kind == kind && b.key == key && b.end == i => b.end = i + 1,
+            _ => out.push(Batch {
+                kind,
+                key,
+                start: i,
+                end: i + 1,
+            }),
+        }
+    }
+    out
+}
+
+/// Terminal backend (Ratatui-style): renders the scene as ANSI escapes —
+/// rects become background-coloured cell runs, text is written as real
+/// terminal text at cell coordinates (cell ≈ 8×16px by default).
+#[derive(Clone, PartialEq)]
+struct TermCell {
+    ch: &'static str,
+    fg: (u8, u8, u8),
+    bg: Option<(u8, u8, u8)>,
+}
+impl Default for TermCell {
+    fn default() -> Self {
+        Self {
+            ch: " ",
+            fg: (255, 255, 255),
+            bg: None,
+        }
+    }
+}
+
+pub struct TerminalDevice<W: std::io::Write> {
+    pub out: W,
+    pub cols: u16,
+    pub rows: u16,
+    pub cell_w: f32,
+    pub cell_h: f32,
+    prev: Vec<TermCell>,
+    drawn_once: bool,
+}
+impl<W: std::io::Write> TerminalDevice<W> {
+    pub fn new(out: W, cols: u16, rows: u16) -> Self {
+        Self {
+            out,
+            cols,
+            rows,
+            cell_w: 8.0,
+            cell_h: 16.0,
+            prev: vec![TermCell::default(); cols as usize * rows as usize],
+            drawn_once: false,
+        }
+    }
+    fn cell_range(&self, rect: Rect) -> (u16, u16, u16, u16) {
+        let x0 = (rect.x / self.cell_w).floor().clamp(0.0, self.cols as f32) as u16;
+        let y0 = (rect.y / self.cell_h).floor().clamp(0.0, self.rows as f32) as u16;
+        let x1 = (rect.right() / self.cell_w)
+            .ceil()
+            .clamp(0.0, self.cols as f32) as u16;
+        let y1 = (rect.bottom() / self.cell_h)
+            .ceil()
+            .clamp(0.0, self.rows as f32) as u16;
+        (
+            x0.min(self.cols),
+            y0.min(self.rows),
+            x1.min(self.cols),
+            y1.min(self.rows),
+        )
+    }
+}
+impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
+    fn draw(&mut self, _batches: &[Batch], items: &[DisplayItem], interner: &Interner) {
+        let mut grid = vec![TermCell::default(); self.cols as usize * self.rows as usize];
+        let idx = |x: u16, y: u16, cols: u16| y as usize * cols as usize + x as usize;
+        for item in items {
+            match item {
+                DisplayItem::Rect { rect, color, .. } => {
+                    let (x0, y0, x1, y1) = self.cell_range(*rect);
+                    for y in y0..y1 {
+                        for x in x0..x1 {
+                            grid[idx(x, y, self.cols)] = TermCell {
+                                ch: " ",
+                                fg: (255, 255, 255),
+                                bg: Some((color.r, color.g, color.b)),
+                            };
+                        }
+                    }
+                }
+                DisplayItem::Text(t) => {
+                    let (x0, y0, _, _) =
+                        self.cell_range(Rect::new(t.origin.x, t.origin.y, 0.0, 0.0));
+                    // Leak-free single-char storage: intern via a small static-free approach —
+                    // reuse the resolved string's chars by storing leaked refs is wasteful;
+                    // instead map ASCII printable chars to static strings.
+                    for (i, ch) in interner.resolve(t.text).chars().enumerate() {
+                        let x = x0 + i as u16;
+                        if x >= self.cols || y0 >= self.rows {
+                            break;
+                        }
+                        let static_ch: &'static str = match ch {
+                            ' ' => " ",
+                            '!' => "!",
+                            '"' => "\"",
+                            '#' => "#",
+                            '$' => "$",
+                            '%' => "%",
+                            '&' => "&",
+                            '\'' => "'",
+                            '(' => "(",
+                            ')' => ")",
+                            '*' => "*",
+                            '+' => "+",
+                            ',' => ",",
+                            '-' => "-",
+                            '.' => ".",
+                            '/' => "/",
+                            '0' => "0",
+                            '1' => "1",
+                            '2' => "2",
+                            '3' => "3",
+                            '4' => "4",
+                            '5' => "5",
+                            '6' => "6",
+                            '7' => "7",
+                            '8' => "8",
+                            '9' => "9",
+                            ':' => ":",
+                            ';' => ";",
+                            '<' => "<",
+                            '=' => "=",
+                            '>' => ">",
+                            '?' => "?",
+                            '@' => "@",
+                            'A' => "A",
+                            'B' => "B",
+                            'C' => "C",
+                            'D' => "D",
+                            'E' => "E",
+                            'F' => "F",
+                            'G' => "G",
+                            'H' => "H",
+                            'I' => "I",
+                            'J' => "J",
+                            'K' => "K",
+                            'L' => "L",
+                            'M' => "M",
+                            'N' => "N",
+                            'O' => "O",
+                            'P' => "P",
+                            'Q' => "Q",
+                            'R' => "R",
+                            'S' => "S",
+                            'T' => "T",
+                            'U' => "U",
+                            'V' => "V",
+                            'W' => "W",
+                            'X' => "X",
+                            'Y' => "Y",
+                            'Z' => "Z",
+                            '[' => "[",
+                            '\\' => "\\",
+                            ']' => "]",
+                            '^' => "^",
+                            '_' => "_",
+                            '`' => "`",
+                            'a' => "a",
+                            'b' => "b",
+                            'c' => "c",
+                            'd' => "d",
+                            'e' => "e",
+                            'f' => "f",
+                            'g' => "g",
+                            'h' => "h",
+                            'i' => "i",
+                            'j' => "j",
+                            'k' => "k",
+                            'l' => "l",
+                            'm' => "m",
+                            'n' => "n",
+                            'o' => "o",
+                            'p' => "p",
+                            'q' => "q",
+                            'r' => "r",
+                            's' => "s",
+                            't' => "t",
+                            'u' => "u",
+                            'v' => "v",
+                            'w' => "w",
+                            'x' => "x",
+                            'y' => "y",
+                            'z' => "z",
+                            '{' => "{",
+                            '|' => "|",
+                            '}' => "}",
+                            '~' => "~",
+                            _ => "?",
+                        };
+                        grid[idx(x, y0, self.cols)] = TermCell {
+                            ch: static_ch,
+                            fg: (t.color.r, t.color.g, t.color.b),
+                            bg: None,
+                        };
+                    }
+                }
+                DisplayItem::Image { rect, .. } => {
+                    let (x0, y0, _, _) = self.cell_range(*rect);
+                    if x0 < self.cols && y0 < self.rows {
+                        grid[idx(x0, y0, self.cols)] = TermCell {
+                            ch: "[",
+                            fg: (255, 255, 255),
+                            bg: Some((80, 80, 120)),
+                        };
+                    }
+                }
+            }
+        }
+        // Emit only changed cells (blit TUI-style present diffing).
+        let mut s = String::new();
+        if !self.drawn_once {
+            s.push_str("\x1b[2J\x1b[H");
+            self.drawn_once = true;
+        }
+        for y in 0..self.rows {
+            for x in 0..self.cols {
+                let i = idx(x, y, self.cols);
+                if grid[i] != self.prev[i] {
+                    let c = &grid[i];
+                    s.push_str(&format!("\x1b[{};{}H", y + 1, x + 1));
+                    match c.bg {
+                        Some((r, g, b)) => s.push_str(&format!("\x1b[48;2;{r};{g};{b}m")),
+                        None => s.push_str(&format!("\x1b[38;2;{};{};{}m", c.fg.0, c.fg.1, c.fg.2)),
+                    }
+                    s.push_str(c.ch);
+                }
+            }
+        }
+        s.push_str("\x1b[0m");
+        let _ = self.out.write_all(s.as_bytes());
+        let _ = self.out.flush();
+        self.prev = grid;
+    }
+}
+
+/// Anything that can turn the batched scene into pixels: wgpu/metal/gl backend
+/// in production, `NullGpu` in tests, `CpuRenderer` without any GPU at all.
+pub trait GpuDevice {
+    fn draw(&mut self, batches: &[Batch], items: &[DisplayItem], interner: &Interner);
+}
+
+#[derive(Default)]
+pub struct NullGpu {
+    pub draw_calls: u64,
+    pub batches_seen: u64,
+}
+impl GpuDevice for NullGpu {
+    fn draw(&mut self, batches: &[Batch], _items: &[DisplayItem], _interner: &Interner) {
+        self.draw_calls += 1;
+        self.batches_seen += batches.len() as u64;
+    }
+}
+
+// ---------------------------------------------------------------- CPU rasterizer
+
+pub struct CpuRenderer {
+    pub fb: Vec<u32>,
+    pub w: u32,
+    pub h: u32,
+    pub clear: Color,
+    pub pixels_written: u64,
+    pub items_painted: u64,
+}
+impl CpuRenderer {
+    pub fn new(w: u32, h: u32, clear: Color) -> Self {
+        Self {
+            fb: vec![clear.to_argb(); (w * h) as usize],
+            w,
+            h,
+            clear,
+            pixels_written: 0,
+            items_painted: 0,
+        }
+    }
+    pub fn resize(&mut self, w: u32, h: u32) {
+        if w == self.w && h == self.h {
+            return;
+        }
+        self.w = w;
+        self.h = h;
+        self.fb.clear();
+        self.fb.resize((w * h) as usize, self.clear.to_argb());
+    }
+    pub fn pixel(&self, x: u32, y: u32) -> Color {
+        Color::from_argb(self.fb[(y * self.w + x) as usize])
+    }
+    fn blend(dst: u32, src: Color) -> u32 {
+        if src.a == 255 {
+            return src.to_argb();
+        }
+        if src.a == 0 {
+            return dst;
+        }
+        let d = Color::from_argb(dst);
+        let a = src.a as f32 / 255.0;
+        let c = |s: u8, dd: u8| (s as f32 * a + dd as f32 * (1.0 - a)).round() as u8;
+        Color {
+            r: c(src.r, d.r),
+            g: c(src.g, d.g),
+            b: c(src.b, d.b),
+            a: 255,
+        }
+        .to_argb()
+    }
+
+    fn fill(&mut self, rect: Rect, color: Color, radius: f32, border: Option<Color>, clip: Rect) {
+        let r = rect.intersect(clip);
+        if r.is_empty() || color.a == 0 {
+            return;
+        }
+        let x0 = r.x.max(0.0) as i32;
+        let y0 = r.y.max(0.0) as i32;
+        let x1 = (r.right().ceil() as i32).min(self.w as i32);
+        let y1 = (r.bottom().ceil() as i32).min(self.h as i32);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if radius > 0.0 && !rounded_contains(rect, radius, x as f32 + 0.5, y as f32 + 0.5) {
+                    continue;
+                }
+                let idx = (y as u32 * self.w + x as u32) as usize;
+                let is_border = border.is_some()
+                    && (x as f32 - rect.x < 1.0
+                        || rect.right() - (x as f32 + 1.0) < 1.0
+                        || y as f32 - rect.y < 1.0
+                        || rect.bottom() - (y as f32 + 1.0) < 1.0);
+                let col = if is_border { border.unwrap() } else { color };
+                self.fb[idx] = Self::blend(self.fb[idx], col);
+                self.pixels_written += 1;
+            }
+        }
+    }
+
+    /// Repaint only damaged rects: clear each to `clear`, redraw clipped items.
+    pub fn render(&mut self, items: &[DisplayItem], interner: &Interner, damage: &Damage) {
+        self.render_with_sys(items, interner, damage, None);
+    }
+
+    pub fn render_with_sys(
+        &mut self,
+        items: &[DisplayItem],
+        interner: &Interner,
+        damage: &Damage,
+        sys: Option<&dyn TextSystem>,
+    ) {
+        if damage.is_empty() {
+            return;
+        }
+        let fb_rect = Rect::new(0.0, 0.0, self.w as f32, self.h as f32);
+        for &dr in &damage.rects {
+            let clip = dr.intersect(fb_rect);
+            if clip.is_empty() {
+                continue;
+            }
+            self.fill(clip, self.clear, 0.0, None, clip);
+            for item in items {
+                if item.bounds().intersect(clip).is_empty() && !matches!(item, DisplayItem::Text(_))
+                {
+                    continue;
+                }
+                self.items_painted += 1;
+                match item {
+                    DisplayItem::Rect {
+                        rect,
+                        color,
+                        radius,
+                        border,
+                    } => self.fill(*rect, *color, *radius, *border, clip),
+                    DisplayItem::Text(t) => self.draw_text(t, interner, clip, sys),
+                    DisplayItem::Image { rect, path, radius } => {
+                        let s = interner.resolve(*path);
+                        let h = fnv1a(0x811c_9dc5, s.as_bytes());
+                        let tint = Color::rgb(
+                            60 + (h % 140) as u8,
+                            60 + ((h >> 8) % 140) as u8,
+                            60 + ((h >> 16) % 140) as u8,
+                        );
+                        self.fill(
+                            *rect,
+                            tint,
+                            *radius,
+                            Some(Color::WHITE.with_alpha(80)),
+                            clip,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_text(
+        &mut self,
+        t: &TextItem,
+        interner: &Interner,
+        clip: Rect,
+        sys: Option<&dyn TextSystem>,
+    ) {
+        // With a shaping backend installed, glyphs are real rasterized coverage
+        // (cosmic-text/swash). Otherwise the built-in 5x7 bitmap font is used;
+        // non-ASCII falls back to a hollow block.
+        let s = interner.resolve(t.text);
+        let mut x = t.origin.x;
+        let line_h = t.size * 1.25;
+        let row_h = line_h / 7.0;
+        let baseline = t.origin.y + t.size * 0.9;
+        for ch in s.chars() {
+            if let Some(sys) = sys {
+                if let Some(g) = sys.glyph(ch, t.size) {
+                    let gx = x + g.left as f32;
+                    let gy = baseline - g.top as f32;
+                    for row in 0..g.height {
+                        for col in 0..g.width {
+                            let a = g.alpha[(row * g.width + col) as usize];
+                            if a == 0 {
+                                continue;
+                            }
+                            let px = gx + col as f32;
+                            let py = gy + row as f32;
+                            if px < clip.x
+                                || py < clip.y
+                                || px >= clip.right()
+                                || py >= clip.bottom()
+                            {
+                                continue;
+                            }
+                            let (ix, iy) = (px as i32, py as i32);
+                            if ix < 0 || iy < 0 || ix >= self.w as i32 || iy >= self.h as i32 {
+                                continue;
+                            }
+                            let idx = (iy as u32 * self.w + ix as u32) as usize;
+                            let col = Color { a, ..t.color };
+                            self.fb[idx] = Self::blend(self.fb[idx], col);
+                            self.pixels_written += 1;
+                        }
+                    }
+                    x += g.advance;
+                    continue;
+                }
+            }
+            let adv = char_advance(ch, t.size);
+            let cell_w = adv / 5.0;
+            if (' '..='~').contains(&ch) {
+                let glyph = FONT5X7[(ch as usize) - 32];
+                for (row, &bits) in glyph.iter().enumerate() {
+                    for col in 0..5 {
+                        if bits & (1u8 << (4 - col)) != 0 {
+                            self.fill(
+                                Rect::new(
+                                    x + col as f32 * cell_w,
+                                    t.origin.y + row as f32 * row_h,
+                                    cell_w * 0.85,
+                                    row_h * 0.85,
+                                ),
+                                t.color,
+                                0.0,
+                                None,
+                                clip,
+                            );
+                        }
+                    }
+                }
+            } else if ch != ' ' {
+                self.fill(
+                    Rect::new(x, t.origin.y + row_h, adv * 0.8, line_h - 2.0 * row_h),
+                    t.color,
+                    0.0,
+                    Some(t.color),
+                    clip,
+                );
+            }
+            x += adv;
+        }
+    }
+
+    pub fn write_ppm(&self, path: &str) -> std::io::Result<()> {
+        let mut f = std::fs::File::create(path)?;
+        write!(f, "P6\n{} {}\n255\n", self.w, self.h)?;
+        let mut row = Vec::with_capacity((self.w * 3) as usize);
+        for y in 0..self.h {
+            row.clear();
+            for x in 0..self.w {
+                let c = Color::from_argb(self.fb[(y * self.w + x) as usize]);
+                row.extend_from_slice(&[c.r, c.g, c.b]);
+            }
+            f.write_all(&row)?;
+        }
+        Ok(())
+    }
+}
+
+/// Rows of the built-in 5×7 font for `ch` (bit 4 = leftmost pixel), if ASCII.
+pub fn glyph_rows(ch: char) -> Option<&'static [u8; 7]> {
+    if (' '..='~').contains(&ch) {
+        Some(&FONT5X7[(ch as usize) - 32])
+    } else {
+        None
+    }
+}
+
+/// 5x7 bitmap font, ASCII 32..=126, one byte per row (bit 4 = leftmost pixel).
+const FONT5X7: [[u8; 7]; 95] = [
+    [0, 0, 0, 0, 0, 0, 0],                                     // space
+    [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100], // !
+    [0b01010, 0b01010, 0b01010, 0, 0, 0, 0],                   // "
+    [
+        0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010,
+    ], // #
+    [
+        0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100,
+    ], // $
+    [
+        0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011,
+    ], // %
+    [
+        0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101,
+    ], // &
+    [0b00100, 0b00100, 0b01000, 0, 0, 0, 0],                   // '
+    [
+        0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010,
+    ], // (
+    [
+        0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000,
+    ], // )
+    [
+        0b00100, 0b10101, 0b01110, 0b11111, 0b01110, 0b10101, 0b00100,
+    ], // *
+    [0, 0b00100, 0b00100, 0b01111, 0b00100, 0b00100, 0],       // +
+    [0, 0, 0, 0, 0b01100, 0b00100, 0b01000],                   // ,
+    [0, 0, 0, 0b01111, 0, 0, 0],                               // -
+    [0, 0, 0, 0, 0, 0b01100, 0b01100],                         // .
+    [
+        0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
+    ], // /
+    [
+        0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+    ], // 0
+    [
+        0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+    ], // 1
+    [
+        0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+    ], // 2
+    [
+        0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110,
+    ], // 3
+    [
+        0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+    ], // 4
+    [
+        0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+    ], // 5
+    [
+        0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+    ], // 6
+    [
+        0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+    ], // 7
+    [
+        0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+    ], // 8
+    [
+        0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+    ], // 9
+    [0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0],             // :
+    [0, 0b01100, 0b01100, 0, 0b01100, 0b00100, 0b01000],       // ;
+    [
+        0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010,
+    ], // <
+    [0, 0, 0b11111, 0, 0b11111, 0, 0],                         // =
+    [
+        0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000,
+    ], // >
+    [0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0, 0b00100], // ?
+    [
+        0b01110, 0b10001, 0b10111, 0b10101, 0b10110, 0b10000, 0b01110,
+    ], // @
+    [
+        0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+    ], // A
+    [
+        0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+    ], // B
+    [
+        0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
+    ], // C
+    [
+        0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100,
+    ], // D
+    [
+        0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+    ], // E
+    [
+        0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+    ], // F
+    [
+        0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111,
+    ], // G
+    [
+        0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+    ], // H
+    [
+        0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+    ], // I
+    [
+        0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100,
+    ], // J
+    [
+        0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+    ], // K
+    [
+        0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+    ], // L
+    [
+        0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+    ], // M
+    [
+        0b10001, 0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001,
+    ], // N
+    [
+        0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+    ], // O
+    [
+        0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+    ], // P
+    [
+        0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+    ], // Q
+    [
+        0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+    ], // R
+    [
+        0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+    ], // S
+    [
+        0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+    ], // T
+    [
+        0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+    ], // U
+    [
+        0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+    ], // V
+    [
+        0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
+    ], // W
+    [
+        0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b01010, 0b10001,
+    ], // X
+    [
+        0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+    ], // Y
+    [
+        0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+    ], // Z
+    [
+        0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110,
+    ], // [
+    [
+        0b10000, 0b10000, 0b01000, 0b00100, 0b00010, 0b00001, 0b00001,
+    ], // backslash
+    [
+        0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110,
+    ], // ]
+    [0b00100, 0b01010, 0b10001, 0, 0, 0, 0],                   // ^
+    [0, 0, 0, 0, 0, 0, 0b11111],                               // _
+    [0b01000, 0b00100, 0b00010, 0, 0, 0, 0],                   // `
+    [0, 0, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111],       // a
+    [
+        0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b11110,
+    ], // b
+    [0, 0, 0b01110, 0b10001, 0b10000, 0b10001, 0b01110],       // c
+    [
+        0b00001, 0b00001, 0b01111, 0b10001, 0b10001, 0b10001, 0b01111,
+    ], // d
+    [0, 0, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110],       // e
+    [
+        0b00110, 0b01001, 0b01000, 0b11110, 0b01000, 0b01000, 0b01000,
+    ], // f
+    [0, 0, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001],       // g
+    [
+        0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b10001,
+    ], // h
+    [0b00100, 0, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110], // i
+    [0b00010, 0, 0b00110, 0b00010, 0b00010, 0b10010, 0b01100], // j
+    [
+        0b10000, 0b10000, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010,
+    ], // k
+    [
+        0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+    ], // l
+    [0, 0, 0b11010, 0b10101, 0b10101, 0b10101, 0b10101],       // m
+    [0, 0, 0b11110, 0b10001, 0b10001, 0b10001, 0b10001],       // n
+    [0, 0, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110],       // o
+    [0, 0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000], // p
+    [0, 0, 0b00001, 0b01111, 0b10001, 0b10001, 0b01111],       // q
+    [0, 0, 0b10110, 0b11001, 0b10000, 0b10000, 0b10000],       // r
+    [0, 0, 0b01111, 0b10000, 0b01110, 0b00001, 0b11110],       // s
+    [
+        0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b01001, 0b00110,
+    ], // t
+    [0, 0, 0b10001, 0b10001, 0b10001, 0b10011, 0b01101],       // u
+    [0, 0, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],       // v
+    [0, 0, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010],       // w
+    [0, 0, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001],       // x
+    [0, 0, 0b10001, 0b10001, 0b10001, 0b01111, 0b00001],       // y
+    [0, 0, 0b11111, 0b00010, 0b00100, 0b01000, 0b11111],       // z
+    [
+        0b00110, 0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b00110,
+    ], // {
+    [
+        0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+    ], // |
+    [
+        0b01100, 0b00010, 0b00010, 0b00111, 0b00010, 0b00010, 0b01100,
+    ], // }
+    [0, 0, 0b01001, 0b10110, 0, 0, 0],                         // ~
+];
+
+fn rounded_contains(rect: Rect, radius: f32, px: f32, py: f32) -> bool {
+    let r = radius.min(rect.w / 2.0).min(rect.h / 2.0);
+    if r <= 0.0 {
+        return true;
+    }
+    let cx = px.clamp(rect.x + r, rect.right() - r);
+    let cy = py.clamp(rect.y + r, rect.bottom() - r);
+    let dx = px - cx;
+    let dy = py - cy;
+    dx * dx + dy * dy <= r * r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_device_emits_ansi_with_text() {
+        let mut inr = Interner::new();
+        let tid = inr.get_or_intern("hello terminal");
+        let items = vec![
+            DisplayItem::Rect {
+                rect: Rect::new(0.0, 0.0, 80.0, 16.0),
+                color: Color::rgb(10, 20, 30),
+                radius: 0.0,
+                border: None,
+            },
+            DisplayItem::Text(TextItem {
+                origin: Point::new(8.0, 0.0),
+                text: tid,
+                size: 14.0,
+                color: Color::WHITE,
+            }),
+        ];
+        let mut dev = TerminalDevice::new(Vec::<u8>::new(), 80, 24);
+        dev.draw(&[], &items, &inr);
+        let out1 = String::from_utf8(dev.out.clone()).unwrap();
+        assert!(
+            out1.contains("\x1b[48;2;10;20;30m"),
+            "bg escape missing: {out1:?}"
+        );
+        assert!(out1.contains("\x1b[2J"), "first draw clears: {out1:?}");
+        assert!(
+            out1.contains('h') && out1.contains('o'),
+            "text cells: {out1:?}"
+        );
+        dev.draw(&[], &items, &inr);
+        let out2 = String::from_utf8(dev.out[out1.len()..].to_vec()).unwrap();
+        assert!(
+            !out2.contains("\x1b[2J"),
+            "identical frame must not clear: {out2:?}"
+        );
+        assert!(
+            out2.len() < 32,
+            "identical frame emits ~nothing, got {out2:?}"
+        );
+    }
+
+    #[test]
+    fn batching_groups_consecutive_same_material() {
+        let items: Vec<DisplayItem> = (0..10)
+            .map(|_| DisplayItem::Rect {
+                rect: Rect::new(0.0, 0.0, 4.0, 4.0),
+                color: Color::WHITE,
+                radius: 0.0,
+                border: None,
+            })
+            .collect();
+        let b = batch(&items);
+        assert_eq!(b.len(), 1);
+        assert_eq!((b[0].start, b[0].end), (0, 10));
+    }
+
+    #[test]
+    fn cpu_fill_alpha_and_radius() {
+        let mut r = CpuRenderer::new(20, 20, Color::BLACK);
+        let items = vec![
+            DisplayItem::Rect {
+                rect: Rect::new(2.0, 2.0, 10.0, 10.0),
+                color: Color::WHITE,
+                radius: 0.0,
+                border: None,
+            },
+            DisplayItem::Rect {
+                rect: Rect::new(10.0, 2.0, 8.0, 8.0),
+                color: Color::rgba(255, 0, 0, 128),
+                radius: 0.0,
+                border: None,
+            },
+            DisplayItem::Rect {
+                rect: Rect::new(2.0, 14.0, 8.0, 6.0),
+                color: Color::WHITE,
+                radius: 4.0,
+                border: None,
+            },
+        ];
+        let mut d = Damage::default();
+        d.add(Rect::new(0.0, 0.0, 20.0, 20.0));
+        r.render(&items, &Interner::new(), &d);
+        assert_eq!(r.pixel(5, 5), Color::WHITE);
+        assert_eq!(r.pixel(18, 18), Color::BLACK); // untouched
+        let blended = r.pixel(12, 5);
+        assert!(
+            blended.r > 100 && blended.g < 80,
+            "alpha blend expected, got {:?}",
+            blended
+        );
+        assert_eq!(
+            r.pixel(2, 14),
+            Color::BLACK,
+            "rounded corner must be cut out"
+        );
+        assert_eq!(r.pixel(6, 17), Color::WHITE);
+    }
+
+    #[test]
+    fn damage_repaint_leaves_undamaged_pixels_alone() {
+        let mut r = CpuRenderer::new(20, 20, Color::BLACK);
+        let mut inr = Interner::new();
+        let d1 = Damage {
+            rects: vec![Rect::new(0.0, 0.0, 20.0, 20.0)],
+        };
+        let items1 = vec![DisplayItem::Rect {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            color: Color::rgb(255, 0, 0),
+            radius: 0.0,
+            border: None,
+        }];
+        r.render(&items1, &inr, &d1);
+        assert_eq!(r.pixel(5, 5).r, 255);
+        // Next frame: only right half damaged, content there is green; left stays red.
+        let items2 = vec![
+            DisplayItem::Rect {
+                rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+                color: Color::rgb(255, 0, 0),
+                radius: 0.0,
+                border: None,
+            },
+            DisplayItem::Rect {
+                rect: Rect::new(10.0, 0.0, 10.0, 10.0),
+                color: Color::rgb(0, 255, 0),
+                radius: 0.0,
+                border: None,
+            },
+        ];
+        let d2 = Damage {
+            rects: vec![Rect::new(10.0, 0.0, 10.0, 20.0)],
+        };
+        r.render(&items2, &inr, &d2);
+        assert_eq!(
+            r.pixel(5, 5),
+            Color::rgb(255, 0, 0),
+            "undamaged pixel must be preserved"
+        );
+        assert_eq!(r.pixel(15, 5), Color::rgb(0, 255, 0));
+        let _ = &mut inr;
+    }
+}

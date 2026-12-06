@@ -1,0 +1,101 @@
+# Changelog
+
+All notable changes to Fusion UI, one entry per milestone.
+Format follows [Keep a Changelog](https://keepachangelog.com/);
+milestone labels (M0–M9) match `PLAN.md`.
+
+## [Unreleased]
+
+### Changed
+
+- Upgraded wgpu 26 → 31 (Surface `CurrentSurfaceTexture` enum, explicit
+  `Queue::present`, new descriptor fields, `QueueDep` timestamp period);
+  GPU timestamp profiling added (`enable_profiling`/`last_gpu_us`,
+  measured 10.24µs for the smoke scene on GTX 1070).
+- AccessKit is now fed live in the wgpu runner via `accesskit_winit`
+  (initial tree + per-frame `TreeUpdate`s, Click/Focus actions mapped to
+  clicks/focus) behind feature `accesskit-winit`.
+
+### In progress — M6: whole-frame competitive benchmarks
+
+- `compare-bench/`: same-program (tick + 60 rows) frame-cost comparison.
+  Fusion vs egui 0.38 (layout+shapes+tessellation) published in `PERF.md`;
+  Iced whole-frame (diff+layout+draw+tiny-skia paint) and Slint 1.19
+  software-renderer rows are implemented and awaiting a clean run.
+- Executor-lite (`Executor`, `App::spawn_task` stepped per frame),
+  signal bindings + derived labels, keyboard focus model with Tab
+  cycling, call-site widget identity, view-build memoization (`ui.motion`
+  springs, `ui.memo`), generational arena handles, `geom.rs` extraction
+  (first no_std-split step), 10k-node bench (`bench_large`, 18.9ms tick —
+  persistent-arena prototype trigger recorded in PLAN M10).
+- Blit blueprint adoption (ADR 0005): frame-to-frame rect motion springs
+  (`ui.motion`), typed ambient context (`set_context`/`Ui::context`),
+  derived text bindings (`label_derived`), external repaint requests,
+  softbuffer damage-scoped present, terminal cell-diff present.
+- Ecosystem breadth (M5): spring/easing/keyframe animation (`anim.rs`),
+  ANSI terminal backend (`TerminalDevice`), equal-track grid layout
+  (`ui.grid`) + full taffy backend (feature `taffy-layout`),
+  uniform-grid spatial hit-testing (`SpatialIndex`),
+  multi-line `text_area`/`text_editor` with cursor editing, IME
+  composition/commit handling, clipboard paste (feature `clipboard`),
+  rope-backed editor buffer (feature `rope`, ropey),
+  AccessKit node conversion + live `accessibility_tree()` (feature
+  `accesskit`), zero-GPU softbuffer window path (feature `softbuffer`),
+  signal-bound retained widgets, keyboard focus model, and view-build
+  memoization (`ui.memo`).
+- Docs: added `AGENTS.md`, `CONVENTIONS.md`, `ARCHITECTURE.md`, `PLAN.md`,
+  `PERF.md`, `GUIDE.md`, `TESTING.md`, `CONTRIBUTING.md`, `SECURITY.md`,
+  ADRs under `docs/adr/`, and `llms.txt`.
+- Tooling prep only (CLI/MCP themselves deferred to PLAN M9): public
+  `VERSION` / `compiled_features()` entry points and a reserved empty
+  `mcp` cargo feature, so a future `src/bin/fusion.rs` is a small add.
+
+## [M4] — 2026-12-06 — Execution-model hardening
+
+### Fixed / changed (external architecture review)
+
+- Signal wakeups: `register_wakeup` fires only on real value changes;
+  `App::wake_in` schedules timer wakeups; winit runner sleeps in
+  `Wait`/`WaitUntil` and wakes via a `FusionWake` user-event.
+- Widget identity excludes dynamic display text (typing/label toggles no
+  longer mint new ids); added `ui.key(k)` and `ui.scope(name, ..)`
+  (keyed transparent container) for sibling-insertion stability.
+- `CustomWidget` protocols: `damage_key()` repaint requests mixed into
+  node own-hash, pointer capture (drag events outside rect until release),
+  `accessibility()` hook collected via `App::accessibility()`.
+- Documented ordering contract (msgs drain after the whole view; hit-test
+  against last frame's rects) with regression tests; damage-propagation
+  regression test for height-driven sibling reflow.
+- 26 tests green across default/`window`/`shaped-text` feature sets.
+
+## [M3] — 2026-12-06 — Real text shaping (`shaped-text`)
+
+- `CosmicTextSystem` (cosmic-text 0.19 + swash): real measurement
+  (proportional advances, font fallback) and glyph rasterization,
+  installed via `App::set_text_system`; CPU renderer blits shaped
+  coverage, wgpu atlas rebuilds from shaped glyphs (95-glyph ASCII atlas
+  verified in `gpu_smoke`). Built-in 5×7 bitmap remains the fallback.
+
+## [M2] — 2026-12-06 — Real window + GPU backend (`window`)
+
+- `WgpuRenderer` over the batched scene (SDF rounded rects, glyph atlas,
+  sRGB-linearized colours) + winit runner (`run_windowed`, `FrameInput`
+  from OS events, `FUSION_SMOKE_SECONDS` auto-exit smoke mode).
+- `gpu_smoke`: offscreen readback matches CPU pixels exactly on GTX 1070.
+  `windowed` example verified by live run + desktop screenshot.
+
+## [M1] — 2026-12-06 — Widgets & interactions
+
+- Button/checkbox/slider/text-input/image widgets, hover states,
+  virtualised lists (100k rows render a viewport of nodes).
+- Integration tests drive simulated input (clicks/drags/typing) and assert
+  model state, scene contents, damage area and framebuffer pixels.
+
+## [M0] — 2026-12-06 — Unified headless core
+
+- GPUI+CPUI+egui+Iced+Slint synthesis: Elm `Program`, immediate `Ui`,
+  reactive `Signal`s, arena element tree, flex layout with structural-hash
+  cache, own-hash diff/damage, pooled scene, CPU software rasterizer,
+  frame-skip on identical view output, FM-style `FastMap` internals.
+- Extension seams: `ImmediateApp`, `ViewProgram`, `CustomWidget`,
+  `TextSystem`, `GpuDevice`.

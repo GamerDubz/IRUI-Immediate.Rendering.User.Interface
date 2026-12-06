@@ -1,0 +1,146 @@
+//! # Fusion UI — immediate-mode UI that sleeps when nothing changes
+//!
+//! Fusion renders on CPU or GPU from one scene. It takes one defining idea from
+//! each of five Rust GUI frameworks (it does not run apps written for them):
+//!
+//! | From | What Fusion takes |
+//! |------|-------------------|
+//! | **GPUI** (Zed) | Retained arena tree, elements → batched scene, GPU-ready draw batches, damage-tracked repaint, hybrid immediate+retained model |
+//! | **egui** | Immediate-mode `Ui` (`ui.button(...)`, `ui.checkbox(...)`), painter-style scene building, hover/press handled in the view |
+//! | **Iced** | Elm architecture: `Program { Model, Msg, update, view }`, messages drained through `update` |
+//! | **Slint** | Reactive `Signal<T>` properties with dependency tracking — change a signal, only dependents repaint |
+//! | **CPUI** | A software CPU rasterizer consuming the same scene, so the UI runs with no GPU/windowing stack at all |
+//!
+//! Performance machinery on top of those ideas: slab-arena nodes with
+//! sibling linked lists (zero per-node allocation), string interning, a
+//! structural-hash layout cache, pooled scene buffers, signal-version frame
+//! skipping, and sub-rectangle damage repaint on both renderers.
+//!
+//! ```rust,no_run
+//! use fusion_ui::*;
+//!
+//! struct Counter { count: i32 }
+//! #[derive(Clone)]
+//! enum Msg { Inc }
+//! struct CounterApp;
+//! impl Program for CounterApp {
+//!     type Model = Counter;
+//!     type Msg = Msg;
+//!     fn update(m: &mut Counter, msg: Msg) { match msg { Msg::Inc => m.count += 1 } }
+//!     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
+//!         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
+//!             ui.label(&format!("count: {}", m.count));
+//!             ui.button_msg("+", Msg::Inc);
+//!         });
+//!     }
+//! }
+//!
+//! fn main() {
+//!     let mut app = App::<CounterApp>::new(Counter { count: 0 }, Size::new(400.0, 300.0));
+//!     app.frame(&FrameInput::default());
+//!     app.write_ppm("frame.ppm").unwrap();
+//! }
+//! ```
+
+/// Crate version (for future CLI/MCP tooling and diagnostics; see PLAN.md M9).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Optional features compiled into this build (for tooling/diagnostics).
+pub fn compiled_features() -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if cfg!(feature = "window") {
+        v.push("window");
+    }
+    if cfg!(feature = "shaped-text") {
+        v.push("shaped-text");
+    }
+    if cfg!(feature = "mcp") {
+        v.push("mcp");
+    }
+    if cfg!(feature = "clipboard") {
+        v.push("clipboard");
+    }
+    if cfg!(feature = "accesskit") {
+        v.push("accesskit");
+    }
+    if cfg!(feature = "rope") {
+        v.push("rope");
+    }
+    if cfg!(feature = "ui-events") {
+        v.push("ui-events");
+    }
+    if cfg!(feature = "parley-text") {
+        v.push("parley-text");
+    }
+    if cfg!(feature = "vello-cpu") {
+        v.push("vello-cpu");
+    }
+    if cfg!(feature = "taffy-layout") {
+        v.push("taffy-layout");
+    }
+    if cfg!(feature = "softbuffer") {
+        v.push("softbuffer");
+    }
+    v
+}
+
+pub mod anim;
+#[cfg(feature = "clipboard")]
+pub mod clipboard;
+pub mod core;
+pub mod executor;
+pub mod extend;
+pub mod geom;
+#[cfg(feature = "window")]
+pub mod gpu;
+#[cfg(feature = "ui-events")]
+pub mod input;
+#[cfg(feature = "parley-text")]
+pub mod parley_text;
+pub mod render;
+#[cfg(feature = "rope")]
+pub mod rope_editor;
+#[cfg(feature = "shaped-text")]
+pub mod shaping;
+pub mod tree;
+pub mod ui;
+#[cfg(feature = "vello-cpu")]
+pub mod vello_backend;
+
+pub use anim::{Easing, Keyframes, Spring};
+#[cfg(feature = "clipboard")]
+pub use clipboard::ArboardClipboard;
+pub use core::GlyphImage;
+pub use core::{
+    char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, shape_text, signal_version, track,
+    wrap_lines, Align, Arena, BuildFastHasher, Clipboard, Color, DefaultTextSystem, Direction,
+    Edges, FastHasher, FastMap, GenHandle, Glyph, InternId, Interner, Justify, KeyAction, NodeId,
+    Point, Rect, ShapedText, Signal, Size, Style, TextCache, TextEditor, TextSystem,
+};
+pub use executor::{Executor, TaskId};
+#[cfg(feature = "accesskit")]
+pub use extend::{build_accesskit_tree, build_accesskit_tree_update, to_accesskit_node};
+pub use extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, ViewProgramApp};
+#[cfg(feature = "softbuffer")]
+pub use gpu::run_windowed_cpu;
+#[cfg(feature = "window")]
+pub use gpu::{run_windowed, FusionWake, WgpuRenderer};
+#[cfg(feature = "ui-events")]
+pub use input::UiEventsInput;
+#[cfg(feature = "parley-text")]
+pub use parley_text::ParleyTextSystem;
+pub use render::{
+    batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TerminalDevice, TextItem,
+};
+#[cfg(feature = "rope")]
+pub use rope_editor::RopeEditor;
+#[cfg(feature = "shaped-text")]
+pub use shaping::CosmicTextSystem;
+pub use tree::{
+    arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,
+    AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node, Retained,
+    SpatialIndex, WidgetEvent, WidgetRegistry,
+};
+pub use ui::{App, BoundValue, FrameInput, FrameStats, Program, Stats, TestHarness, Ui, ROOT_ID};
+#[cfg(feature = "vello-cpu")]
+pub use vello_backend::VelloCpuDevice;

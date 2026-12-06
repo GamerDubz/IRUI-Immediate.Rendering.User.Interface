@@ -1,0 +1,46 @@
+# Fusion UI — llms.txt
+
+> Immediate-mode Rust UI that sleeps when nothing changes and renders on
+> CPU or GPU from one scene. Dependency-free core: Elm `Program`, immediate `Ui`, reactive
+> `Signal`s, arena retained tree, structural-hash frame skipping,
+> own-hash damage diffing, CPU software renderer + optional wgpu/winit
+> backend, optional cosmic-text shaping. Pre-1.0 (0.1.x).
+> Not source-compatible with egui/Iced/Slint/Xilem/Floem/GPUI (shape
+> wrappers only). Measured edge: idle-frame cost + dependency-free core;
+> tick frames at parity with egui (see PERF.md).
+
+## Read first (in order)
+
+1. AGENTS.md — build gates, invariants you must not break, file map.
+2. PLAN.md — current step + handoff snapshot (read this first in a fresh session) and next steps.
+3. ARCHITECTURE.md — frame pipeline, seams, ecosystem adopt/defer/reject map.
+4. GUIDE.md — tutorial: counter, signals, custom widget, windowed, shapes.
+5. PERF.md — measured frame costs with methodology (only completed runs).
+6. TESTING.md — headless test harness patterns.
+7. docs/adr/ — 0001 skip gate · 0002 identity · 0003 seams · 0004 diffing.
+8. CHANGELOG.md · CONVENTIONS.md · CONTRIBUTING.md · SECURITY.md
+
+## Build & test
+
+    cargo +stable-x86_64-pc-windows-msvc test
+    cargo +stable-x86_64-pc-windows-msvc test --features window
+    cargo +stable-x86_64-pc-windows-msvc test --features shaped-text
+    cargo +stable-x86_64-pc-windows-msvc clippy --all-targets --features window
+    cargo +stable-x86_64-pc-windows-msvc run --release --features window,shaped-text --example gpu_smoke
+    cargo +stable-x86_64-pc-windows-msvc run --release --manifest-path compare-bench/Cargo.toml
+
+## Machine entry points (for MCP/CI/agents)
+
+Planned, not built yet (PLAN.md M9): a `fusion` CLI binary and an MCP stdio
+server. The entry APIs they will wrap already exist and are stable-shaped:
+`fusion_ui::VERSION`, `fusion_ui::compiled_features()`, `App::stats`,
+`FrameStats`, `App::write_ppm`, `App::scene_texts`. The `mcp` cargo feature
+flag is reserved (empty) so enabling it later is a one-line dep change.
+Until then, this file + AGENTS.md/PLAN.md are the agent pickup path.
+
+## Invariants (summary)
+
+View always runs; structural hash gates layout/paint; signals wake only
+on real change; identity excludes dynamic text (`ui.key`/`ui.scope` for
+dynamic lists); msgs drain after the whole view; damage = old∪new rects
+of changed/moved nodes; core crate stays dependency-free.
