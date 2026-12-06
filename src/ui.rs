@@ -1727,6 +1727,59 @@ impl<P: Program> TestHarness<P> {
     pub fn texts(&self) -> Vec<String> {
         self.app.scene_texts()
     }
+    /// kittest-style access to the live accessibility tree: find a node by
+    /// role+label, click it by id, and snapshot the tree as text for
+    /// assertions. (The external `kittest` crate targets wgpu/winit apps;
+    /// this harness is the same ergonomics over Fusion's own tree.)
+    pub fn access_nodes(&self) -> Vec<AccessNode> {
+        self.app.accessibility_tree()
+    }
+    pub fn find_access(&self, role: AccessRole, label: &str) -> Option<AccessNode> {
+        self.access_nodes()
+            .into_iter()
+            .find(|n| n.role == role && n.label == label)
+    }
+    pub fn click_access(&mut self, id: NodeId) -> bool {
+        let Some(r) = self
+            .access_nodes()
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.rect)
+            .or_else(|| self.app.rect_of(id))
+        else {
+            return false;
+        };
+        self.click_at(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0));
+        self.app.frame(&FrameInput::default());
+        true
+    }
+    pub fn click_role(&mut self, role: AccessRole, label: &str) -> bool {
+        match self.find_access(role, label) {
+            Some(n) => self.click_access(n.id),
+            None => false,
+        }
+    }
+    /// Deterministic indented rendering of the accessibility tree
+    /// (parent-link depth), suitable for snapshot assertions.
+    pub fn a11y_snapshot(&self) -> String {
+        let nodes = self.access_nodes();
+        let mut s = String::new();
+        for n in &nodes {
+            let mut depth = 0usize;
+            let mut cur = n.parent;
+            while let Some(pid) = cur {
+                depth += 1;
+                cur = nodes.iter().find(|m| m.id == pid).and_then(|m| m.parent);
+            }
+            s.push_str(&"  ".repeat(depth));
+            s.push_str(&format!("{:?} {:?}", n.role, n.label));
+            if n.focused {
+                s.push_str(" [focused]");
+            }
+            s.push('\n');
+        }
+        s
+    }
 }
 
 fn collect_info(

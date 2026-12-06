@@ -6,7 +6,7 @@
 //!
 //! `FontSystem::new()` scans system fonts (up to ~1s) — create once, share.
 
-use crate::core::{GlyphImage, Size, TextSystem};
+use crate::core::{GlyphImage, OutlineCmd, Size, TextSystem};
 use cosmic_text::{Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache, Wrap};
 use std::sync::Mutex;
 
@@ -50,7 +50,50 @@ impl Default for CosmicTextSystem {
     }
 }
 
+impl CosmicTextSystem {
+    /// Vector outline of one glyph at `px` size: `(advance, commands)` in
+    /// pixel space relative to the glyph origin (pen position), y down from
+    /// the baseline (font-space y is negated, so ascenders are negative).
+    /// Callers translate by `(x, baseline)`.
+    fn outline_for(&self, ch: char, px: f32) -> Option<(f32, Vec<OutlineCmd>)> {
+        let mut inner = self.inner.lock().expect("cosmic-text lock poisoned");
+        let mut tmp = [0u8; 4];
+        let s = ch.encode_utf8(&mut tmp);
+        let buf = Self::shape(&mut inner, s, px);
+        let run = buf.layout_runs().next()?;
+        let g = run.glyphs.first()?;
+        let (key, _, _) = CacheKey::new(
+            g.font_id,
+            g.glyph_id,
+            px,
+            (0.0, 0.0),
+            g.font_weight,
+            g.cache_key_flags,
+        );
+        use cosmic_text::Command;
+        let Inner { fs, cache } = &mut *inner;
+        let cmds = cache.get_outline_commands(fs, key)?.to_owned();
+        let out = cmds
+            .iter()
+            .map(|c| match c {
+                Command::MoveTo(p) => OutlineCmd::MoveTo(p.x, -p.y),
+                Command::LineTo(p) => OutlineCmd::LineTo(p.x, -p.y),
+                Command::QuadTo(c, p) => OutlineCmd::QuadTo(c.x, -c.y, p.x, -p.y),
+                Command::CurveTo(c1, c2, p) => {
+                    OutlineCmd::CubicTo(c1.x, -c1.y, c2.x, -c2.y, p.x, -p.y)
+                }
+                Command::Close => OutlineCmd::Close,
+            })
+            .collect();
+        Some((g.w, out))
+    }
+}
+
 impl TextSystem for CosmicTextSystem {
+    fn glyph_outline(&self, ch: char, px: f32) -> Option<(f32, Vec<OutlineCmd>)> {
+        self.outline_for(ch, px)
+    }
+
     fn measure(&self, text: &str, font_size: f32) -> Size {
         if text.is_empty() {
             return Size::new(0.0, font_size * 1.25);
@@ -145,5 +188,21 @@ mod tests {
         assert!(sys
             .glyph(' ', 16.0)
             .is_none_or(|g| g.alpha.iter().all(|&a| a == 0)));
+        let (adv, cmds) = sys.glyph_outline('A', 32.0).expect("glyph A outline");
+        assert!(adv > 0.0);
+        assert!(cmds.iter().any(|c| matches!(c, OutlineCmd::Close)));
+        assert!(cmds.iter().any(|c| matches!(c, OutlineCmd::MoveTo(..))));
+        for c in &cmds {
+            let ys: &[f32] = match c {
+                OutlineCmd::MoveTo(_, y) | OutlineCmd::LineTo(_, y) => &[*y],
+                OutlineCmd::QuadTo(_, y1, _, y2) => &[*y1, *y2],
+                OutlineCmd::CubicTo(_, y1, _, y2, _, y3) => &[*y1, *y2, *y3],
+                OutlineCmd::Close => &[],
+            };
+            assert!(
+                ys.iter().all(|y| y.abs() <= 64.0),
+                "outline y in px range: {c:?}"
+            );
+        }
     }
 }

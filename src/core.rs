@@ -460,6 +460,13 @@ pub trait TextSystem {
     fn glyph(&self, _ch: char, _px: f32) -> Option<GlyphImage> {
         None
     }
+    /// Vector outline of one glyph at `px` size `(advance, commands)`,
+    /// pixel space relative to the glyph origin, y down from the baseline.
+    /// `None` = bitmap-only backend (vector-text devices like vello skip
+    /// or fall back). Default: none.
+    fn glyph_outline(&self, _ch: char, _px: f32) -> Option<(f32, Vec<OutlineCmd>)> {
+        None
+    }
 }
 
 /// OS clipboard seam (arboard implementation behind the `clipboard` feature).
@@ -475,6 +482,16 @@ pub trait FileDialog: Send {
     fn open_file(&self, title: &str) -> Option<std::path::PathBuf>;
     fn save_file(&self, title: &str) -> Option<std::path::PathBuf>;
     fn open_folder(&self, title: &str) -> Option<std::path::PathBuf>;
+}
+
+/// One outline command of a glyph (backend-neutral path segment).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OutlineCmd {
+    MoveTo(f32, f32),
+    LineTo(f32, f32),
+    QuadTo(f32, f32, f32, f32),
+    CubicTo(f32, f32, f32, f32, f32, f32),
+    Close,
 }
 
 /// A rasterized glyph: coverage `alpha` is `width*height` bytes, `left` is the

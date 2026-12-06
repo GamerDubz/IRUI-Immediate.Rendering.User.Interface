@@ -926,6 +926,49 @@ fn test_harness_drives_program_and_debug_tree() {
     assert!(dump.contains("Button"), "debug tree kinds:\n{dump}");
 }
 
+#[test]
+fn harness_kittest_style_access_queries() {
+    #[derive(Default)]
+    struct M {
+        n: i32,
+    }
+    #[derive(Clone)]
+    enum Msg {
+        Inc,
+    }
+    struct A;
+    impl Program for A {
+        type Model = M;
+        type Msg = Msg;
+        fn update(m: &mut M, msg: Msg) {
+            match msg {
+                Msg::Inc => m.n += 1,
+            }
+        }
+        fn view(m: &mut M, ui: &mut Ui<'_, Msg>) {
+            ui.column(Style::default(), |ui| {
+                ui.label(&format!("n={}", m.n));
+                ui.button_msg("inc", Msg::Inc);
+            });
+        }
+    }
+    let mut h = TestHarness::<A>::new(M::default(), Size::new(300.0, 200.0));
+    let node = h
+        .find_access(AccessRole::Button, "inc")
+        .expect("button in a11y tree");
+    assert!(h.click_access(node.id), "click by a11y node id");
+    assert_eq!(h.app.model.n, 1);
+    assert!(
+        h.click_role(AccessRole::Button, "inc"),
+        "click by role+label"
+    );
+    assert_eq!(h.app.model.n, 2);
+    assert!(!h.click_role(AccessRole::Button, "missing"));
+    let snap = h.a11y_snapshot();
+    assert!(snap.contains("Button \"inc\""), "snapshot:\n{snap}");
+    assert!(snap.contains("Text \"n=2\""), "snapshot:\n{snap}");
+}
+
 #[cfg(feature = "accesskit")]
 #[test]
 fn accesskit_tree_update_has_root_and_nodes() {

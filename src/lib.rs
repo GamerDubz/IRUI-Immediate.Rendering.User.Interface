@@ -75,6 +75,15 @@ pub fn compiled_features() -> Vec<&'static str> {
     if cfg!(feature = "vello-cpu") {
         v.push("vello-cpu");
     }
+    if cfg!(feature = "vello") {
+        v.push("vello");
+    }
+    if cfg!(feature = "tiny-skia") {
+        v.push("tiny-skia");
+    }
+    if cfg!(feature = "ui-events-winit") {
+        v.push("ui-events-winit");
+    }
     if cfg!(feature = "taffy-layout") {
         v.push("taffy-layout");
     }
@@ -110,10 +119,14 @@ pub mod render;
 pub mod rope_editor;
 #[cfg(feature = "shaped-text")]
 pub mod shaping;
+#[cfg(feature = "tiny-skia")]
+pub mod tiny_skia_backend;
 pub mod tree;
 pub mod ui;
 #[cfg(feature = "vello-cpu")]
 pub mod vello_backend;
+#[cfg(feature = "vello")]
+pub mod vello_gpu_backend;
 
 pub use anim::{Easing, Keyframes, Spring};
 #[cfg(feature = "clipboard")]
@@ -123,8 +136,8 @@ pub use core::{
     char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, shape_text, signal_version, track,
     visual_order, wrap_lines, Align, Arena, BuildFastHasher, Clipboard, Color, DefaultTextSystem,
     Direction, Edges, FastHasher, FastMap, FileDialog, GenHandle, Glyph, InternId, Interner,
-    Justify, KeyAction, NodeId, Point, Rect, ShapedText, Signal, Size, Style, TextCache,
-    TextEditor, TextSystem,
+    Justify, KeyAction, NodeId, OutlineCmd, Point, Rect, ShapedText, Signal, Size, Style,
+    TextCache, TextEditor, TextSystem,
 };
 pub use executor::{Executor, TaskId};
 #[cfg(feature = "accesskit")]
@@ -147,6 +160,8 @@ pub use render::{
 pub use rope_editor::RopeEditor;
 #[cfg(feature = "shaped-text")]
 pub use shaping::CosmicTextSystem;
+#[cfg(feature = "tiny-skia")]
+pub use tiny_skia_backend::TinySkiaDevice;
 pub use tree::{
     arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,
     AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node, Retained,
@@ -159,3 +174,5 @@ pub use ui::{
 };
 #[cfg(feature = "vello-cpu")]
 pub use vello_backend::VelloCpuDevice;
+#[cfg(feature = "vello")]
+pub use vello_gpu_backend::VelloDevice;
