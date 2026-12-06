@@ -6,16 +6,16 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-⏭ **Next: M8 remainders (file-dialog trait + IME candidate window is
-the platform's), then M7 bidi rendering; the 💡 M9+ evaluations stay
-trigger-based (see their sections).**
-M6 (whole-frame benchmarks), M10 (persistent-arena prototype) and the
-M9 CLI/MCP binary are complete.
-Verified state (2026-12-06, just run): all-features suite **54/54 green**
-(27 unit + 24 integration + 2 CLI/MCP + doctest, features: window,
+⏭ **Next: M7 remainders (bidi rendering, emoji fallback policy), then
+the 💡 M9+ evaluations as triggers fire. M8's only remaining item is
+the IME candidate window, which is the platform's.**
+M6 (whole-frame benchmarks), M10 (persistent-arena prototype), the
+M9 CLI/MCP binary and the M8 file-dialog seam are complete.
+Verified state (2026-12-06, just run): all-features suite **55/55 green**
+(27 unit + 25 integration + 2 CLI/MCP + doctest, features: window,
 shaped-text, clipboard, accesskit, accesskit-winit, rope, taffy-layout,
-softbuffer, ui-events, parley-text, vello-cpu, persistent-arena, mcp),
-clippy `--all-targets --all-features -D warnings` clean,
+softbuffer, ui-events, parley-text, vello-cpu, persistent-arena, mcp,
+file-dialog), clippy `--all-targets --all-features -D warnings` clean,
 `cargo fmt --check` clean.
 Positioning (per AGENTS.md): immediate-mode UI that sleeps when nothing
 changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
@@ -134,9 +134,12 @@ Done: clipboard (`arboard`, Ctrl+V), focus model (auto-first, click,
 Tab/BackTab, focus-gated editing), live AccessKit feeding in both the
 wgpu and softbuffer CPU runners via `accesskit_winit` (initial tree +
 per-frame updates + Click/Focus actions; softbuffer path smoke-verified
-with `windowed_cpu` + `FUSION_SMOKE_SECONDS=3`). Remaining:
+with `windowed_cpu` + `FUSION_SMOKE_SECONDS=3`), native file dialogs
+(`FileDialog` core trait + rfd impl behind feature `file-dialog`,
+`App::set_file_dialog`/`pick_open_file`/`pick_save_file`/`pick_folder`;
+blocking calls, invoke from `update` not `view`). Remaining:
 IME candidate-window plumbing is the platform's (composition/commit
-events are consumed), native file dialogs/tray.
+events are consumed), tray (no widget needs it yet).
 
 ### ✅ M10 — Persistent-arena prototype (trigger met at 10k nodes)
 bench_large measured: 10,003 unvirtualized nodes → idle 2.75ms,

@@ -1469,3 +1469,39 @@ fn queued_msgs_run_after_view_and_see_inline_mutations() {
         "update() runs after view; inline mutation is visible"
     );
 }
+
+#[test]
+fn file_dialog_seam_delegates_and_defaults_none() {
+    struct FakeDialog;
+    impl FileDialog for FakeDialog {
+        fn open_file(&self, title: &str) -> Option<std::path::PathBuf> {
+            assert_eq!(title, "Pick a file");
+            Some(std::path::PathBuf::from("picked.txt"))
+        }
+        fn save_file(&self, _title: &str) -> Option<std::path::PathBuf> {
+            None // user cancelled
+        }
+        fn open_folder(&self, _title: &str) -> Option<std::path::PathBuf> {
+            Some(std::path::PathBuf::from("some/folder"))
+        }
+    }
+    let mut app = App::<CounterApp>::new(
+        Counter {
+            count: 0,
+            tick: Signal::new(0),
+        },
+        Size::new(400.0, 300.0),
+    );
+    // No dialog installed: every pick returns None (never panics/blocks).
+    assert_eq!(app.pick_open_file("Pick a file"), None);
+    app.set_file_dialog(Box::new(FakeDialog));
+    assert_eq!(
+        app.pick_open_file("Pick a file"),
+        Some(std::path::PathBuf::from("picked.txt"))
+    );
+    assert_eq!(app.pick_save_file("Save"), None);
+    assert_eq!(
+        app.pick_folder("Folder"),
+        Some(std::path::PathBuf::from("some/folder"))
+    );
+}

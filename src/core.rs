@@ -337,6 +337,15 @@ pub trait Clipboard: Send {
     fn set_text(&mut self, text: &str) -> bool;
 }
 
+/// Native file-dialog seam (rfd implementation behind the `file-dialog`
+/// feature). Calls block on the platform dialog: invoke from `update`/
+/// event handling, never from `view`. `None` means cancelled/dismissed.
+pub trait FileDialog: Send {
+    fn open_file(&self, title: &str) -> Option<std::path::PathBuf>;
+    fn save_file(&self, title: &str) -> Option<std::path::PathBuf>;
+    fn open_folder(&self, title: &str) -> Option<std::path::PathBuf>;
+}
+
 /// A rasterized glyph: coverage `alpha` is `width*height` bytes, `left` is the
 /// bearing from the glyph origin, `top` is pixels above the baseline.
 #[derive(Debug, Clone)]

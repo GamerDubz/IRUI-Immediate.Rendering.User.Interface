@@ -84,6 +84,9 @@ pub fn compiled_features() -> Vec<&'static str> {
     if cfg!(feature = "persistent-arena") {
         v.push("persistent-arena");
     }
+    if cfg!(feature = "file-dialog") {
+        v.push("file-dialog");
+    }
     v
 }
 
@@ -93,6 +96,8 @@ pub mod clipboard;
 pub mod core;
 pub mod executor;
 pub mod extend;
+#[cfg(feature = "file-dialog")]
+pub mod file_dialog;
 pub mod geom;
 #[cfg(feature = "window")]
 pub mod gpu;
@@ -117,13 +122,16 @@ pub use core::GlyphImage;
 pub use core::{
     char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, shape_text, signal_version, track,
     wrap_lines, Align, Arena, BuildFastHasher, Clipboard, Color, DefaultTextSystem, Direction,
-    Edges, FastHasher, FastMap, GenHandle, Glyph, InternId, Interner, Justify, KeyAction, NodeId,
-    Point, Rect, ShapedText, Signal, Size, Style, TextCache, TextEditor, TextSystem,
+    Edges, FastHasher, FastMap, FileDialog, GenHandle, Glyph, InternId, Interner, Justify,
+    KeyAction, NodeId, Point, Rect, ShapedText, Signal, Size, Style, TextCache, TextEditor,
+    TextSystem,
 };
 pub use executor::{Executor, TaskId};
 #[cfg(feature = "accesskit")]
 pub use extend::{build_accesskit_tree, build_accesskit_tree_update, to_accesskit_node};
 pub use extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, ViewProgramApp};
+#[cfg(feature = "file-dialog")]
+pub use file_dialog::RfdFileDialog;
 #[cfg(feature = "softbuffer")]
 pub use gpu::run_windowed_cpu;
 #[cfg(feature = "window")]

@@ -887,7 +887,8 @@ pub struct App<P: Program> {
     hit_index: SpatialIndex, // rebuilt when retained swaps; used for hover on large trees
     hit_index_valid: bool,
     clipboard: Option<Box<dyn Clipboard>>, // set via set_clipboard (feature `clipboard` impls)
-    bindings: Vec<(NodeId, BoundValue)>,   // rebuilt by view each frame; applied before hashing
+    file_dialog: Option<Box<dyn FileDialog>>, // set via set_file_dialog (feature `file-dialog` impl)
+    bindings: Vec<(NodeId, BoundValue)>,      // rebuilt by view each frame; applied before hashing
     motions_pending: Vec<(u64, crate::anim::Spring)>,
     executor: crate::executor::Executor,
     motion_states: FastMap<u64, [crate::anim::Spring; 4]>,
@@ -942,6 +943,7 @@ impl<P: Program> App<P> {
             hit_index: SpatialIndex::default(),
             hit_index_valid: false,
             clipboard: None,
+            file_dialog: None,
             bindings: Vec::new(),
             motions_pending: Vec::new(),
             executor: crate::executor::Executor::new(),
@@ -1043,6 +1045,22 @@ impl<P: Program> App<P> {
     }
     pub fn copy_to_clipboard(&mut self, text: &str) -> bool {
         self.clipboard.as_mut().is_some_and(|c| c.set_text(text))
+    }
+
+    pub fn set_file_dialog(&mut self, fd: Box<dyn FileDialog>) {
+        self.file_dialog = Some(fd);
+    }
+    /// Blocking platform open-file dialog; `None` if unset or cancelled.
+    pub fn pick_open_file(&self, title: &str) -> Option<std::path::PathBuf> {
+        self.file_dialog.as_ref().and_then(|d| d.open_file(title))
+    }
+    /// Blocking platform save-file dialog; `None` if unset or cancelled.
+    pub fn pick_save_file(&self, title: &str) -> Option<std::path::PathBuf> {
+        self.file_dialog.as_ref().and_then(|d| d.save_file(title))
+    }
+    /// Blocking platform open-folder dialog; `None` if unset or cancelled.
+    pub fn pick_folder(&self, title: &str) -> Option<std::path::PathBuf> {
+        self.file_dialog.as_ref().and_then(|d| d.open_folder(title))
     }
 
     pub fn resize(&mut self, viewport: Size) {

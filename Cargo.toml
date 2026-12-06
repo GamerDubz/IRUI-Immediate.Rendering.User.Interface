@@ -49,6 +49,8 @@ vello-cpu = ["dep:vello_cpu"]
 # M10 prototype: reuse retained scene items for subtrees whose hash+rect are
 # unchanged (persistent arena). Off by default; see PLAN.md M10.
 persistent-arena = []
+# Native file dialogs via rfd (FileDialog seam on App).
+file-dialog = ["dep:rfd"]
 
 [dependencies]
 wgpu = { version = "31", optional = true }
@@ -64,6 +66,7 @@ softbuffer = { version = "0.4", optional = true }
 ui-events = { version = "0.3", optional = true }
 parley = { version = "0.14", optional = true }
 vello_cpu = { version = "0.4", optional = true }
+rfd = { version = "0.15", optional = true }
 
 [profile.release]
 opt-level = 3
