@@ -1407,13 +1407,14 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                 let (Some(app), Some(renderer)) = (&mut self.app, &mut self.renderer) else {
                     return;
                 };
-                let mut mouse = self.mouse;
-                let mut click_edge = self.click_edge;
+                // An assistive-tech click (accesskit) replaces the pointer for this frame.
                 #[cfg(feature = "accesskit-winit")]
-                if let Some(p) = self.pending_click.take() {
-                    mouse = Some(p);
-                    click_edge = true;
-                }
+                let (mouse, click_edge) = match self.pending_click.take() {
+                    Some(p) => (Some(p), true),
+                    None => (self.mouse, self.click_edge),
+                };
+                #[cfg(not(feature = "accesskit-winit"))]
+                let (mouse, click_edge) = (self.mouse, self.click_edge);
                 let input = FrameInput {
                     mouse,
                     click_edge,
