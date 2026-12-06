@@ -46,6 +46,12 @@ ui-events = ["dep:ui-events"]
 parley-text = ["dep:parley"]
 # vello_cpu software rendering backend over the same scene.
 vello-cpu = ["dep:vello_cpu"]
+# ui-events-winit bridge: winit events -> ui-events types in the runners.
+ui-events-winit = ["dep:ui-events-winit", "ui-events", "window"]
+# GPU vello backend (scene encoding -> wgpu surfaces/textures).
+vello = ["dep:vello", "dep:wgpu", "dep:kurbo", "dep:pollster"]
+# tiny-skia CPU backend with damage-scoped repaint.
+tiny-skia = ["dep:tiny-skia"]
 # M10 prototype: reuse retained scene items for subtrees whose hash+rect are
 # unchanged (persistent arena). Off by default; see PLAN.md M10.
 persistent-arena = []
@@ -53,7 +59,7 @@ persistent-arena = []
 file-dialog = ["dep:rfd"]
 
 [dependencies]
-wgpu = { version = "31", optional = true }
+wgpu = { version = "30", optional = true }
 winit = { version = "0.30", optional = true }
 pollster = { version = "1.0", optional = true }
 cosmic-text = { version = "0.19", optional = true }
@@ -66,6 +72,10 @@ softbuffer = { version = "0.4", optional = true }
 ui-events = { version = "0.3", optional = true }
 parley = { version = "0.14", optional = true }
 vello_cpu = { version = "0.4", optional = true }
+ui-events-winit = { version = "0.3", optional = true }
+vello = { version = "0.12", optional = true }
+kurbo = { version = "0.13", optional = true }
+tiny-skia = { version = "0.12", optional = true }
 rfd = { version = "0.15", optional = true }
 
 [profile.release]

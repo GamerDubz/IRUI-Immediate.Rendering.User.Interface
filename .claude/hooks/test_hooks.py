@@ -30,7 +30,7 @@ def edit_manifest(old: str, new: str) -> int:
 
 def main() -> None:
     manifest = MANIFEST.read_text(encoding="utf-8")
-    anchor = 'wgpu = { version = "31", optional = true }'
+    anchor = 'wgpu = { version = "30", optional = true }'
     assert anchor in manifest, "test anchor missing from Cargo.toml; update the test"
 
     assert edit_manifest(anchor, anchor + '\nserde = { version = "1", optional = true }') == 0

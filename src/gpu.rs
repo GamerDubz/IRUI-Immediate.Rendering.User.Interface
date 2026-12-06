@@ -1,6 +1,7 @@
 //! Real window + GPU backend (feature `window`): winit event loop feeding
 //! `FrameInput`, and a wgpu renderer consuming the same batched scene as the
-//! CPU rasterizer. Rects are SDF-rounded quads, text samples a glyph atlas
+//! CPU rasterizer. Rects are SDF-rounded instanced quads (one shared unit
+//! quad + per-instance data, Glacex-style), text samples a glyph atlas
 //! built from the built-in 5×7 font, batches are honoured as draw ranges.
 
 use crate::core::*;
@@ -15,12 +16,11 @@ struct Uniforms { viewport: vec2<f32> };
 @group(0) @binding(2) var samp: sampler;
 
 struct VsIn {
-    @location(0) pos: vec2<f32>,
-    @location(1) uv: vec2<f32>,
+    @location(0) corner: vec2<f32>,
+    @location(1) rect: vec4<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) rect: vec4<f32>,
-    @location(4) radius: f32,
-    @location(5) kind: f32,
+    @location(3) uv_rect: vec4<f32>,
+    @location(4) radius_kind: vec2<f32>,
 };
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -33,13 +33,14 @@ struct VsOut {
 
 @vertex
 fn vs(v: VsIn) -> VsOut {
+    let pos = v.rect.xy + v.corner * v.rect.zw;
     var o: VsOut;
-    o.clip = vec4<f32>(v.pos.x / u.viewport.x * 2.0 - 1.0, 1.0 - v.pos.y / u.viewport.y * 2.0, 0.0, 1.0);
-    o.uv = v.uv;
+    o.clip = vec4<f32>(pos.x / u.viewport.x * 2.0 - 1.0, 1.0 - pos.y / u.viewport.y * 2.0, 0.0, 1.0);
+    o.uv = mix(v.uv_rect.xy, v.uv_rect.zw, v.corner);
     o.color = v.color;
     o.rect = v.rect;
-    o.radius_kind = vec2<f32>(v.radius, v.kind);
-    o.frag_pos = v.pos;
+    o.radius_kind = v.radius_kind;
+    o.frag_pos = pos;
     return o;
 }
 
@@ -64,37 +65,42 @@ fn fs(f: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// One instanced quad (Glacex-style): a shared unit-quad vertex buffer plus
+/// per-instance rect/color/uv/radius-kind data, expanded in the shader.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Vertex {
-    pos: [f32; 2],
-    uv: [f32; 2],
-    color: [f32; 4],
+struct InstanceData {
     rect: [f32; 4],
-    radius: f32,
-    kind: f32,
+    color: [f32; 4],
+    uv_rect: [f32; 4],
+    radius_kind: [f32; 2],
 }
-impl Vertex {
+impl InstanceData {
     fn bytes(&self) -> [u8; 56] {
         let mut out = [0u8; 56];
-        let put = |out: &mut [u8; 56], off: usize, v: f32| {
-            out[off..off + 4].copy_from_slice(&v.to_le_bytes())
+        let put = |out: &mut [u8; 56], off: usize, vals: &[f32]| {
+            for (i, v) in vals.iter().enumerate() {
+                let o = off + i * 4;
+                out[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            }
         };
-        put(&mut out, 0, self.pos[0]);
-        put(&mut out, 4, self.pos[1]);
-        put(&mut out, 8, self.uv[0]);
-        put(&mut out, 12, self.uv[1]);
-        for i in 0..4 {
-            put(&mut out, 16 + i * 4, self.color[i]);
-        }
-        for i in 0..4 {
-            put(&mut out, 32 + i * 4, self.rect[i]);
-        }
-        put(&mut out, 48, self.radius);
-        put(&mut out, 52, self.kind);
+        put(&mut out, 0, &self.rect);
+        put(&mut out, 16, &self.color);
+        put(&mut out, 32, &self.uv_rect);
+        put(&mut out, 48, &self.radius_kind);
         out
     }
 }
+
+/// Unit quad corners (two triangles), one instance each.
+const QUAD_CORNERS: [[f32; 2]; 6] = [
+    [0.0, 0.0],
+    [1.0, 0.0],
+    [1.0, 1.0],
+    [0.0, 0.0],
+    [1.0, 1.0],
+    [0.0, 1.0],
+];
 
 /// sRGB framebuffers expect linear shader outputs; convert when the target
 /// format is `*UnormSrgb` so stored bytes match the CPU renderer's exactly.
@@ -116,7 +122,7 @@ fn c4_lin(c: Color, linearize: bool) -> [f32; 4] {
 
 #[allow(clippy::too_many_arguments)]
 fn push_quad(
-    verts: &mut Vec<Vertex>,
+    insts: &mut Vec<InstanceData>,
     rect: Rect,
     uv: [f32; 2],
     uv_size: [f32; 2],
@@ -125,26 +131,12 @@ fn push_quad(
     kind: f32,
     linearize: bool,
 ) {
-    let (x, y, r, b) = (rect.x, rect.y, rect.right(), rect.bottom());
-    let mk = |px: f32, py: f32, u: f32, v: f32| Vertex {
-        pos: [px, py],
-        uv: [u, v],
-        color: c4_lin(color, linearize),
+    insts.push(InstanceData {
         rect: [rect.x, rect.y, rect.w, rect.h],
-        radius,
-        kind,
-    };
-    let (u0, v0) = (uv[0], uv[1]);
-    let (u1, v1) = (uv[0] + uv_size[0], uv[1] + uv_size[1]);
-    let corners = [
-        mk(x, y, u0, v0),
-        mk(r, y, u1, v0),
-        mk(r, b, u1, v1),
-        mk(x, y, u0, v0),
-        mk(r, b, u1, v1),
-        mk(x, b, u0, v1),
-    ];
-    verts.extend_from_slice(&corners);
+        color: c4_lin(color, linearize),
+        uv_rect: [uv[0], uv[1], uv[0] + uv_size[0], uv[1] + uv_size[1]],
+        radius_kind: [radius, kind],
+    });
 }
 
 const ATLAS_W: u32 = 512;
@@ -164,13 +156,13 @@ pub struct AtlasGlyph {
     pub advance: f32,
 }
 
-fn build_vertices(
+fn build_instances(
     items: &[DisplayItem],
     interner: &Interner,
     linearize: bool,
     shaped: Option<&std::collections::HashMap<char, AtlasGlyph>>,
-) -> Vec<Vertex> {
-    let mut verts = Vec::with_capacity(items.len() * 6);
+) -> Vec<InstanceData> {
+    let mut insts = Vec::with_capacity(items.len());
     for item in items {
         match item {
             DisplayItem::Rect {
@@ -180,7 +172,7 @@ fn build_vertices(
                 border,
             } => {
                 push_quad(
-                    &mut verts,
+                    &mut insts,
                     *rect,
                     [0.0, 0.0],
                     [0.0, 0.0],
@@ -198,7 +190,7 @@ fn build_vertices(
                         Rect::new(rect.right() - t, rect.y, t, rect.h),
                     ] {
                         push_quad(
-                            &mut verts,
+                            &mut insts,
                             br,
                             [0.0, 0.0],
                             [0.0, 0.0],
@@ -220,7 +212,7 @@ fn build_vertices(
                         let scale = t.size / 32.0;
                         let baseline = t.origin.y + t.size * 0.9;
                         push_quad(
-                            &mut verts,
+                            &mut insts,
                             Rect::new(
                                 x + ag.left * scale,
                                 baseline - ag.top * scale,
@@ -244,7 +236,7 @@ fn build_vertices(
                         let u0 = idx as f32 * 5.0 / ATLAS_W as f32;
                         let qw = adv * 0.85;
                         push_quad(
-                            &mut verts,
+                            &mut insts,
                             Rect::new(x, t.origin.y, qw, line_h),
                             [u0, 0.0],
                             [5.0 / ATLAS_W as f32, 1.0],
@@ -263,7 +255,7 @@ fn build_vertices(
                             Rect::new(br.right() - 1.0, br.y, 1.0, br.h),
                         ] {
                             push_quad(
-                                &mut verts,
+                                &mut insts,
                                 edge,
                                 [0.0, 0.0],
                                 [0.0, 0.0],
@@ -287,7 +279,7 @@ fn build_vertices(
                     60 + ((h >> 16) % 140) as u8,
                 );
                 push_quad(
-                    &mut verts,
+                    &mut insts,
                     *rect,
                     [0.0, 0.0],
                     [0.0, 0.0],
@@ -299,7 +291,7 @@ fn build_vertices(
             }
         }
     }
-    verts
+    insts
 }
 
 fn timestamp_if_supported(adapter: &wgpu::Adapter) -> wgpu::Features {
@@ -332,6 +324,7 @@ pub struct WgpuRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
+    quad_buf: wgpu::Buffer,
     vbuf: Option<wgpu::Buffer>,
     vbuf_cap: u64,
     viewport: Size,
@@ -385,7 +378,6 @@ impl WgpuRenderer {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -437,6 +429,20 @@ impl WgpuRenderer {
             0,
             &[viewport.w.to_le_bytes(), viewport.h.to_le_bytes()].concat(),
         );
+        let quad_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fusion-quad"),
+            size: 48,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        {
+            let mut bytes = Vec::with_capacity(48);
+            for c in QUAD_CORNERS {
+                bytes.extend_from_slice(&c[0].to_le_bytes());
+                bytes.extend_from_slice(&c[1].to_le_bytes());
+            }
+            queue.write_buffer(&quad_buf, 0, &bytes);
+        }
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fusion-bgl"),
             entries: &[
@@ -495,42 +501,43 @@ impl WgpuRenderer {
             bind_group_layouts: &[Some(&bind_layout)],
             immediate_size: 0,
         });
-        let vertex_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: 56,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute {
+        let vertex_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[wgpu::VertexAttribute {
                     offset: 0,
                     shader_location: 0,
                     format: wgpu::VertexFormat::Float32x2,
-                },
-                wgpu::VertexAttribute {
-                    offset: 8,
-                    shader_location: 1,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                wgpu::VertexAttribute {
-                    offset: 16,
-                    shader_location: 2,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-                wgpu::VertexAttribute {
-                    offset: 32,
-                    shader_location: 3,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-                wgpu::VertexAttribute {
-                    offset: 48,
-                    shader_location: 4,
-                    format: wgpu::VertexFormat::Float32,
-                },
-                wgpu::VertexAttribute {
-                    offset: 52,
-                    shader_location: 5,
-                    format: wgpu::VertexFormat::Float32,
-                },
-            ],
-        })];
+                }],
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 56,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &[
+                    wgpu::VertexAttribute {
+                        offset: 0,
+                        shader_location: 1,
+                        format: wgpu::VertexFormat::Float32x4,
+                    },
+                    wgpu::VertexAttribute {
+                        offset: 16,
+                        shader_location: 2,
+                        format: wgpu::VertexFormat::Float32x4,
+                    },
+                    wgpu::VertexAttribute {
+                        offset: 32,
+                        shader_location: 3,
+                        format: wgpu::VertexFormat::Float32x4,
+                    },
+                    wgpu::VertexAttribute {
+                        offset: 48,
+                        shader_location: 4,
+                        format: wgpu::VertexFormat::Float32x2,
+                    },
+                ],
+            }),
+        ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fusion-pipeline"),
             layout: Some(&layout),
@@ -562,6 +569,7 @@ impl WgpuRenderer {
             pipeline,
             bind_group,
             uniform,
+            quad_buf,
             vbuf: None,
             vbuf_cap: 0,
             viewport,
@@ -651,7 +659,6 @@ impl WgpuRenderer {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-            texture_binding_view_dimension: None,
         });
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -708,7 +715,6 @@ impl WgpuRenderer {
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,
-            default_queue: wgpu::QueueDescriptor::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
         }))
         .map_err(|e| format!("request_device failed: {e:?}"))?;
@@ -733,7 +739,6 @@ impl WgpuRenderer {
             format: fmt,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-            texture_binding_view_dimension: None,
         });
         r.offscreen = Some(tex);
         Ok(r)
@@ -771,7 +776,6 @@ impl WgpuRenderer {
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,
-            default_queue: wgpu::QueueDescriptor::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
         }))
         .map_err(|e| format!("request_device failed: {e:?}"))?;
@@ -807,6 +811,16 @@ impl WgpuRenderer {
         Ok(r)
     }
 
+    /// Shared wgpu device (e.g. hand to `VelloDevice::new_with`).
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Shared wgpu queue (pair with `device()`).
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
     pub fn resize(&mut self, size: Size) {
         self.viewport = size;
         self.queue.write_buffer(
@@ -835,12 +849,12 @@ impl WgpuRenderer {
     }
 
     fn draw_into(&mut self, view: &wgpu::TextureView, items: &[DisplayItem], interner: &Interner) {
-        let verts = build_vertices(items, interner, self.linearize, self.shaped.as_ref());
-        if verts.is_empty() {
+        let insts = build_instances(items, interner, self.linearize, self.shaped.as_ref());
+        if insts.is_empty() {
             return;
         }
-        let mut bytes = Vec::with_capacity(verts.len() * 56);
-        for v in &verts {
+        let mut bytes = Vec::with_capacity(insts.len() * 56);
+        for v in &insts {
             bytes.extend_from_slice(&v.bytes());
         }
         self.ensure_vbuf(bytes.len() as u64);
@@ -882,8 +896,9 @@ impl WgpuRenderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, vbuf.slice(..));
-            pass.draw(0..verts.len() as u32, 0..1);
+            pass.set_vertex_buffer(0, self.quad_buf.slice(..));
+            pass.set_vertex_buffer(1, vbuf.slice(..));
+            pass.draw(0..6, 0..insts.len() as u32);
         }
         let profiling = self.profiling && self.query_set.is_some() && self.query_buf.is_some();
         if profiling {
@@ -1129,6 +1144,10 @@ struct Runner<P: Program> {
     deadline: Option<std::time::Instant>,
     waker_registered: bool,
     proxy: Option<winit::event_loop::EventLoopProxy<RunnerEvent>>,
+    #[cfg(feature = "ui-events-winit")]
+    reducer: ui_events_winit::WindowEventReducer,
+    #[cfg(feature = "ui-events-winit")]
+    ui_input: crate::input::UiEventsInput,
     #[cfg(feature = "accesskit-winit")]
     adapter: Option<accesskit_winit::Adapter>,
     #[cfg(feature = "accesskit-winit")]
@@ -1308,6 +1327,19 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
         if let (Some(adapter), Some(window)) = (&mut self.adapter, &self.window) {
             adapter.process_event(window, &event);
         }
+        #[cfg(feature = "ui-events-winit")]
+        {
+            let sf = self
+                .window
+                .as_ref()
+                .map(|w| w.scale_factor())
+                .unwrap_or(1.0);
+            if let Some(ui_events_winit::WindowEventTranslation::Pointer(ev)) =
+                self.reducer.reduce(sf, &event)
+            {
+                self.ui_input.on_pointer_event(&ev);
+            }
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(s) => {
@@ -1416,10 +1448,21 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                 };
                 #[cfg(not(feature = "accesskit-winit"))]
                 let (mouse, click_edge) = (self.mouse, self.click_edge);
+                #[cfg(feature = "ui-events-winit")]
+                let (mouse, click_edge, mouse_down) = {
+                    let acc = self.ui_input.take();
+                    (
+                        acc.mouse.or(mouse),
+                        click_edge || acc.click_edge,
+                        acc.mouse_down,
+                    )
+                };
+                #[cfg(not(feature = "ui-events-winit"))]
+                let mouse_down = self.mouse_down;
                 let input = FrameInput {
                     mouse,
                     click_edge,
-                    mouse_down: self.mouse_down,
+                    mouse_down,
                     text: std::mem::take(&mut self.text),
                     backspace: self.backspace,
                     paste: self.pending_paste.take(),
@@ -1473,6 +1516,10 @@ pub fn run_windowed<P: Program>(
         adapter: None,
         #[cfg(feature = "accesskit-winit")]
         pending_click: None,
+        #[cfg(feature = "ui-events-winit")]
+        reducer: ui_events_winit::WindowEventReducer::default(),
+        #[cfg(feature = "ui-events-winit")]
+        ui_input: crate::input::UiEventsInput::new(),
         modifiers: winit::keyboard::ModifiersState::empty(),
         pending_paste: None,
         pending_key: None,
@@ -1526,6 +1573,10 @@ pub fn run_windowed_cpu<P: Program>(
         adapter: Option<accesskit_winit::Adapter>,
         #[cfg(feature = "accesskit-winit")]
         pending_click: Option<Point>,
+        #[cfg(feature = "ui-events-winit")]
+        reducer: ui_events_winit::WindowEventReducer,
+        #[cfg(feature = "ui-events-winit")]
+        ui_input: crate::input::UiEventsInput,
     }
     impl<P: Program> CpuRunner<P> {
         fn request_redraw(&self) {
@@ -1713,6 +1764,19 @@ pub fn run_windowed_cpu<P: Program>(
             if let (Some(adapter), Some(window)) = (&mut self.adapter, &self.window) {
                 adapter.process_event(window, &event);
             }
+            #[cfg(feature = "ui-events-winit")]
+            {
+                let sf = self
+                    .window
+                    .as_ref()
+                    .map(|w| w.scale_factor())
+                    .unwrap_or(1.0);
+                if let Some(ui_events_winit::WindowEventTranslation::Pointer(ev)) =
+                    self.reducer.reduce(sf, &event)
+                {
+                    self.ui_input.on_pointer_event(&ev);
+                }
+            }
             match event {
                 WindowEvent::CloseRequested => event_loop.exit(),
                 WindowEvent::Resized(s) => {
@@ -1822,10 +1886,21 @@ pub fn run_windowed_cpu<P: Program>(
                     };
                     #[cfg(not(feature = "accesskit-winit"))]
                     let (mouse, click_edge) = (self.mouse, self.click_edge);
+                    #[cfg(feature = "ui-events-winit")]
+                    let (mouse, click_edge, mouse_down) = {
+                        let acc = self.ui_input.take();
+                        (
+                            acc.mouse.or(mouse),
+                            click_edge || acc.click_edge,
+                            acc.mouse_down,
+                        )
+                    };
+                    #[cfg(not(feature = "ui-events-winit"))]
+                    let mouse_down = self.mouse_down;
                     let input = FrameInput {
                         mouse,
                         click_edge,
-                        mouse_down: self.mouse_down,
+                        mouse_down,
                         text: std::mem::take(&mut self.text),
                         backspace: self.backspace,
                         paste: self.pending_paste.take(),
@@ -1879,6 +1954,10 @@ pub fn run_windowed_cpu<P: Program>(
         adapter: None,
         #[cfg(feature = "accesskit-winit")]
         pending_click: None,
+        #[cfg(feature = "ui-events-winit")]
+        reducer: ui_events_winit::WindowEventReducer::default(),
+        #[cfg(feature = "ui-events-winit")]
+        ui_input: crate::input::UiEventsInput::new(),
     };
     let event_loop = EventLoop::<RunnerEvent>::with_user_event().build()?;
     runner.proxy = Some(event_loop.create_proxy());
@@ -1887,4 +1966,35 @@ pub fn run_windowed_cpu<P: Program>(
     }
     event_loop.run_app(&mut runner)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instances_are_one_per_quad_not_per_vertex() {
+        let mut inr = Interner::new();
+        let tid = inr.get_or_intern("hi");
+        let items = vec![
+            DisplayItem::Rect {
+                rect: Rect::new(0.0, 0.0, 20.0, 20.0),
+                color: Color::rgb(200, 30, 30),
+                radius: 4.0,
+                border: None,
+            },
+            DisplayItem::Text(TextItem {
+                origin: Point::new(2.0, 2.0),
+                text: tid,
+                size: 14.0,
+                color: Color::WHITE,
+            }),
+        ];
+        let insts = build_instances(&items, &inr, false, None);
+        // 1 rect + 2 bitmap glyphs = 3 instances (was 18 expanded vertices).
+        assert_eq!(insts.len(), 3);
+        assert_eq!(insts[0].rect, [0.0, 0.0, 20.0, 20.0]);
+        assert_eq!(insts[0].radius_kind, [4.0, 0.0]);
+        assert_eq!(insts[1].radius_kind[1], 1.0, "text kind");
+    }
 }
