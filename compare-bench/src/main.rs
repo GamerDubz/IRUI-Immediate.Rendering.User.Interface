@@ -285,10 +285,14 @@ impl SlintBench {
         slint::platform::WindowAdapter::request_redraw(w);
         let buf = &mut self.buffer;
         let rendered = self.window.draw_if_needed(|renderer| {
-            let _region = renderer.render(buf.as_mut_slice(), 900);
+            let bounds = renderer.render(buf.as_mut_slice(), 900).bounding_box_size();
+            assert!(
+                bounds.width > 0 && bounds.height > 0,
+                "Slint returned an empty frame at tick {tick}"
+            );
         });
         self.frames_seen += 1;
-        let _ = rendered;
+        assert!(rendered, "Slint skipped frame at tick {tick}");
     }
 }
 
