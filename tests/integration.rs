@@ -1571,3 +1571,27 @@ fn flight_recorder_logs_every_frame() {
     assert!(flight[1].skipped, "second identical frame must be skipped");
     assert!(!flight[2].skipped && flight[2].damage_rects > 0);
 }
+
+#[test]
+fn resize_repaints_even_when_view_output_is_unchanged() {
+    let mut app = App::<CounterApp>::new(
+        Counter {
+            count: 0,
+            tick: Signal::new(0),
+        },
+        Size::new(400.0, 300.0),
+    );
+    let input = FrameInput::default();
+    app.frame(&input);
+    assert!(app.frame(&input).skipped);
+
+    app.resize(Size::new(420.0, 320.0));
+    let frame = app.frame(&input);
+    assert!(!frame.skipped && frame.damage_rects > 0);
+    assert_eq!((app.renderer.w, app.renderer.h), (420, 320));
+    assert!(app.find_rect("+").is_some());
+
+    let mut fresh = App::<CounterApp>::new(app.model, Size::new(420.0, 320.0));
+    fresh.frame(&input);
+    assert_eq!(app.renderer.fb, fresh.renderer.fb);
+}
