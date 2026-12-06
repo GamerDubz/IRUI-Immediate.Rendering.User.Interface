@@ -1,4 +1,4 @@
-# Fusion UI
+# UNUI (Unity UI)
 
 An immediate-mode Rust UI that sleeps when nothing changes and renders on CPU
 or GPU from one scene. It takes one idea each from GPUI, CPUI, egui, Iced and
@@ -6,13 +6,13 @@ Slint (and borrows patterns from Xilem/Masonry, Floem, Kas, Vizia and others
 below); it does not run apps written for those frameworks.
 Zero external crates in the core.
 
-Where Fusion actually wins today (measured, `PERF.md`): idle frames
+Where UNUI actually wins today (measured, `PERF.md`): idle frames
 (view+hash only, then sleep via signal/timer wakeups — ~10× cheaper than
 egui's always-rebuild frame) and embeddability (dependency-free core,
 identical scene on CPU or GPU). On constantly-changing frames it is at
 parity with egui; no universal "miles better" claim is made.
 
-| From | What Fusion takes |
+| From | What UNUI takes |
 |------|-------------------|
 | **GPUI** (Zed) | Retained arena tree, elements → batched scene graph, GPU draw-call batching, damage-tracked repaint, hybrid immediate + retained model |
 | **egui** | Immediate-mode `Ui` API: `ui.button("+")`, `ui.checkbox(...)`, `ui.slider(...)` return responses right in the view |
@@ -24,13 +24,13 @@ parity with egui; no universal "miles better" claim is made.
 | **Freya / Dioxus / Blitz** | rsx-style declarative composition maps onto closure-based views today; Stylo/Taffy/CSS layout is the deferred backend swap (`ARCHITECTURE.md`) |
 | **Kas / Vizia** | Stateful trait widgets + AccessKit-first design (`CustomWidget::accessibility`); morphorm-style sub-linear layout is a deferred `measure` backend |
 | **Bevy UI / Fyrox / Ratatui** | Flexbox-first layout, retained widget trees, and immediate cell/framebuffer rendering — a terminal/framebuffer `GpuDevice` is a planned backend over the same scene |
-| **microui** | Clean-room reference for minimal immediate mode: layout cursor + command list in ~1k lines — the shape Fusion's `Ui` aims at |
+| **microui** | Clean-room reference for minimal immediate mode: layout cursor + command list in ~1k lines — the shape UNUI's `Ui` aims at |
 | **Foundational crates** | winit (windowing, adopted), wgpu (GPU, adopted), cosmic-text+swash (shaping, adopted), tiny-skia (benchmark reference), arboard + accesskit (adopted behind features), taffy-style grid (simplified, adopted), rstar-style spatial index (adopted, dependency-free); vello/parley/ropey/slotmap remain deferred with triggers (`ARCHITECTURE.md`) |
 
 Inspection depth, honestly: GPUI, CPUI, egui, Iced, Slint, Masonry and Floem
 were read directly (docs/source); the remaining frameworks are classified
 from the ecosystem survey in `ARCHITECTURE.md` as adopted/compatible/
-deferred/rejected so their ideas are mapped to Fusion's seams without
+deferred/rejected so their ideas are mapped to UNUI's seams without
 pretending each repo was audited line-by-line.
 
 ## How a frame works
@@ -65,7 +65,7 @@ FrameInput ─► view() builds arena tree (sibling linked lists, interned strin
 ## Quickstart
 
 ```rust
-use fusion_ui::*;
+use unui::*;
 
 struct Counter { count: i32 }
 #[derive(Clone)]
@@ -103,12 +103,12 @@ automatically (equal-value `set` is a no-op).
 
 ## CLI and agent tooling
 
-Build the optional CLI with `cargo build --release --features mcp --bin fusion`.
-Use `fusion --help` for command details. `fusion inspect --json` returns
+Build the optional CLI with `cargo build --release --features mcp --bin unui`.
+Use `unui --help` for command details. `unui inspect --json` returns
 the built-in counter's viewport, text, and frame counters without writing
-a file; `fusion render preview.ppm` explicitly exports an image locally.
+a file; `unui render preview.ppm` explicitly exports an image locally.
 
-For MCP, point your client's stdio command at the built `fusion` executable
+For MCP, point your client's stdio command at the built `unui` executable
 and pass `["mcp"]` as its arguments. The server exposes only version,
 features, and built-in scene inspection. It cannot export files or control
 another application. It negotiates MCP revisions 2024-11-05 through
@@ -131,7 +131,7 @@ not by the framework. A full repaint is never required for a small change:
 changing one counter label damages ~18% of a 520×300 window (the stretched
 label line), and pixel-level tests prove undamaged regions are untouched.
 
-### Head-to-head: Fusion vs egui vs Iced (this machine)
+### Head-to-head: UNUI vs egui vs Iced (this machine)
 
 `compare-bench/` runs the *same* program in three frameworks — a tick label
 plus 60 rows of (label, button, label, spacer) at 900×700, tick changing every
@@ -140,17 +140,17 @@ frame so nothing can be reused wholesale. Median of 5 runs × 500 frames,
 
 | Framework | What is timed | µs/frame |
 |-----------|---------------|----------|
-| **Fusion** | full pipeline: view + hash + layout + diff + scene + **CPU paint** | 269–329 |
-| **Fusion** | idle frame (identical view → skipped) | 26–39 |
+| **UNUI** | full pipeline: view + hash + layout + diff + scene + **CPU paint** | 269–329 |
+| **UNUI** | idle frame (identical view → skipped) | 26–39 |
 | egui 0.38 | layout + shape generation + **tessellation** (excludes GPU upload/draw) | 271–359 |
 | Slint 1.19 | software-renderer whole frame into an RGB buffer (excl. present) | 215–416 |
 | Iced 0.14 | view-tree construction only — a *lower bound*; layout/paint excluded | 38–48 |
 
-Read it honestly: on constantly-changing frames Fusion is at **parity with
+Read it honestly: on constantly-changing frames UNUI is at **parity with
 egui while doing strictly more work** (CPU painting vs tessellation alone)
 and somewhat behind Slint's software renderer on this program; on idle
-frames Fusion is ~10× cheaper because egui rebuilds every frame and
-Fusion's structural-hash skip does not. Iced's hand-driven whole-frame
+frames UNUI is ~10× cheaper because egui rebuilds every frame and
+UNUI's structural-hash skip does not. Iced's hand-driven whole-frame
 number (~108–144ms, methodology caveat in `PERF.md`) bypasses the real
 runtime's caching — for published whole-frame numbers see CPUI's
 comparison below.
@@ -159,10 +159,10 @@ For context, CPUI's own published comparison (Apple M4 Pro, counter changing
 every frame, <https://cpui.io/guides/performance/>): CPUI itself 0.30–0.36 ms
 CPU/frame, Iced-wgpu 1.07–1.68 ms, egui-wgpu 1.35–1.44 ms, GPUI 2.02–2.16 ms.
 CPUI's offscreen budgets: idle 0.005 ms, full 800×600 frame 0.098 ms, scrolling
-a 100,000-row list 0.192 ms (median p95). Fusion matches CPUI's key mechanisms
+a 100,000-row list 0.192 ms (median p95). UNUI matches CPUI's key mechanisms
 (idle draws nothing; damage-only redraws; virtualised lists) and adds the
 GPU path, Elm loop and reactive signals CPUI does not have — while CPUI ships
-real text shaping (HarfRust/Skrifa/Zeno) and 40+ widgets that Fusion plugs
+real text shaping (HarfRust/Skrifa/Zeno) and 40+ widgets that UNUI plugs
 into through the same seams (see *Extending*).
 
 ## Examples & tests
@@ -175,7 +175,7 @@ cargo run --release --example dashboard         # sidebar/cards/slider/checkboxe
 cargo run --release --example bench             # frame-cost regimes above
 cargo run --release --features window --example gpu_smoke   # offscreen GPU proof (no window)
 cargo run --release --features window --example windowed    # real window (interactive)
-cargo run --release --manifest-path compare-bench/Cargo.toml # Fusion vs egui vs Iced
+cargo run --release --manifest-path compare-bench/Cargo.toml # UNUI vs egui vs Iced
 ```
 
 Integration tests drive real simulated input: clicking the `+` button through
@@ -185,7 +185,7 @@ actual framebuffer pixels.
 
 ## Going to a real window / GPU
 
-Behind the `window` feature (`src/gpu.rs`), Fusion ships a real backend:
+Behind the `window` feature (`src/gpu.rs`), UNUI ships a real backend:
 
 - **Window**: `run_windowed::<P>(model, title, size)` — a winit event loop that
   feeds `FrameInput` (cursor, click edges, drags, text, backspace) into
@@ -209,7 +209,7 @@ implements `GpuDevice::draw(&mut self, batches, items, interner)`.
 
 ## Extending: Xilem, Floem, and the next framework
 
-Fusion is deliberately *not* fused shut. Three public seams absorb new
+UNUI is deliberately *not* fused shut. Three public seams absorb new
 toolkits without touching the core (`src/extend.rs`, `src/tree.rs`,
 `src/core.rs`):
 
@@ -220,7 +220,7 @@ toolkits without touching the core (`src/extend.rs`, `src/tree.rs`,
      signature maps 1:1, widget responses handled inline.
    - Declarative view tree (Xilem): implement `ViewProgram` —
      `view(state, ui)` as a pure function of state plus `event(state, msg)` — and run via
-     `ViewProgramApp<T>`. Fusion's retained diff + layout cache already play
+     `ViewProgramApp<T>`. UNUI's retained diff + layout cache already play
      Xilem's view-tree reconciliation role (unchanged subtrees are not
      re-laid-out or repainted).
 2. **Widgets** — implement `CustomWidget { measure, paint, on_event }` for a
@@ -242,7 +242,7 @@ independently.
 ## Execution model: resolving the paradigm collisions
 
 Combining immediate mode, reactivity, Elm and retained rendering creates four
-real tensions. Fusion's resolutions (each is a deliberate choice, not an
+real tensions. UNUI's resolutions (each is a deliberate choice, not an
 accident):
 
 1. **Immediate execution vs. fine-grained reactivity.** The view closure always
@@ -309,5 +309,5 @@ accident):
 | `src/gpu.rs` | (feature `window`) wgpu renderer + winit runner over the batched scene |
 | `src/extend.rs` | Adapters: `ImmediateApp` (egui/CPUI shape), `ViewProgram` (Xilem shape) |
 | `examples/` | `counter`, `dashboard`, `bench`, `gpu_smoke` (offscreen GPU proof), `windowed` (real window) |
-| `compare-bench/` | Same-program Fusion vs egui vs Iced frame-cost comparison |
+| `compare-bench/` | Same-program UNUI vs egui vs Iced frame-cost comparison |
 | `tests/integration.rs` | End-to-end input/damage/pixel/virtual-list/custom-widget tests |

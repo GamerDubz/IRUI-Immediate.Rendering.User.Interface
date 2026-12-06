@@ -1,4 +1,4 @@
-# PLAN.md — Fusion UI milestones
+# PLAN.md — UNUI milestones
 
 Status legend: ✅ done (tests/commands run) · 🔨 in progress · ⏭ next ·
 💡 deferred idea (see ARCHITECTURE.md). Update this file in the same change
@@ -38,7 +38,7 @@ changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
   bridge in both runners), `parley-text`, `vello-cpu`, `vello` (GPU scene
   backend, shared wgpu-30 device), `tiny-skia` (damage-scoped CPU backend),
   `persistent-arena` (M10 prototype, opt-in), `mcp`
-  (`fusion` CLI + read-only MCP stdio binary), `file-dialog` (rfd).
+  (`unui` CLI + read-only MCP stdio binary), `file-dialog` (rfd).
 - Known remaining gaps (honest): GPUI never benchmarked on this machine
   (CPUI's published M4 numbers cited instead); bidi is implicit-level
   visual ordering only (no explicit embeddings/bracket mirroring/Arabic
@@ -65,7 +65,7 @@ simulated-input integration tests (clicks, drags, typing), pixel tests.
 wgpu renderer over the batched scene (SDF rects, glyph atlas, exact CPU
 pixel parity offscreen on GTX 1070 via `gpu_smoke`), winit runner proven
 by a live windowed run + desktop screenshot (auto-exit smoke mode:
-`FUSION_SMOKE_SECONDS`).
+`UNUI_SMOKE_SECONDS`).
 
 ### ✅ M3 — Real text shaping (`shaped-text` feature)
 cosmic-text measurement (proportional advances, font fallback) + swash
@@ -149,13 +149,13 @@ Done: clipboard (`arboard`, Ctrl+V), focus model (auto-first, click,
 Tab/BackTab, focus-gated editing), live AccessKit feeding in both the
 wgpu and softbuffer CPU runners via `accesskit_winit` (initial tree +
 per-frame updates + Click/Focus actions; softbuffer path smoke-verified
-with `windowed_cpu` + `FUSION_SMOKE_SECONDS=3`), native file dialogs
+with `windowed_cpu` + `UNUI_SMOKE_SECONDS=3`), native file dialogs
 (`FileDialog` core trait + rfd impl behind feature `file-dialog`,
 `App::set_file_dialog`/`pick_open_file`/`pick_save_file`/`pick_folder`;
 blocking calls, invoke from `update` not `view`). Closed out:
 IME candidate-window plumbing is the platform's (composition/commit
 events are consumed; the platform draws the candidate window — nothing
-for Fusion to build), tray is closed as no-trigger (add a `tray-icon`
+for UNUI to build), tray is closed as no-trigger (add a `tray-icon`
 impl behind a feature when a user actually needs a tray icon; no widget
 needs it today).
 
@@ -173,7 +173,7 @@ build. Verdict: keep opt-in behind the feature; not adopted always-on.
 Mitigations remain virtual lists, ui.memo.
 
 ### 💡 M9+ — Deferred evaluations (trigger-based, see ARCHITECTURE.md)
-✅ CLI/MCP tooling shipped: the `fusion` binary behind feature `mcp`.
+✅ CLI/MCP tooling shipped: the `unui` binary behind feature `mcp`.
 The CLI provides `version`, `features`, `inspect`, and `render` with
 structured JSON output. The read-only MCP server exposes demo inspection
 and runtime metadata; explicit local image export remains a CLI operation.
@@ -205,7 +205,7 @@ kittest-style TestHarness a11y queries.
 ## Non-goals (reaffirmed)
 
 No webview/DOM/JS runtime, OS-native widget bindings as the rendering
-model, or hot-reload machinery **in `fusion-core`** (ADR 0006 rescopes
+model, or hot-reload machinery **in `unui-core`** (ADR 0006 rescopes
 the older blanket bans to the core; ROADMAP Layers 1/4 above the core
 may host DOM, native-OS, FFI and wasm backends, sequenced in ROADMAP
 Phases 2–3); no ECS-as-core; no five semantic framework adapters —

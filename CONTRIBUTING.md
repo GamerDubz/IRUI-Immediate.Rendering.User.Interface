@@ -1,4 +1,4 @@
-# CONTRIBUTING.md — developing Fusion UI
+# CONTRIBUTING.md — developing UNUI
 
 Human counterpart to `AGENTS.md` (the agent-oriented version). Both point at
 `CONVENTIONS.md` for style and `ARCHITECTURE.md` for design; this file only

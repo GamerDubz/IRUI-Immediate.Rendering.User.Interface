@@ -1,4 +1,4 @@
-# CONVENTIONS.md — Fusion UI code style
+# CONVENTIONS.md — UNUI code style
 
 Short version: match the surrounding code. The details below are the parts
 that aren't obvious from a glance.

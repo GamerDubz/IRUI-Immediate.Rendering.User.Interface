@@ -1,10 +1,19 @@
 # Changelog
 
-All notable changes to Fusion UI, one entry per milestone.
+All notable changes to UNUI, one entry per milestone.
 Format follows [Keep a Changelog](https://keepachangelog.com/);
 milestone labels (M0–M9) match `PLAN.md`.
 
 ## [Unreleased]
+
+### Branding and migration
+
+- The project is now UNUI (Unity UI). Update Cargo dependencies and Rust imports
+  from `fusion-ui` / `fusion_ui` to `unui`, and use the `unui` executable.
+- Refresh MCP tooling to use the advertised `unui_*` names. Existing read-only
+  tool call names still work; file export remains an explicit CLI action.
+- Use `UNUI_SMOKE_SECONDS` for window smoke tests. The earlier environment
+  variable and wake-event type remain compatibility aliases.
 
 ### Added
 
@@ -48,7 +57,7 @@ milestone labels (M0–M9) match `PLAN.md`.
 ### In progress — M6: whole-frame competitive benchmarks
 
 - `compare-bench/`: same-program (tick + 60 rows) frame-cost comparison.
-  Fusion vs egui 0.38 (layout+shapes+tessellation) published in `PERF.md`;
+  UNUI vs egui 0.38 (layout+shapes+tessellation) published in `PERF.md`;
   Iced whole-frame (diff+layout+draw+tiny-skia paint) and Slint 1.19
   software-renderer rows are implemented and awaiting a clean run.
 - Executor-lite (`Executor`, `App::spawn_task` stepped per frame),
@@ -77,7 +86,7 @@ milestone labels (M0–M9) match `PLAN.md`.
   ADRs under `docs/adr/`, and `llms.txt`.
 - Tooling prep only (CLI/MCP themselves deferred to PLAN M9): public
   `VERSION` / `compiled_features()` entry points and a reserved empty
-  `mcp` cargo feature, so a future `src/bin/fusion.rs` is a small add.
+  `mcp` cargo feature, so a future `src/bin/unui.rs` is a small add.
 
 ## [M4] — 2026-12-06 — Execution-model hardening
 
@@ -85,7 +94,7 @@ milestone labels (M0–M9) match `PLAN.md`.
 
 - Signal wakeups: `register_wakeup` fires only on real value changes;
   `App::wake_in` schedules timer wakeups; winit runner sleeps in
-  `Wait`/`WaitUntil` and wakes via a `FusionWake` user-event.
+  `Wait`/`WaitUntil` and wakes via a `UnuiWake` user-event.
 - Widget identity excludes dynamic display text (typing/label toggles no
   longer mint new ids); added `ui.key(k)` and `ui.scope(name, ..)`
   (keyed transparent container) for sibling-insertion stability.
@@ -109,7 +118,7 @@ milestone labels (M0–M9) match `PLAN.md`.
 
 - `WgpuRenderer` over the batched scene (SDF rounded rects, glyph atlas,
   sRGB-linearized colours) + winit runner (`run_windowed`, `FrameInput`
-  from OS events, `FUSION_SMOKE_SECONDS` auto-exit smoke mode).
+  from OS events, `UNUI_SMOKE_SECONDS` auto-exit smoke mode).
 - `gpu_smoke`: offscreen readback matches CPU pixels exactly on GTX 1070.
   `windowed` example verified by live run + desktop screenshot.
 
