@@ -11,8 +11,7 @@ categories = ["gui"]
 name = "fusion_ui"
 path = "src/lib.rs"
 
-# CLI + MCP stdio server (PLAN M9). Std-only: hand-rolled JSON-RPC over the
-# public entry APIs, no dependencies behind the `mcp` feature.
+# Optional CLI + MCP stdio server (PLAN M9), kept out of default builds.
 [[bin]]
 name = "fusion"
 path = "src/bin/fusion.rs"
@@ -25,9 +24,8 @@ window = ["dep:wgpu", "dep:winit", "dep:pollster"]
 # Real text shaping/rasterization via cosmic-text (HarfBuzz-class shaping,
 # swash rasterization, system font fallback).
 shaped-text = ["dep:cosmic-text"]
-# CLI + MCP stdio binary (src/bin/fusion.rs). Empty (std-only) so default
-# builds stay dependency-free; `compiled_features()` reports it.
-mcp = []
+# CLI + MCP stdio binary; use a standards-compliant JSON parser.
+mcp = ["dep:serde_json"]
 # OS clipboard via arboard (Ctrl+V paste in the winit runner).
 clipboard = ["dep:arboard"]
 # AccessKit tree conversion for CustomWidget::accessibility().
@@ -59,6 +57,7 @@ persistent-arena = []
 file-dialog = ["dep:rfd"]
 
 [dependencies]
+serde_json = { version = "1", optional = true }
 wgpu = { version = "30", optional = true }
 winit = { version = "0.30", optional = true }
 pollster = { version = "1.0", optional = true }

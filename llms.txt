@@ -31,12 +31,12 @@
 
 ## Machine entry points (for MCP/CI/agents)
 
-Built (PLAN.md M9): a `fusion` CLI binary and MCP stdio server behind the
-`mcp` cargo feature (std-only, no deps): `fusion version|features|render
-[path]|mcp`. They wrap the stable entry APIs `fusion_ui::VERSION`,
-`fusion_ui::compiled_features()`, `App::stats`, `FrameStats`,
-`App::write_ppm`, `App::scene_texts`. This file + AGENTS.md/PLAN.md remain
-the agent pickup path.
+Build: `cargo build --release --features mcp --bin fusion`.
+CLI: `fusion version|features|inspect [--json]`, `fusion render [--json] [path]`.
+Use `inspect --json` for deterministic built-in demo diagnostics without writes.
+Use `fusion mcp` for read-only stdio version, feature and demo scene tools.
+Filesystem exports are CLI-only. Default library builds remain dependency-free.
+This file + AGENTS.md/PLAN.md remain the agent pickup path.
 
 ## Invariants (summary)
 
