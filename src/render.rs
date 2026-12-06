@@ -171,7 +171,8 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                     // Leak-free single-char storage: intern via a small static-free approach —
                     // reuse the resolved string's chars by storing leaked refs is wasteful;
                     // instead map ASCII printable chars to static strings.
-                    for (i, ch) in interner.resolve(t.text).chars().enumerate() {
+                    let visual = visual_order(interner.resolve(t.text));
+                    for (i, ch) in visual.chars().enumerate() {
                         let x = x0 + i as u16;
                         if x >= self.cols || y0 >= self.rows {
                             break;
@@ -485,11 +486,12 @@ impl CpuRenderer {
         // (cosmic-text/swash). Otherwise the built-in 5x7 bitmap font is used;
         // non-ASCII falls back to a hollow block.
         let s = interner.resolve(t.text);
+        let visual = visual_order(s);
         let mut x = t.origin.x;
         let line_h = t.size * 1.25;
         let row_h = line_h / 7.0;
         let baseline = t.origin.y + t.size * 0.9;
-        for ch in s.chars() {
+        for ch in visual.chars() {
             if let Some(sys) = sys {
                 if let Some(g) = sys.glyph(ch, t.size) {
                     let gx = x + g.left as f32;

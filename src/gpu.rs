@@ -212,9 +212,10 @@ fn build_vertices(
             }
             DisplayItem::Text(t) => {
                 let s = interner.resolve(t.text);
+                let visual = visual_order(s);
                 let line_h = t.size * 1.25;
                 let mut x = t.origin.x;
-                for ch in s.chars() {
+                for ch in visual.chars() {
                     if let Some(ag) = shaped.and_then(|m| m.get(&ch)) {
                         let scale = t.size / 32.0;
                         let baseline = t.origin.y + t.size * 0.9;

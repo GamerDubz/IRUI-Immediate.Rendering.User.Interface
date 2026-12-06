@@ -6,13 +6,14 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-⏭ **Next: M7 remainders (bidi rendering, emoji fallback policy), then
-the 💡 M9+ evaluations as triggers fire. M8's only remaining item is
-the IME candidate window, which is the platform's.**
-M6 (whole-frame benchmarks), M10 (persistent-arena prototype), the
-M9 CLI/MCP binary and the M8 file-dialog seam are complete.
-Verified state (2026-12-06, just run): all-features suite **55/55 green**
-(27 unit + 25 integration + 2 CLI/MCP + doctest, features: window,
+⏭ **Next: 💡 M9+ evaluations as triggers fire (flight-recorder is the
+smallest; vello GPU/hot reload/docking stay trigger-based). M8's only
+remaining item is the IME candidate window, which is the platform's.**
+M6 (whole-frame benchmarks), M7 (text completeness), M8 (platform
+services), M10 (persistent-arena prototype) and the M9 CLI/MCP binary
+are complete.
+Verified state (2026-12-06, just run): all-features suite **56/56 green**
+(28 unit + 25 integration + 2 CLI/MCP + doctest, features: window,
 shaped-text, clipboard, accesskit, accesskit-winit, rope, taffy-layout,
 softbuffer, ui-events, parley-text, vello-cpu, persistent-arena, mcp,
 file-dialog), clippy `--all-targets --all-features -D warnings` clean,
@@ -122,12 +123,20 @@ Implemented from the wider ecosystem list, each behing existing seams:
 - GPUI: not benchmarked on this machine (no stable crates.io whole-frame
   headless path); rely on CPUI's published M4 comparison, cited as such.
 
-### ⏭ M7 — Text completeness
+### ✅ M7 — Text completeness
 Wrapping done (layout + render, cosmic `Wrap::Word` when shaped);
-rope-backed editing done (feature `rope`); remaining: bidi *rendering*
-(cosmic shapes/measures bidi, bitmap atlas path is LTR), colour-emoji
-coverage synthesis done in shaping (tinted, not full colour),
-emoji/colour-glyph fallback policy.
+rope-backed editing done (feature `rope`); bidi *visual ordering* done:
+`visual_order` (core, implicit-level UBA: paragraph direction, neutral
+resolution, level reversal; `Cow` fast path for pure LTR) applied at all
+per-char draw sites (CPU, terminal, wgpu atlas, vello) —
+`visual_order_bidi_cases` test. Documented limits of the per-char
+`TextSystem::glyph` seam: no explicit embeddings/overrides or bracket
+mirroring, Arabic contextual forms need shaped glyph runs, bitmap font
+has no RTL glyphs (order visible with `shaped-text`). Emoji policy:
+colour glyphs synthesise monochrome coverage from the max RGBA channel
+and render tinted by the text colour (`shaping.rs`); ZWJ sequences draw
+per codepoint. Full colour + joined forms wait on a shaped glyph-run
+text seam (trigger: a user needing them).
 
 ### ⏭ M8 — Accessibility & platform services
 Done: clipboard (`arboard`, Ctrl+V), focus model (auto-first, click,

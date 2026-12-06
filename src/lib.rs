@@ -121,10 +121,10 @@ pub use clipboard::ArboardClipboard;
 pub use core::GlyphImage;
 pub use core::{
     char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, shape_text, signal_version, track,
-    wrap_lines, Align, Arena, BuildFastHasher, Clipboard, Color, DefaultTextSystem, Direction,
-    Edges, FastHasher, FastMap, FileDialog, GenHandle, Glyph, InternId, Interner, Justify,
-    KeyAction, NodeId, Point, Rect, ShapedText, Signal, Size, Style, TextCache, TextEditor,
-    TextSystem,
+    visual_order, wrap_lines, Align, Arena, BuildFastHasher, Clipboard, Color, DefaultTextSystem,
+    Direction, Edges, FastHasher, FastMap, FileDialog, GenHandle, Glyph, InternId, Interner,
+    Justify, KeyAction, NodeId, Point, Rect, ShapedText, Signal, Size, Style, TextCache,
+    TextEditor, TextSystem,
 };
 pub use executor::{Executor, TaskId};
 #[cfg(feature = "accesskit")]

@@ -130,6 +130,15 @@ app.set_text_system(std::rc::Rc::new(CosmicTextSystem::new()));
 Enables cosmic-text measurement + swash rasterization on both renderers.
 The windowed runner installs it automatically under this feature.
 
+Text is drawn per character, reordered to visual order first
+(`visual_order`, implicit-level bidi): Hebrew/Arabic runs display in the
+correct visual sequence when a shaping backend rasterizes them (the
+built-in bitmap font only has ASCII glyphs, so the default system shows
+placeholder blocks). Known limits of the per-character seam: no explicit
+bidi embeddings or bracket mirroring, Arabic contextual letterforms need
+shaped glyph runs, and colour emoji render as tinted monochrome coverage
+(max-channel synthesis in `shaping.rs`), one codepoint at a time.
+
 ## 8. Identity in dynamic layouts
 
 Ids exclude dynamic text by design. When siblings insert/remove around a

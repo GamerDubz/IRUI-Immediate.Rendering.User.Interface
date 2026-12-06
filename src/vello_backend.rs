@@ -93,10 +93,11 @@ impl GpuDevice for VelloCpuDevice {
         for item in items {
             let DisplayItem::Text(t) = item else { continue };
             let s = interner.resolve(t.text).to_owned();
+            let visual = visual_order(&s);
             let line_h = t.size * 1.25;
             let row_h = line_h / 7.0;
             let mut x = t.origin.x;
-            for ch in s.chars() {
+            for ch in visual.chars() {
                 let adv = char_advance(ch, t.size);
                 if let Some(rows) = glyph_rows(ch) {
                     let cell_w = adv / 5.0;

@@ -232,6 +232,137 @@ pub fn char_advance(ch: char, font_size: f32) -> f32 {
     font_size * em
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum BidiClass {
+    L,
+    R,
+    AL,
+    EN,
+    AN,
+    N,
+}
+
+fn bidi_class(ch: char) -> BidiClass {
+    match ch as u32 {
+        0x30..=0x39 => BidiClass::EN,
+        0x0660..=0x0669 | 0x06F0..=0x06F9 => BidiClass::AN,
+        0x0590..=0x05FF | 0xFB1D..=0xFB4F => BidiClass::R,
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFD | 0xFE70..=0xFEFF => {
+            BidiClass::AL
+        }
+        _ if ch.is_alphabetic() => BidiClass::L,
+        _ => BidiClass::N,
+    }
+}
+
+/// Reorder `text` from logical to visual order for per-character glyph
+/// drawing (M7). Implements the implicit-level core of the Unicode bidi
+/// algorithm (rules W/N/I/L1 simplified): paragraph direction from the
+/// first strong character, neutral runs resolved by their neighbours,
+/// levels assigned, then level-by-level run reversal. No explicit
+/// embedding/override controls and no bracket mirroring — those need the
+/// shaped glyph-run seam (see PLAN M7). Pure-LTR text (the common case)
+/// returns the input unallocated.
+pub fn visual_order(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    // Fast path: no RTL/Arabic-Indic digits => no odd levels => no reorder.
+    if !text
+        .chars()
+        .any(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN))
+    {
+        return Cow::Borrowed(text);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let classes: Vec<BidiClass> = chars.iter().map(|&c| bidi_class(c)).collect();
+    let para: u8 = classes
+        .iter()
+        .find_map(|&c| match c {
+            BidiClass::L => Some(0),
+            BidiClass::R | BidiClass::AL => Some(1),
+            _ => None,
+        })
+        .unwrap_or(0);
+    #[derive(Clone, Copy, PartialEq)]
+    enum T {
+        L,
+        R,
+    }
+    let strong = |c: BidiClass| match c {
+        BidiClass::L => Some(T::L),
+        BidiClass::R | BidiClass::AL | BidiClass::EN | BidiClass::AN => Some(T::R),
+        BidiClass::N => None,
+    };
+    let para_t = if para == 0 { T::L } else { T::R };
+    let types: Vec<T> = classes.iter().filter_map(|&c| strong(c)).collect();
+    let mut resolved: Vec<T> = Vec::with_capacity(classes.len());
+    let mut ti = 0usize;
+    let mut i = 0usize;
+    // Resolve neutrals run by run (N1/N2 simplified, brackets untouched).
+    while i < classes.len() {
+        if classes[i] != BidiClass::N {
+            resolved.push(types[ti]);
+            ti += 1;
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < classes.len() && classes[i] == BidiClass::N {
+            i += 1;
+        }
+        let before = if start == 0 {
+            para_t
+        } else {
+            resolved[start - 1]
+        };
+        let after = types.get(ti).copied().unwrap_or(para_t);
+        let t = if before == after { before } else { para_t };
+        resolved.extend(std::iter::repeat_n(t, i - start));
+    }
+    let levels: Vec<u8> = classes
+        .iter()
+        .zip(&resolved)
+        .map(|(&c, &t)| match c {
+            BidiClass::EN | BidiClass::AN => 2,
+            BidiClass::R | BidiClass::AL => 1,
+            // L and neutrals-resolved-to-L: 0 in LTR para, 2 in RTL para.
+            // Neutrals resolved to R get level 1.
+            _ => match t {
+                T::L => {
+                    if para == 0 {
+                        0
+                    } else {
+                        2
+                    }
+                }
+                T::R => 1,
+            },
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..chars.len()).collect();
+    let max_level = levels.iter().copied().max().unwrap_or(0);
+    let min_odd = levels.iter().copied().filter(|l| l % 2 == 1).min();
+    if let Some(low) = min_odd {
+        let mut lvl = max_level;
+        while lvl >= low && lvl > 0 {
+            let mut s = 0usize;
+            while s < order.len() {
+                if levels[order[s]] < lvl {
+                    s += 1;
+                    continue;
+                }
+                let mut e = s + 1;
+                while e < order.len() && levels[order[e]] >= lvl {
+                    e += 1;
+                }
+                order[s..e].reverse();
+                s = e;
+            }
+            lvl -= 1;
+        }
+    }
+    Cow::Owned(order.iter().map(|&i| chars[i]).collect())
+}
+
 pub fn shape_text(text: &str, font_size: f32) -> ShapedText {
     let mut glyphs = Vec::with_capacity(text.len());
     let mut w = 0.0f32;
@@ -803,6 +934,26 @@ mod tests {
         let _ = c.measure_str(&i, t, 14.0);
         assert_eq!(c.hits, 1);
         assert_eq!(c.misses, 1);
+    }
+
+    #[test]
+    fn visual_order_bidi_cases() {
+        use std::borrow::Cow;
+        // Pure LTR: borrowed, unchanged.
+        let s = "hello 123";
+        assert!(matches!(visual_order(s), Cow::Borrowed(_)));
+        assert_eq!(visual_order(s).as_ref(), s);
+        // Pure Hebrew (logical alef-bet-gimel): visual order is reversed.
+        assert_eq!(visual_order("אבג").as_ref(), "גבא");
+        // LTR paragraph with an embedded Hebrew run.
+        assert_eq!(visual_order("ab אבג cd").as_ref(), "ab גבא cd");
+        // RTL paragraph: Hebrew first logical => rightmost visual; the
+        // digit run stays LTR and lands leftmost.
+        assert_eq!(visual_order("אבג 123").as_ref(), "123 גבא");
+        // RTL paragraph with trailing Latin: Latin lands leftmost.
+        assert_eq!(visual_order("אבג ab").as_ref(), "ab גבא");
+        // Arabic letters behave like Hebrew (AL class).
+        assert_eq!(visual_order("اب ت").as_ref(), "ت با");
     }
 
     #[test]
