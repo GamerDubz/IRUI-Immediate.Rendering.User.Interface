@@ -6,18 +6,18 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-⏭ **Next: 💡 M9+ evaluations as triggers fire (flight-recorder is the
-smallest; vello GPU/hot reload/docking stay trigger-based). M8's only
-remaining item is the IME candidate window, which is the platform's.**
-M6 (whole-frame benchmarks), M7 (text completeness), M8 (platform
-services), M10 (persistent-arena prototype) and the M9 CLI/MCP binary
-are complete.
-Verified state (2026-12-06, just run): all-features suite **56/56 green**
-(28 unit + 25 integration + 2 CLI/MCP + doctest, features: window,
-shaped-text, clipboard, accesskit, accesskit-winit, rope, taffy-layout,
-softbuffer, ui-events, parley-text, vello-cpu, persistent-arena, mcp,
-file-dialog), clippy `--all-targets --all-features -D warnings` clean,
-`cargo fmt --check` clean.
+**Plan complete.** Every milestone M0–M10 is done; nothing is ⏭.
+What remains is only the 💡 trigger-based evaluations in the M9+
+section (each with its trigger stated) and two platform-owned items
+(IME candidate window, tray) that need a user need to exist at all.
+Verified state (2026-12-06, just run in a clean worktree at HEAD):
+all-features suite **57/57 green** (28 unit + 26 integration + 2 CLI/MCP
++ doctest, features: window, shaped-text, clipboard, accesskit,
+accesskit-winit, rope, taffy-layout, softbuffer, ui-events, parley-text,
+vello-cpu, persistent-arena, mcp, file-dialog), clippy `--all-targets
+--all-features -D warnings` clean, `cargo fmt --check` clean. (The main
+working tree additionally holds an unrelated, still-in-flight tiny-skia/
+vello WIP from another session; it is not part of this verified state.)
 Positioning (per AGENTS.md): immediate-mode UI that sleeps when nothing
 changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
 **not** source-compatible with them and no universal "miles better" claim
@@ -37,10 +37,12 @@ changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
   `vello-cpu`, `persistent-arena` (M10 prototype, opt-in), `mcp`
   (`fusion` CLI + MCP stdio binary, std-only).
 - Known remaining gaps (honest): GPUI never benchmarked on this machine
-  (CPUI's published M4 numbers cited instead); bidi *rendering* via bitmap
-  atlas is LTR-only (cosmic shaping handles bidi measurement); no IME
-  candidate window (composition/commit consumed, platform draws it);
-  vello GPU backend deferred (vello_cpu done).
+  (CPUI's published M4 numbers cited instead); bidi is implicit-level
+  visual ordering only (no explicit embeddings/bracket mirroring/Arabic
+  contextual forms — needs a shaped glyph-run seam); colour emoji are
+  tinted monochrome; no IME candidate window (composition/commit
+  consumed, platform draws it); vello GPU backend deferred (vello_cpu
+  done; a separate session's WIP exists in the working tree).
 - Compare-bench methodology caveats live in PERF.md — do not quote its
   Iced hand-driven whole-frame number without the caveat.
 
@@ -138,7 +140,7 @@ and render tinted by the text colour (`shaping.rs`); ZWJ sequences draw
 per codepoint. Full colour + joined forms wait on a shaped glyph-run
 text seam (trigger: a user needing them).
 
-### ⏭ M8 — Accessibility & platform services
+### ✅ M8 — Accessibility & platform services
 Done: clipboard (`arboard`, Ctrl+V), focus model (auto-first, click,
 Tab/BackTab, focus-gated editing), live AccessKit feeding in both the
 wgpu and softbuffer CPU runners via `accesskit_winit` (initial tree +
@@ -146,9 +148,12 @@ per-frame updates + Click/Focus actions; softbuffer path smoke-verified
 with `windowed_cpu` + `FUSION_SMOKE_SECONDS=3`), native file dialogs
 (`FileDialog` core trait + rfd impl behind feature `file-dialog`,
 `App::set_file_dialog`/`pick_open_file`/`pick_save_file`/`pick_folder`;
-blocking calls, invoke from `update` not `view`). Remaining:
+blocking calls, invoke from `update` not `view`). Closed out:
 IME candidate-window plumbing is the platform's (composition/commit
-events are consumed), tray (no widget needs it yet).
+events are consumed; the platform draws the candidate window — nothing
+for Fusion to build), tray is closed as no-trigger (add a `tray-icon`
+impl behind a feature when a user actually needs a tray icon; no widget
+needs it today).
 
 ### ✅ M10 — Persistent-arena prototype (trigger met at 10k nodes)
 bench_large measured: 10,003 unvirtualized nodes → idle 2.75ms,
@@ -169,14 +174,22 @@ Mitigations remain virtual lists, ui.memo.
 stdio server (`initialize`, `tools/list`, `tools/call`, `ping`) wrapping
 `VERSION`/`compiled_features()`/`App::scene_texts`/`App::write_ppm`/
 `App::stats`; integration-tested over real stdio (`tests/cli.rs`).
-Remaining trigger-based: vello GPU backend (vello_cpu shipped) ·
-hot reload · docking/plot widgets (egui_dock/iced_aw style).
 ✅ Flight-recorder tracing shipped (minimal): `App::flight_recorder()`
 keeps the last 256 frames' stats + duration in a ring buffer
-(`FlightRecord`), recorded at every `frame_with` exit — attach to bug
-reports. (Note: integration count is now 26; a concurrent tiny-skia WIP
-in the working tree currently breaks the doctest under all-features via
-a cosmic-text bump — unrelated to the milestones above.)
+(`FlightRecord`, re-exported at the crate root), recorded at every
+`frame_with` exit — attach to bug reports.
+
+Closed out (evaluated, deliberately not built — no trigger met):
+- **vello GPU backend**: `vello_cpu` shipped; GPU vello waits for a need
+  arbitrary vector paths/shadows serve better than the wgpu quad pipeline
+  (ARCHITECTURE.md). (A separate session has uncommitted vello/tiny-skia
+  WIP in the working tree — that work, when it lands, supersedes this.)
+- **Hot reload**: closed — a dev-tooling layer above `Program`, not core
+  (ARCHITECTURE.md rejected/deferred list); trigger would be a concrete
+  editor workflow needing it.
+- **Docking/plot widgets**: closed — no user need on record; the
+  `CustomWidget` seam hosts them when one appears (composite widgets
+  built from built-ins + canvas painting, per ARCHITECTURE.md).
 Implemented since the first draft of this list: taffy backend, generational
 arena handles, parley backend, spatial hit-index, AccessKit live feeding.
 
