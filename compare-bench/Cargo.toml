@@ -10,6 +10,7 @@ fusion-ui = { path = ".." }
 egui = "0.38"
 iced_core = "0.14"
 iced_graphics = { version = "0.14", features = ["fira-sans"] }
+iced_renderer = { version = "0.14", default-features = false, features = ["tiny-skia"] }
 iced_tiny_skia = { version = "0.14", default-features = false, features = ["x11"] }
 iced_widget = "0.14"
 tiny-skia = "0.11"

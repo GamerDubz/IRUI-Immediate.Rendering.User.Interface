@@ -1241,6 +1241,7 @@ dependencies = [
  "fusion-ui",
  "iced_core",
  "iced_graphics",
+ "iced_renderer",
  "iced_tiny_skia",
  "iced_widget",
  "slint",
@@ -1959,6 +1960,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "250cc0802408e8c077986ec56c7d07c65f423ee658a4b9fd795a1f2aae5dac05"
 dependencies = [
  "iced_graphics",
+ "iced_tiny_skia",
  "log",
  "thiserror 2.0.21",
 ]
