@@ -1505,3 +1505,26 @@ fn file_dialog_seam_delegates_and_defaults_none() {
         Some(std::path::PathBuf::from("some/folder"))
     );
 }
+
+#[test]
+fn flight_recorder_logs_every_frame() {
+    let mut app = App::<CounterApp>::new(
+        Counter {
+            count: 0,
+            tick: Signal::new(0),
+        },
+        Size::new(400.0, 300.0),
+    );
+    app.frame(&FrameInput::default()); // full first frame
+    app.frame(&FrameInput::default()); // idle: skipped
+    app.model.tick.set(1);
+    app.frame(&FrameInput::default()); // signal tick: full frame
+
+    let flight = app.flight_recorder();
+    assert_eq!(flight.len(), 3);
+    let frames: Vec<u64> = flight.iter().map(|r| r.frame).collect();
+    assert_eq!(frames, vec![1, 2, 3]);
+    assert!(!flight[0].skipped && flight[0].nodes > 0 && flight[0].items > 0);
+    assert!(flight[1].skipped, "second identical frame must be skipped");
+    assert!(!flight[2].skipped && flight[2].damage_rects > 0);
+}

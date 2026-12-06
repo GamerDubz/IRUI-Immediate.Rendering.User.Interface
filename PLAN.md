@@ -170,8 +170,13 @@ stdio server (`initialize`, `tools/list`, `tools/call`, `ping`) wrapping
 `VERSION`/`compiled_features()`/`App::scene_texts`/`App::write_ppm`/
 `App::stats`; integration-tested over real stdio (`tests/cli.rs`).
 Remaining trigger-based: vello GPU backend (vello_cpu shipped) ·
-hot reload · flight-recorder tracing (Rosace-style) · docking/plot
-widgets (egui_dock/iced_aw style).
+hot reload · docking/plot widgets (egui_dock/iced_aw style).
+✅ Flight-recorder tracing shipped (minimal): `App::flight_recorder()`
+keeps the last 256 frames' stats + duration in a ring buffer
+(`FlightRecord`), recorded at every `frame_with` exit — attach to bug
+reports. (Note: integration count is now 26; a concurrent tiny-skia WIP
+in the working tree currently breaks the doctest under all-features via
+a cosmic-text bump — unrelated to the milestones above.)
 Implemented since the first draft of this list: taffy backend, generational
 arena handles, parley backend, spatial hit-index, AccessKit live feeding.
 

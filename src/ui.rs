@@ -860,6 +860,26 @@ pub struct FrameStats {
     pub layout_misses: u64,
 }
 
+/// One entry in the flight recorder: a frame's stats plus its wall-clock
+/// duration. The recorder keeps the last 256 frames (oldest evicted), so a
+/// bug report can attach `App::flight_recorder()` and show exactly what
+/// the frame pipeline did frame by frame.
+#[derive(Debug, Clone, Copy)]
+pub struct FlightRecord {
+    pub frame: u64,
+    pub skipped: bool,
+    pub nodes: usize,
+    pub items: usize,
+    pub batches: usize,
+    pub damage_rects: usize,
+    pub damage_area: f32,
+    pub layout_hits: u64,
+    pub layout_misses: u64,
+    pub duration_us: u64,
+}
+
+const FLIGHT_CAPACITY: usize = 256;
+
 #[derive(Debug, Default)]
 pub struct Stats {
     pub frames: u64,
@@ -888,6 +908,7 @@ pub struct App<P: Program> {
     hit_index_valid: bool,
     clipboard: Option<Box<dyn Clipboard>>, // set via set_clipboard (feature `clipboard` impls)
     file_dialog: Option<Box<dyn FileDialog>>, // set via set_file_dialog (feature `file-dialog` impl)
+    flight: std::collections::VecDeque<FlightRecord>, // ring, capped at FLIGHT_CAPACITY
     bindings: Vec<(NodeId, BoundValue)>,      // rebuilt by view each frame; applied before hashing
     motions_pending: Vec<(u64, crate::anim::Spring)>,
     executor: crate::executor::Executor,
@@ -944,6 +965,7 @@ impl<P: Program> App<P> {
             hit_index_valid: false,
             clipboard: None,
             file_dialog: None,
+            flight: std::collections::VecDeque::new(),
             bindings: Vec::new(),
             motions_pending: Vec::new(),
             executor: crate::executor::Executor::new(),
@@ -1037,6 +1059,30 @@ impl<P: Program> App<P> {
         &self.last_damage
     }
 
+    fn record_flight(&mut self, s: &FrameStats, started: std::time::Instant) {
+        if self.flight.len() >= FLIGHT_CAPACITY {
+            self.flight.pop_front();
+        }
+        self.flight.push_back(FlightRecord {
+            frame: self.stats.frames,
+            skipped: s.skipped,
+            nodes: s.nodes,
+            items: s.items,
+            batches: s.batches,
+            damage_rects: s.damage_rects,
+            damage_area: s.damage_area,
+            layout_hits: s.layout_hits,
+            layout_misses: s.layout_misses,
+            duration_us: started.elapsed().as_micros() as u64,
+        });
+    }
+
+    /// Last [`FLIGHT_CAPACITY`] frames' records, oldest first. Attach this
+    /// to bug reports — it shows skip/layout/damage behaviour frame by frame.
+    pub fn flight_recorder(&self) -> &std::collections::VecDeque<FlightRecord> {
+        &self.flight
+    }
+
     pub fn set_clipboard(&mut self, cb: Box<dyn Clipboard>) {
         self.clipboard = Some(cb);
     }
@@ -1082,6 +1128,7 @@ impl<P: Program> App<P> {
     /// Frame with an explicit GPU device (e.g. the wgpu backend). The device
     /// receives the batched scene exactly when damage exists.
     pub fn frame_with(&mut self, input: &FrameInput, device: &mut dyn GpuDevice) -> FrameStats {
+        let started = std::time::Instant::now();
         self.stats.frames += 1;
         if self.wake_at.is_some_and(|t| std::time::Instant::now() >= t) {
             self.wake_at = None;
@@ -1208,12 +1255,14 @@ impl<P: Program> App<P> {
         {
             self.deps = deps;
             self.stats.skipped_frames += 1;
-            return FrameStats {
+            let out = FrameStats {
                 skipped: true,
                 nodes: self.arena.alive(),
                 items: self.scene.len(),
                 ..Default::default()
             };
+            self.record_flight(&out, started);
+            return out;
         }
         self.deps = deps;
         self.last_root_hash = Some(root_hash);
@@ -1357,10 +1406,12 @@ impl<P: Program> App<P> {
         if damage.is_empty() {
             self.stats.paint_skipped_frames += 1;
             // Identical structure: retained remains valid.
-            return FrameStats {
+            let out = FrameStats {
                 items: self.scene.len(),
                 ..stats
             };
+            self.record_flight(&out, started);
+            return out;
         }
 
         #[cfg(not(feature = "persistent-arena"))]
@@ -1441,11 +1492,13 @@ impl<P: Program> App<P> {
         self.stats.batches_total += batches.len() as u64;
         self.stats.damage_rects_total += damage.rects.len() as u64;
 
-        FrameStats {
+        let out = FrameStats {
             items: self.scene.len(),
             batches: batches.len(),
             ..stats
-        }
+        };
+        self.record_flight(&out, started);
+        out
     }
 
     fn hover_at(
