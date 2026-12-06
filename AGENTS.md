@@ -7,7 +7,11 @@ are). Read those two files before changing the core.
 
 ## Build & gates
 
-The default toolchain on this machine (`gnullvm`) has no linker. Use MSVC:
+The default toolchain on this machine (`gnullvm`) has no linker. Use MSVC.
+A `rustup override` on this directory makes plain `cargo` use MSVC here (it's
+machine-local, not a `rust-toolchain.toml`, so other platforms are unaffected).
+`bash .claude/skills/gates/gates.sh` (`/gates`) runs all of these, stopping
+at the first failure, with clippy at `-D warnings`:
 
 ```sh
 cargo +stable-x86_64-pc-windows-msvc test
@@ -22,6 +26,16 @@ Examples: `counter`, `dashboard`, `bench` (headless), `gpu_smoke`
 set `FUSION_SMOKE_SECONDS=8` for a self-terminating smoke run).
 Comparisons live in the separate `compare-bench/` crate — it has its own
 target dir and lockfile; never add egui/iced/slint deps to the main crate.
+
+Claude Code tooling in `.claude/`:
+- **Hooks:** `guard_dependencies.py` blocks hand edits to `Cargo.lock`, a
+  non-optional `[dependencies]` entry, and egui/eframe/iced/slint in the root
+  `Cargo.toml`. `format_rust.py` runs rustfmt on each edited `.rs` file.
+  Their self-check is `python .claude/hooks/test_hooks.py`.
+- **Skills:** `/gates`, and `/perf-run` (repeated release bench runs, then
+  proposed `PERF.md` ranges; it asks before editing).
+- **Agent:** `invariant-reviewer` checks a core change against the
+  invariants below.
 
 ## Architecture invariants (do not break)
 
