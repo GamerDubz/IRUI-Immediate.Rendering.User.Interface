@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 fusion-ui = { path = ".." }
 egui = "0.38"
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "smol", "tester"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "smol"] }
 iced_core = "0.14"
 iced_graphics = "0.14"
 iced_tiny_skia = "0.14"
