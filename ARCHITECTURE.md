@@ -53,10 +53,10 @@ or IME systems, and no such claim should be made for them.
    `GpuDevice` (`NullGpu`, wgpu), windowing = any producer of `FrameInput`
    (`run_windowed` on winit included).
 
-Future tooling (CLI/MCP, PLAN M9) is deliberately not built yet; it needs
-no new core surface — `VERSION`, `compiled_features()`, `App::stats`,
-`FrameStats`, `write_ppm` are the intended entry points, and the `mcp`
-cargo feature is reserved (empty) for its deps.
+Tooling (CLI/MCP, PLAN M9) is built as the `fusion` binary behind the
+`mcp` feature (std-only): it wraps `VERSION`, `compiled_features()`,
+`App::stats`, `FrameStats`, `write_ppm`, `scene_texts` with no new core
+surface — subcommands plus an MCP stdio server (tools/list, tools/call).
 
 ## Ecosystem mapping (adopted / compatible / deferred / rejected)
 

@@ -11,6 +11,13 @@ categories = ["gui"]
 name = "fusion_ui"
 path = "src/lib.rs"
 
+# CLI + MCP stdio server (PLAN M9). Std-only: hand-rolled JSON-RPC over the
+# public entry APIs, no dependencies behind the `mcp` feature.
+[[bin]]
+name = "fusion"
+path = "src/bin/fusion.rs"
+required-features = ["mcp"]
+
 [features]
 # Real window + GPU backend (winit + wgpu) over the batched scene. Off by
 # default so the core crate stays dependency-free and builds anywhere.
@@ -18,8 +25,8 @@ window = ["dep:wgpu", "dep:winit", "dep:pollster"]
 # Real text shaping/rasterization via cosmic-text (HarfBuzz-class shaping,
 # swash rasterization, system font fallback).
 shaped-text = ["dep:cosmic-text"]
-# Reserved for future CLI/MCP tooling (src/bin/fusion.rs). Empty today so the
-# flag exists and `compiled_features()` can report it; add serde deps here then.
+# CLI + MCP stdio binary (src/bin/fusion.rs). Empty (std-only) so default
+# builds stay dependency-free; `compiled_features()` reports it.
 mcp = []
 # OS clipboard via arboard (Ctrl+V paste in the winit runner).
 clipboard = ["dep:arboard"]

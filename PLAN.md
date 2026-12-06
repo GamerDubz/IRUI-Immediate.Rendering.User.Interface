@@ -6,17 +6,17 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-⏭ **Next: M9 CLI/MCP tooling (`src/bin/fusion.rs`, std-only), then
-M8 file-dialog trait; M7 bidi rendering and the 💡 M9+ evaluations stay
+⏭ **Next: M8 remainders (file-dialog trait + IME candidate window is
+the platform's), then M7 bidi rendering; the 💡 M9+ evaluations stay
 trigger-based (see their sections).**
-M6 (whole-frame benchmarks) and M10 (persistent-arena prototype) are
-complete and published in `PERF.md`.
-Verified state (2026-12-06, just run): all-features suite **52/52 green**
-(27 unit + 24 integration + doctest, features: window, shaped-text,
-clipboard, accesskit, accesskit-winit, rope, taffy-layout, softbuffer,
-ui-events, parley-text, vello-cpu, persistent-arena), clippy
-`--all-targets --all-features -D warnings` clean, `cargo fmt --check`
-clean.
+M6 (whole-frame benchmarks), M10 (persistent-arena prototype) and the
+M9 CLI/MCP binary are complete.
+Verified state (2026-12-06, just run): all-features suite **54/54 green**
+(27 unit + 24 integration + 2 CLI/MCP + doctest, features: window,
+shaped-text, clipboard, accesskit, accesskit-winit, rope, taffy-layout,
+softbuffer, ui-events, parley-text, vello-cpu, persistent-arena, mcp),
+clippy `--all-targets --all-features -D warnings` clean,
+`cargo fmt --check` clean.
 Positioning (per AGENTS.md): immediate-mode UI that sleeps when nothing
 changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
 **not** source-compatible with them and no universal "miles better" claim
@@ -34,7 +34,7 @@ changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
   wgpu runner), `rope` (ropey editor), `taffy-layout`, `softbuffer`
   (CPU window), `ui-events` (input conversion), `parley-text`,
   `vello-cpu`, `persistent-arena` (M10 prototype, opt-in), `mcp`
-  (reserved empty — CLI/MCP is the current M9 next step).
+  (`fusion` CLI + MCP stdio binary, std-only).
 - Known remaining gaps (honest): GPUI never benchmarked on this machine
   (CPUI's published M4 numbers cited instead); bidi *rendering* via bitmap
   atlas is LTR-only (cosmic shaping handles bidi measurement); no IME
@@ -152,10 +152,14 @@ build. Verdict: keep opt-in behind the feature; not adopted always-on.
 Mitigations remain virtual lists, ui.memo.
 
 ### 💡 M9+ — Deferred evaluations (trigger-based, see ARCHITECTURE.md)
-CLI/MCP tooling (`src/bin/fusion.rs` + `mcp` feature deps; entry APIs
-`VERSION`/`compiled_features()`/`App::stats` already public) ·
-vello GPU backend (vello_cpu shipped) · hot reload · flight-recorder
-tracing (Rosace-style) · docking/plot widgets (egui_dock/iced_aw style).
+✅ CLI/MCP tooling shipped: `fusion` binary behind feature `mcp`
+(std-only, no deps) — `version`/`features`/`render` subcommands + MCP
+stdio server (`initialize`, `tools/list`, `tools/call`, `ping`) wrapping
+`VERSION`/`compiled_features()`/`App::scene_texts`/`App::write_ppm`/
+`App::stats`; integration-tested over real stdio (`tests/cli.rs`).
+Remaining trigger-based: vello GPU backend (vello_cpu shipped) ·
+hot reload · flight-recorder tracing (Rosace-style) · docking/plot
+widgets (egui_dock/iced_aw style).
 Implemented since the first draft of this list: taffy backend, generational
 arena handles, parley backend, spatial hit-index, AccessKit live feeding.
 
