@@ -36,8 +36,8 @@ accesskit-winit = ["dep:accesskit_winit", "accesskit", "window"]
 rope = ["dep:ropey"]
 # Taffy layout backend (flex/grid/block solver) behind the same Style.
 taffy-layout = ["dep:taffy"]
-# Zero-GPU window presentation: blit the CPU framebuffer via softbuffer.
-softbuffer = ["dep:softbuffer"]
+# CPU framebuffer presentation. Reuses the window feature’s winit runner.
+softbuffer = ["dep:softbuffer", "window"]
 # Normalized pointer/keyboard/IME input types (winit conversion in runner).
 ui-events = ["dep:ui-events"]
 # Parley text layout backend (Fontique+HarfRust+Skrifa+ICU4X stack).
