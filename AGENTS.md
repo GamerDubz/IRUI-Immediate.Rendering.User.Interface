@@ -82,6 +82,16 @@ Claude Code tooling in `.claude/`:
 | cosmic-text shaping/raster backend | `src/shaping.rs` (feature `shaped-text`) |
 | wgpu renderer + winit runner, signal wakeup user-event | `src/gpu.rs` (feature `window`) |
 
+## Roadmap convention
+
+`ROADMAP.md` is the ordered backlog after PLAN M0–M10; the executing plan
+lives in `PLAN.md`'s "Current step" section (milestone history stays below
+it). When the user says "we doing the next thing on
+the roadmap" (or names a roadmap item, e.g. P1.3), follow the **Trigger protocol** in
+`ROADMAP.md` exactly: write the item's plan into `PLAN.md`'s "Current step"
+section first, then follow it in the same turn. Exactly one ⏭ item exists
+at a time in `ROADMAP.md`.
+
 ## Rules of engagement
 
 - Every bug fix gets a regression test that would have caught it

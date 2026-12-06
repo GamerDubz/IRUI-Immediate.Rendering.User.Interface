@@ -116,15 +116,20 @@ seams above can host it without core changes; it does not mean tested.
 
 ### Rejected / out of scope for the core
 
-WebView stacks (Tauri/Wry/Tao-as-renderer, webview2/webkit), HTML/CSS DOM
-engines (Stylo/Blitz-as-core, Azul), JS bridges (Neon/napi-rs, flutter_rust_bridge,
-uniFFI shells — Fusion is the Rust core such shells could embed via
-`CustomWidget`/FFI outside this crate), OS-native bindings as the rendering
-model (gtk4/CXX-Qt/FLTK/Cacao/windows-rs — they remain possible *backends*
-behind `GpuDevice`/windowing seams), wasm/DOM frameworks (Leptos/Yew/Dioxus
-web — a wasm `FrameInput` producer + `GpuDevice` is conceivable later),
-Android/iOS native shells (Crux/uniFFI territory). Keeping these out is what
-keeps the core dependency-free and auditable.
+Within the core (ADR 0006 rescopes this list; it no longer applies
+above the core): WebView stacks (Tauri/Wry/Tao-as-renderer,
+webview2/webkit), HTML/CSS DOM engines (Stylo/Blitz-as-core, Azul), JS
+bridges (Neon/napi-rs, flutter_rust_bridge, uniFFI shells), OS-native
+bindings as the core rendering model (gtk4/CXX-Qt/FLTK/Cacao/windows-rs),
+wasm/DOM frameworks as the core model (Leptos/Yew/Dioxus web), and
+hot-reload machinery. Above the core — ROADMAP Layer 1 front-ends and
+Layer 4 backends, sequenced in `ROADMAP.md` Phases 2–3 — these are
+permitted behind their own features/crates: HTML/CSS front-ends,
+native-OS projector backends, wasm/LiveView DOM, FFI front-ends. The
+core boundary itself is unchanged: no such dependency in the default
+build, abstract `FrameInput` in, arena + damage + semantic tree out.
+Keeping them out of the core is what keeps it dependency-free and
+auditable.
 
 ## Rendering backends
 

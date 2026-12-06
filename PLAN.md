@@ -10,14 +10,14 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 What remains is only the 💡 trigger-based evaluations in the M9+
 section (each with its trigger stated) and two platform-owned items
 (IME candidate window, tray) that need a user need to exist at all.
-Verified state (2026-12-06, just run in a clean worktree at HEAD):
-all-features suite **57/57 green** (28 unit + 26 integration + 2 CLI/MCP
-+ doctest, features: window, shaped-text, clipboard, accesskit,
-accesskit-winit, rope, taffy-layout, softbuffer, ui-events, parley-text,
-vello-cpu, persistent-arena, mcp, file-dialog), clippy `--all-targets
---all-features -D warnings` clean, `cargo fmt --check` clean. (The main
-working tree additionally holds an unrelated, still-in-flight tiny-skia/
-vello WIP from another session; it is not part of this verified state.)
+Verified state (2026-12-07, just run): all-features suite **61/61 green**
+(31 unit + 27 integration + 2 CLI/MCP + doctest, features: window,
+shaped-text, clipboard, accesskit, accesskit-winit, rope, taffy-layout,
+softbuffer, ui-events, ui-events-winit, parley-text, vello-cpu, vello,
+tiny-skia, persistent-arena, mcp, file-dialog), clippy `--all-targets
+--all-features -D warnings` clean, `cargo fmt --check` clean; plus
+`gpu_smoke` pixel parity re-verified after the instanced-quad conversion
+(GTX 1070).
 Positioning (per AGENTS.md): immediate-mode UI that sleeps when nothing
 changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
 **not** source-compatible with them and no universal "miles better" claim
@@ -27,7 +27,8 @@ changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
 
 - Read in order: `llms.txt` → `AGENTS.md` → this file → `ARCHITECTURE.md`
   → `GUIDE.md`. ADRs in `docs/adr/` (0001 skip gate · 0002 identity ·
-  0003 seams · 0004 own-hash diffing · 0005 blit study).
+  0003 seams · 0004 own-hash diffing · 0005 blit study · 0006 layers
+  above core may host DOM/native/FFI/wasm).
 - Toolchain: `cargo +stable-x86_64-pc-windows-msvc …` (gnullvm default
   has no linker on this machine).
 - Feature flags: `window` (wgpu+winit), `shaped-text` (cosmic-text),
@@ -195,6 +196,9 @@ arena handles, parley backend, spatial hit-index, AccessKit live feeding.
 
 ## Non-goals (reaffirmed)
 
-No webview/DOM/JS runtime in the core; no OS-native widget bindings as the
-rendering model; no ECS-as-core; no five semantic framework adapters —
+No webview/DOM/JS runtime, OS-native widget bindings as the rendering
+model, or hot-reload machinery **in `fusion-core`** (ADR 0006 rescopes
+the older blanket bans to the core; ROADMAP Layers 1/4 above the core
+may host DOM, native-OS, FFI and wasm backends, sequenced in ROADMAP
+Phases 2–3); no ECS-as-core; no five semantic framework adapters —
 three seams only (ARCHITECTURE.md).
