@@ -3,7 +3,7 @@
 //! Run: cargo run --release --features window --example gpu_smoke
 #[cfg(feature = "window")]
 fn main() {
-    use fusion_ui::*;
+    use unui::*;
 
     struct Model {
         count: i32,
@@ -29,7 +29,7 @@ fn main() {
                     .grow(1.0),
                 |ui| {
                     ui.label_styled(
-                        "Fusion Counter",
+                        "UNUI Counter",
                         Style::default().font_size(20.0).fg(Color::WHITE),
                     );
                     ui.label(&format!("count: {}", m.count));

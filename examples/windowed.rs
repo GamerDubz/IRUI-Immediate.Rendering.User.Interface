@@ -3,7 +3,7 @@
 //! (Esc closes. Not run headlessly in CI; gpu_smoke covers the GPU path.)
 #[cfg(feature = "window")]
 fn main() {
-    use fusion_ui::*;
+    use unui::*;
 
     struct Model {
         count: i32,
@@ -34,7 +34,7 @@ fn main() {
                     .grow(1.0),
                 |ui| {
                     ui.label_styled(
-                        "Fusion windowed (wgpu)",
+                        "UNUI windowed (wgpu)",
                         Style::default().font_size(20.0).fg(Color::WHITE),
                     );
                     ui.label(&format!("count: {}", m.count));
@@ -64,7 +64,7 @@ fn main() {
             name: String::new(),
             volume: 0.4,
         },
-        "Fusion UI — windowed (wgpu)",
+        "UNUI — windowed (wgpu)",
         Size::new(520.0, 320.0),
     )
     .expect("windowed run");

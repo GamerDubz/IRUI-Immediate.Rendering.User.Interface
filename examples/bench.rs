@@ -2,8 +2,8 @@
 //! idle (identical view -> skipped), signal tick (small damaged repaint),
 //! and structural change every frame (new text everywhere).
 //! Run: cargo run --release --example bench
-use fusion_ui::*;
 use std::time::Instant;
+use unui::*;
 
 struct Model {
     tick: Signal<u64>,

@@ -2,11 +2,11 @@
 //! `VelloDevice` (feature `vello`) renders the scene through
 //! `render_to_texture` into an intermediate texture and blits to the
 //! surface. Run: cargo run --features window,vello --example vello_windowed
-//! (Esc closes; FUSION_SMOKE_SECONDS=<n> self-exits for smoke runs.)
+//! (Esc closes; UNUI_SMOKE_SECONDS=<n> self-exits for smoke runs.)
 #[cfg(all(feature = "window", feature = "vello"))]
 fn main() {
-    use fusion_ui::*;
     use std::sync::Arc;
+    use unui::*;
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, MouseButton, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -39,7 +39,7 @@ fn main() {
                     .grow(1.0),
                 |ui| {
                     ui.label_styled(
-                        "Fusion windowed (vello)",
+                        "UNUI windowed (vello)",
                         Style::default().font_size(20.0).fg(Color::WHITE),
                     );
                     ui.label(&format!("count: {}", m.count));
@@ -54,7 +54,7 @@ fn main() {
 
     struct App {
         window: Option<Arc<Window>>,
-        app: Option<fusion_ui::App<CounterApp>>,
+        app: Option<unui::App<CounterApp>>,
         dev: Option<VelloDevice>,
         mouse: Option<Point>,
         mouse_down: bool,
@@ -78,7 +78,7 @@ fn main() {
     impl ApplicationHandler for App {
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
             let attrs = WindowAttributes::default()
-                .with_title("Fusion UI — windowed (vello)")
+                .with_title("UNUI — windowed (vello)")
                 .with_inner_size(winit::dpi::PhysicalSize::new(520, 320));
             let window = match event_loop.create_window(attrs) {
                 Ok(w) => Arc::new(w),
@@ -112,7 +112,7 @@ fn main() {
                     return;
                 }
             }
-            self.app = Some(fusion_ui::App::<CounterApp>::new(
+            self.app = Some(unui::App::<CounterApp>::new(
                 Model { count: 0 },
                 Size::new(520.0, 320.0),
             ));
@@ -181,7 +181,8 @@ fn main() {
         }
     }
 
-    let deadline = std::env::var("FUSION_SMOKE_SECONDS")
+    let deadline = std::env::var("UNUI_SMOKE_SECONDS")
+        .or_else(|_| std::env::var("FUSION_SMOKE_SECONDS"))
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
         .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s));

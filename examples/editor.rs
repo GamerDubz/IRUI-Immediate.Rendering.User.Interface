@@ -1,10 +1,10 @@
-//! A small but real text-editor app on Fusion: cursor-based multi-line
+//! A small but real text-editor app on UNUI: cursor-based multi-line
 //! editing, gutter line numbers, wrapping long lines, shaped text when the
 //! `shaped-text` feature is on. Headless main() simulates an editing session,
 //! writes the resulting document to target/editor.txt and a screenshot to
 //! target/editor.ppm.
 //! Run: cargo run --release --example editor [--features shaped-text]
-use fusion_ui::*;
+use unui::*;
 
 struct Model {
     ed: TextEditor,
@@ -28,7 +28,7 @@ impl Program for EditorApp {
                 .grow(1.0),
             |ui| {
                 ui.label_styled(
-                    "Fusion Editor",
+                    "UNUI Editor",
                     Style::default().font_size(16.0).fg(Color::WHITE),
                 );
                 ui.row(Style::default().gap(8.0).grow(1.0), |ui| {
@@ -60,7 +60,7 @@ impl Program for EditorApp {
 }
 
 fn main() {
-    let initial = "Fusion editor — a real vertical slice.\n\
+    let initial = "UNUI editor — a real vertical slice.\n\
                    Type, paste, navigate with arrows/Home/End, and wrap long lines.\n\
                    The quick brown fox jumps over the lazy dog repeatedly and repeatedly.";
     let mut ed = TextEditor::new(initial.to_owned());
@@ -80,7 +80,7 @@ fn main() {
         ..Default::default()
     });
     app.frame(&FrameInput {
-        paste: Some("\nSaved from Fusion Editor.".to_owned()),
+        paste: Some("\nSaved from UNUI Editor.".to_owned()),
         ..Default::default()
     });
     let s = app.frame(&FrameInput::default());
@@ -97,6 +97,6 @@ fn main() {
         s.damage_rects
     );
     println!("wrote target/editor.txt and target/editor.ppm");
-    assert!(doc.starts_with("Note: Fusion editor"));
-    assert!(doc.contains("Saved from Fusion Editor."));
+    assert!(doc.starts_with("Note: UNUI editor"));
+    assert!(doc.contains("Saved from UNUI Editor."));
 }
