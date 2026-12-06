@@ -62,7 +62,7 @@ wgpu = { version = "30", optional = true }
 winit = { version = "0.30", optional = true }
 pollster = { version = "1.0", optional = true }
 cosmic-text = { version = "0.19", optional = true }
-arboard = { version = "3", optional = true }
+arboard = { version = "3", default-features = false, optional = true }
 accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true }
 ropey = { version = "1.6", optional = true }
@@ -75,7 +75,7 @@ ui-events-winit = { version = "0.3", optional = true }
 vello = { version = "0.12", optional = true }
 kurbo = { version = "0.13", optional = true }
 tiny-skia = { version = "0.12", optional = true }
-rfd = { version = "0.15", optional = true }
+rfd = { version = "0.18", optional = true }
 
 [profile.release]
 opt-level = 3
