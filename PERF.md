@@ -104,14 +104,42 @@ Machines and scopes differ from the table above; cited for context only.
 
 ## GPU path verification (`gpu_smoke`, GTX 1070)
 
-Offscreen wgpu render (wgpu 31) of the counter scene matches the CPU
+Offscreen wgpu render of the counter scene matches the CPU
 framebuffer exactly at sampled pixels: background (26,26,36), button
 (46,139,255); 987 bright title-text pixels with the bitmap atlas, 395
 with the shaped (cosmic-text) atlas — both asserted >20. GPU timestamp
 profiling (`WgpuRenderer::enable_profiling`, TIMESTAMP_QUERY): measured
 GPU draw time for the counter scene = **10.24µs** (second draw, GTX 1070).
-Windowed surface presentation verified by live run + desktop screenshot
-(520×320, GTX 1070); zero-GPU softbuffer window likewise screenshot-verified.
+
+2026-12-07 re-verification after unifying the tree on wgpu 30 (vello
+0.12's pin; the quad pipeline downgraded from 31 — only descriptor
+fields differed) and converting the quad pipeline to instanced drawing:
+
+- `gpu_smoke` timestamp profiling, 5 runs, same scene: **9.216–10.24µs**
+  per draw — overlaps the earlier 10.24µs reading; no regression
+  observed at this resolution (timer quantization is coarse).
+- CPU benches re-run (release, 4× `bench`, 1× `bench_large`):
+  idle 44.8–70.3µs, tick 327–535µs, churn 1837–2775µs; 10k-node idle
+  3.02ms, tick 20.5ms — all inside the 2026-12-06 ranges above. (CPU
+  paths don't touch wgpu, so this is a regression check on the
+  instancing/harness changes, not a 30-vs-31 comparison.)
+- Live window runs (6s `FUSION_SMOKE_SECONDS` self-exit, exit 0):
+  quad pipeline `windowed` on wgpu 30, and the new vello surface path
+  (`examples/vello_windowed.rs`: `render_to_texture` into intermediate
+  texture + `TextureBlitter` to surface). Both screenshot-verified
+  2026-12-07 (desktop capture of the live windows): quad path shows
+  shaped text/slider; vello path shows vector-outline text — the
+  screenshot caught (and we fixed) the example initially rendering
+  buttons with no text because no text system was installed.
+  Earlier windowed runs were likewise screenshot-verified (520×320,
+  GTX 1070); zero-GPU softbuffer window likewise screenshot-verified.
+- Build robustness (this machine): fresh-target `cargo test
+  --all-features` at `-j 8` **failed** after 227s with corrupt/missing
+  rlib errors (`can't find crate for fusion_ui`, `crate ash/naga/winit
+  required in rlib format`) — the paging-file failure family. The same
+  fresh-target build under the repo's jobs=2 cap (`.cargo/config.toml`)
+  **passed** (62/62) in 388s. The cap trades wall time for not corrupting
+  artifacts on this machine; override with `-j N` where memory allows.
 
 ## How to reproduce
 

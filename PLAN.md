@@ -10,8 +10,8 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 What remains is only the 💡 trigger-based evaluations in the M9+
 section (each with its trigger stated) and two platform-owned items
 (IME candidate window, tray) that need a user need to exist at all.
-Verified state (2026-12-07, just run): all-features suite **61/61 green**
-(31 unit + 27 integration + 2 CLI/MCP + doctest, features: window,
+Verified state (2026-12-07, just run): all-features suite **62/62 green**
+(32 unit + 27 integration + 2 CLI/MCP + doctest, features: window,
 shaped-text, clipboard, accesskit, accesskit-winit, rope, taffy-layout,
 softbuffer, ui-events, ui-events-winit, parley-text, vello-cpu, vello,
 tiny-skia, persistent-arena, mcp, file-dialog), clippy `--all-targets
@@ -33,17 +33,20 @@ changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
   has no linker on this machine).
 - Feature flags: `window` (wgpu+winit), `shaped-text` (cosmic-text),
   `clipboard` (arboard), `accesskit` + `accesskit-winit` (live a11y in
-  wgpu runner), `rope` (ropey editor), `taffy-layout`, `softbuffer`
-  (CPU window), `ui-events` (input conversion), `parley-text`,
-  `vello-cpu`, `persistent-arena` (M10 prototype, opt-in), `mcp`
-  (`fusion` CLI + MCP stdio binary, std-only).
+  both runners), `rope` (ropey editor), `taffy-layout`, `softbuffer`
+  (CPU window), `ui-events` + `ui-events-winit` (winit→ui-events pointer
+  bridge in both runners), `parley-text`, `vello-cpu`, `vello` (GPU scene
+  backend, shared wgpu-30 device), `tiny-skia` (damage-scoped CPU backend),
+  `persistent-arena` (M10 prototype, opt-in), `mcp`
+  (`fusion` CLI + MCP stdio binary, std-only), `file-dialog` (rfd).
 - Known remaining gaps (honest): GPUI never benchmarked on this machine
   (CPUI's published M4 numbers cited instead); bidi is implicit-level
   visual ordering only (no explicit embeddings/bracket mirroring/Arabic
   contextual forms — needs a shaped glyph-run seam); colour emoji are
   tinted monochrome; no IME candidate window (composition/commit
-  consumed, platform draws it); vello GPU backend deferred (vello_cpu
-  done; a separate session's WIP exists in the working tree).
+  consumed, platform draws it); vello GPU renders offscreen and to a
+  live surface via intermediate-texture blit (`examples/vello_windowed.rs`,
+  screenshot-verified alongside the quad pipeline window).
 - Compare-bench methodology caveats live in PERF.md — do not quote its
   Iced hand-driven whole-frame number without the caveat.
 
@@ -181,10 +184,13 @@ keeps the last 256 frames' stats + duration in a ring buffer
 `frame_with` exit — attach to bug reports.
 
 Closed out (evaluated, deliberately not built — no trigger met):
-- **vello GPU backend**: `vello_cpu` shipped; GPU vello waits for a need
-  arbitrary vector paths/shadows serve better than the wgpu quad pipeline
-  (ARCHITECTURE.md). (A separate session has uncommitted vello/tiny-skia
-  WIP in the working tree — that work, when it lands, supersedes this.)
+- **vello GPU backend**: ✅ shipped (supersedes the earlier close-out) —
+  `VelloDevice` (feature `vello`) encodes the scene as a `vello::Scene`
+  (kurbo shapes, vector glyph outlines via `TextSystem::glyph_outline`)
+  to an offscreen texture; the tree pins one wgpu major (30, vello 0.12's
+  pin) so it can share the quad pipeline's device via `new_with`.
+  Live surface present works via intermediate texture + blit
+  (`for_surface`, `examples/vello_windowed.rs` smoke-run verified).
 - **Hot reload**: closed — a dev-tooling layer above `Program`, not core
   (ARCHITECTURE.md rejected/deferred list); trigger would be a concrete
   editor workflow needing it.
@@ -192,7 +198,9 @@ Closed out (evaluated, deliberately not built — no trigger met):
   `CustomWidget` seam hosts them when one appears (composite widgets
   built from built-ins + canvas painting, per ARCHITECTURE.md).
 Implemented since the first draft of this list: taffy backend, generational
-arena handles, parley backend, spatial hit-index, AccessKit live feeding.
+arena handles, parley backend, spatial hit-index, AccessKit live feeding,
+tiny-skia damage backend, ui-events-winit bridge, instanced wgpu quads,
+kittest-style TestHarness a11y queries.
 
 ## Non-goals (reaffirmed)
 

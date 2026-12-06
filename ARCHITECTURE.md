@@ -72,8 +72,9 @@ seams above can host it without core changes; it does not mean tested.
 | egui | Immediate `Ui` responses, painter→scene building, custom mesh generation analogue (batched quads) |
 | Iced | Elm `Program{Model,Msg,update,view}`, message queue drained after view |
 | Slint | Reactive `Signal<T>` with versioned dependency tracking; equal-value sets are no-ops |
-| winit + wgpu (feature `window`) | Windowing/event loop (incl. user-event wakeups), GPU backend with SDF rounded rects + glyph atlas |
-| cosmic-text + swash (feature `shaped-text`) | Real shaping (fallback, proportional advances) + glyph rasterization for both renderers |
+| winit + wgpu (feature `window`) | Windowing/event loop (incl. user-event wakeups), GPU backend with SDF rounded rects + glyph atlas; quads are instanced (shared unit quad + per-instance data, the Glacex pattern) |
+| ui-events (+ `ui-events-winit`, feature `ui-events-winit`) | Normalized pointer input: the winit runners reduce winit events through `WindowEventReducer` into `UiEventsInput` (keyboard/IME stay on the direct path); other platforms feed the same accumulator |
+| cosmic-text + swash (feature `shaped-text`) | Real shaping (fallback, proportional advances) + glyph rasterization for both renderers; vector glyph outlines (`glyph_outline`) for path-based backends |
 | FxHash-style `FastMap` (rustc-hash idea) | Fast non-cryptographic hashing for integer-keyed per-frame maps |
 | Masonry/Xilem ideas | Typed declarative view descriptions (`ViewProgram`), retained-tree reconciliation via hash diff, accessibility hook shape |
 | Blit (nicoburniske, blueprint only — ADR 0005) | Deferred two-pass layout validation, frame-to-frame rect motion springs (`ui.motion`), typed ambient context (`Ui::context`), tile/rect damage present (`present_with_damage`), TUI cell-diff present; call-site identity converges with our sibling-index+key scheme |
@@ -83,7 +84,15 @@ seams above can host it without core changes; it does not mean tested.
 | rstar-style hit testing | Dependency-free uniform-grid `SpatialIndex` for hover/hit-test on large trees (linear scan retained ≤256 nodes) |
 | arboard (feature `clipboard`) | OS clipboard: `Clipboard` trait + `ArboardClipboard`, Ctrl+V paste into text widgets via `FrameInput::paste` |
 | accesskit (feature `accesskit`) | `to_accesskit_node(&AccessInfo)` conversion for the platform a11y tree |
+| accesskit-winit (feature `accesskit-winit`) | Live a11y feeding in both winit runners (initial tree, per-frame updates, Click/Focus actions) |
 | Kas/Vizia AccessKit-first design | `AccessInfo`/`AccessRole` collected per frame (`App::accessibility()`) from custom widgets |
+| kittest-style harness queries | `TestHarness::find_access`/`click_role`/`click_access`/`a11y_snapshot` over the live tree — same ergonomics as the external `kittest` crate (which targets wgpu/winit apps) without a second harness |
+| taffy (feature `taffy-layout`) | Whole-tree flex/grid/block solver behind the same `Style`; built-in solver stays the dependency-free default |
+| parley + fontique (feature `parley-text`) | Linebender layout backend (measurement + wrapping); cosmic-text remains the rasterizer/shaper |
+| vello (feature `vello`) / vello_cpu (feature `vello-cpu`) | GPU `vello::Scene` encoding (kurbo shapes, vector glyph outlines) to an offscreen texture, and the CPU `RenderContext` equivalent — same scene, two evaluators. The whole tree pins one wgpu major (30, matching vello 0.12's pin) so both GPU backends can share one device (`VelloDevice::new_with`) |
+| tiny-skia (feature `tiny-skia`) | CPU backend with damage-scoped repaint (`render_damage` copies only damaged rows from a scratch pixmap) |
+| softbuffer (feature `softbuffer`) | Zero-GPU windowed present of the CPU framebuffer (`present_with_damage`) |
+| slotmap / rustc-hash / lasso (in-house equivalents) | Deliberately not dependencies: `GenHandle` generational arena handles, Fx-style `FastMap`, and the string `Interner` cover the same needs with zero deps (ROADMAP: adopt a crate only where it beats these) |
 
 ### Compatible via the seams (designed for, not yet implemented)
 
@@ -104,14 +113,9 @@ seams above can host it without core changes; it does not mean tested.
 | Item | Why deferred / trigger |
 |---|---|
 | taffy (full flexbox/grid/block solver) | Simplified equal-track grid shipped in the built-in solver; complete taffy backend implemented behind feature `taffy-layout` (whole-tree solve, leaf sizes from cached measure) — built-in solver remains default for dependency-free builds |
-| generational arena (`slotmap` idea) | Current `Option<usize>` linked lists can't dangle (arena reset per frame); generational indices matter if nodes outlive a frame — evaluate with persistent widgets |
-| parley (Linebender shaping) / rustybuzz | cosmic-text already covers shaping+fallback; revisit for bidi/emoji correctness |
-| `accesskit` platform tree plumbing | Node conversion (`to_accesskit_node`, feature `accesskit`) shipped; feeding the live Windows/macOS/Linux a11y tree from the winit runner is the remaining step |
-| vello / vello_cpu backend | wgpu quad pipeline covers current widgets; vello when arbitrary vector paths/shadows are needed |
-| ropey text buffers | Multi-line `text_area` on `String` shipped; rope needed only for million-line editor-scale buffers |
-| `rfd` dialogs, tray | Platform services behind the windowing seam; no widget needs them yet (clipboard via arboard shipped) |
-| `rstar` hit-testing | Retained order is linear and damage-bounded; revisit at 10k+ interactive nodes |
-| Text wrapping/line-break (`unicode-linebreak`) | Known limitation: long labels overflow instead of wrapping |
+| generational arena (`slotmap` idea) | Shipped as in-house `GenHandle` (invalidated on reuse); full persistent arena is M10, opt-in behind `persistent-arena` |
+| parley glyph-run text seam | Parley covers measurement/wrapping (`parley-text`) and cosmic covers shaping/raster; a unified shaped glyph-run seam (full colour emoji, Arabic contextual forms) waits for a user needing them |
+| tray | No widget needs it yet |
 | Hot reload (subsecond-style) | Dev-tooling layer above `Program`; not core |
 
 ### Rejected / out of scope for the core
@@ -136,8 +140,16 @@ auditable.
 - **CPU** (`CpuRenderer`): ARGB framebuffer, alpha blending, SDF-ish rounded
   corners, damage-clipped repaint only. Presentation via any pixel-buffer
   blit (softbuffer/pixels-style) or PPM export for tests.
-- **GPU** (`WgpuRenderer`, feature `window`): one pipeline, vertex =
-  pos/uv/color/rect/radius/kind; fragment = rounded-box SDF or atlas sample;
-  batches honoured as consecutive draw ranges (painter's order preserved).
-  sRGB targets get linearized vertex colours so GPU bytes match CPU exactly
-  (verified by `gpu_smoke` pixel comparison).
+- **GPU** (`WgpuRenderer`, feature `window`): one pipeline, instanced quads
+  (shared unit-quad vertex buffer; per-instance rect/color/uv/radius-kind,
+  expanded in the vertex shader); fragment = rounded-box SDF or atlas
+  sample; batches honoured as consecutive draw ranges (painter's order
+  preserved). sRGB targets get linearized instance colours so GPU bytes
+  match CPU exactly (verified by `gpu_smoke` pixel comparison).
+- **GPU vello** (`VelloDevice`, feature `vello`): the `DisplayItem` scene
+  encoded as a `vello::Scene` (kurbo rects/`RoundedRect`, glyph outlines
+  from `TextSystem::glyph_outline`) rendered to an offscreen texture —
+  arbitrary vector paths without the quad pipeline's limits. `for_surface`
+  presents to live windows via intermediate texture + blit.
+- **CPU tiny-skia** (`TinySkiaDevice`, feature `tiny-skia`): persistent
+  pixmap; `render_damage` repaints to scratch and copies only damaged rows.

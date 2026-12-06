@@ -6,6 +6,35 @@ milestone labels (M0–M9) match `PLAN.md`.
 
 ## [Unreleased]
 
+### Added
+
+- GPU vello backend (feature `vello`): `VelloDevice` encodes the scene as a
+  `vello::Scene` (kurbo shapes incl. rounded rects; vector glyph outlines
+  via the new `TextSystem::glyph_outline` default method, implemented by
+  cosmic-text) and renders to an offscreen wgpu texture; `for_surface`
+  presents live windows via intermediate texture + `TextureBlitter`
+  (vello's compute fine stage can't bind surface textures directly).
+- tiny-skia CPU backend (feature `tiny-skia`): `TinySkiaDevice` with
+  damage-scoped repaint (`render_damage` copies only damaged rows).
+- `ui-events-winit` bridge (feature `ui-events-winit`): both winit runners
+  reduce winit pointer events through `WindowEventReducer` into
+  `UiEventsInput`; keyboard/IME stay on the direct path.
+- kittest-style `TestHarness` accessibility queries: `find_access`,
+  `click_access`, `click_role`, `a11y_snapshot`.
+
+### Changed
+
+- wgpu quad pipeline is now instanced (Glacex pattern): one shared unit
+  quad + per-instance rect/color/uv/radius-kind expanded in the shader
+  (one instance per quad instead of six expanded vertices).
+- wgpu unified on 30 (downgraded from 31; vello 0.12 pins wgpu 30 and no
+  wgpu-31 vello is released): one wgpu major in the tree, `VelloDevice`
+  can share the quad pipeline's device via `new_with`. Only descriptor
+  fields differed. Repo-local `.cargo/config.toml` caps build jobs at 2
+  (this machine's paging file: parallel builds failed with os error 1455).
+  Measured: fresh-target all-features test at `-j 8` fails (227s, corrupt
+  rlibs); under the cap it passes (388s, 62/62) — see PERF.md.
+
 ### Changed
 
 - Upgraded wgpu 26 → 31 (Surface `CurrentSurfaceTexture` enum, explicit
