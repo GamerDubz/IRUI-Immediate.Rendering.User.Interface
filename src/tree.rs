@@ -970,6 +970,18 @@ pub fn build_scene(
     build_scene_ex(arena, idx, rects, interner, text, hover, items, None)
 }
 
+/// Previous frame's scene data for `build_scene_persistent` (M10 prototype,
+/// feature `persistent-arena`): per-node subtree hashes and rects, plus the
+/// previous frame's flat item buffer with per-node (start, len) ranges into
+/// it — recording ranges (not per-node item vecs) keeps reuse allocation-free
+/// on the record side.
+pub struct PrevScene<'a> {
+    pub subtree_hashes: &'a FastMap<NodeId, u64>,
+    pub rects: &'a FastMap<NodeId, Rect>,
+    pub items_flat: &'a [DisplayItem],
+    pub ranges: &'a FastMap<NodeId, (usize, usize)>,
+}
+
 /// `build_scene` with a custom-widget registry (for `Kind::Custom` subtrees).
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene_ex(
@@ -982,8 +994,76 @@ pub fn build_scene_ex(
     items: &mut Vec<DisplayItem>,
     customs: Option<&WidgetRegistry>,
 ) {
+    build_scene_inner(
+        arena, idx, rects, interner, text, hover, items, customs, None, None,
+    )
+}
+
+/// `build_scene_ex` with persistent-arena reuse (feature `persistent-arena`):
+/// a subtree whose hash and rect match `prev` clones its recorded item range
+/// instead of re-walking/re-measuring. `record` collects this frame's
+/// per-node (start, len) ranges into `items` for the next frame. Buttons are
+/// not skipped while hover is active (hover changes fill without changing
+/// the hash) and `Custom` nodes are never skipped (paint may exceed the
+/// `damage_key` contract).
+#[allow(clippy::too_many_arguments)]
+pub fn build_scene_persistent(
+    arena: &Arena<Node>,
+    idx: usize,
+    rects: &FastMap<NodeId, Rect>,
+    interner: &mut Interner,
+    text: &mut TextCache,
+    hover: Option<Point>,
+    items: &mut Vec<DisplayItem>,
+    customs: Option<&WidgetRegistry>,
+    prev: Option<&PrevScene<'_>>,
+    record: &mut FastMap<NodeId, (usize, usize)>,
+) {
+    build_scene_inner(
+        arena,
+        idx,
+        rects,
+        interner,
+        text,
+        hover,
+        items,
+        customs,
+        prev,
+        Some(record),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_scene_inner(
+    arena: &Arena<Node>,
+    idx: usize,
+    rects: &FastMap<NodeId, Rect>,
+    interner: &mut Interner,
+    text: &mut TextCache,
+    hover: Option<Point>,
+    items: &mut Vec<DisplayItem>,
+    customs: Option<&WidgetRegistry>,
+    prev: Option<&PrevScene<'_>>,
+    mut record: Option<&mut FastMap<NodeId, (usize, usize)>>,
+) {
     let node = arena.get(idx).clone();
     let rect = rects[&node.id];
+    let mark = items.len();
+    if let Some(prev) = prev {
+        if node.kind != Kind::Custom
+            && !(node.kind == Kind::Button && hover.is_some())
+            && prev.subtree_hashes.get(&node.id) == Some(&node.hash)
+            && prev.rects.get(&node.id) == Some(&rect)
+        {
+            if let Some(&(start, len)) = prev.ranges.get(&node.id) {
+                items.extend(prev.items_flat[start..start + len].iter().cloned());
+                if let Some(rec) = record.as_deref_mut() {
+                    rec.insert(node.id, (mark, items.len() - mark));
+                }
+                return;
+            }
+        }
+    }
     let st = &node.style;
     let text_size =
         |t: &mut TextCache, inr: &Interner| t.measure_str(inr, node.text, st.font_size).size;
@@ -1189,7 +1269,21 @@ pub fn build_scene_ex(
     let mut cur = node.first_child;
     while let Some(c) = cur {
         cur = arena.get(c).next_sibling;
-        build_scene_ex(arena, c, rects, interner, text, hover, items, customs);
+        build_scene_inner(
+            arena,
+            c,
+            rects,
+            interner,
+            text,
+            hover,
+            items,
+            customs,
+            prev,
+            record.as_deref_mut(),
+        );
+    }
+    if let Some(rec) = record {
+        rec.insert(node.id, (mark, items.len() - mark));
     }
 }
 
@@ -1330,5 +1424,168 @@ mod tests {
             Size::new(300.0, 50.0),
         );
         assert!(cache.hits > hits_before);
+    }
+
+    #[test]
+    fn persistent_scene_matches_fresh_build_after_leaf_change() {
+        let mut arena = Arena::default();
+        let mut inr = Interner::new();
+        let add = |arena: &mut Arena<Node>,
+                   inr: &mut Interner,
+                   id: u64,
+                   kind: Kind,
+                   txt: &str,
+                   style: Style| {
+            let mut n = Node::new(id, kind);
+            n.text = inr.get_or_intern(txt);
+            n.style = style;
+            arena.alloc(n)
+        };
+        let root = add(
+            &mut arena,
+            &mut inr,
+            1,
+            Kind::Container,
+            "",
+            Style::default().size(200.0, 100.0),
+        );
+        let mut labels = Vec::new();
+        for (i, txt) in ["aa", "bb", "cc"].iter().enumerate() {
+            let c = add(
+                &mut arena,
+                &mut inr,
+                2 + i as u64,
+                Kind::Label,
+                txt,
+                Style::default(),
+            );
+            let last = arena.get(root).last_child;
+            arena.get_mut(c).next_sibling = None;
+            if let Some(l) = last {
+                arena.get_mut(l).next_sibling = Some(c);
+            } else {
+                arena.get_mut(root).first_child = Some(c);
+            }
+            arena.get_mut(root).last_child = Some(c);
+            arena.get_mut(root).child_count += 1;
+            labels.push(c);
+        }
+        let layout =
+            |arena: &Arena<Node>, inr: &Interner, text: &mut TextCache, cache: &mut LayoutCache| {
+                let mut rects = FastMap::default();
+                let mut order = Vec::new();
+                arrange_ex(
+                    arena,
+                    inr,
+                    text,
+                    cache,
+                    root,
+                    Rect::new(0.0, 0.0, 200.0, 100.0),
+                    &mut rects,
+                    &mut order,
+                    None,
+                );
+                rects
+            };
+        let mut text = TextCache::default();
+        let mut cache = LayoutCache::default();
+        hash_subtree(&mut arena, root);
+        let rects1 = layout(&arena, &inr, &mut text, &mut cache);
+        let mut hashes1 = FastMap::default();
+        for (_, n) in arena.iter_alive() {
+            hashes1.insert(n.id, n.hash);
+        }
+        let mut rec1 = FastMap::default();
+        let mut items1 = Vec::new();
+        build_scene_persistent(
+            &arena,
+            root,
+            &rects1,
+            &mut inr,
+            &mut text,
+            None,
+            &mut items1,
+            None,
+            None,
+            &mut rec1,
+        );
+        assert_eq!(items1.len(), 3);
+
+        // Frame 2: middle label changes text (same length, same layout).
+        arena.get_mut(labels[1]).text = inr.get_or_intern("zz");
+        hash_subtree(&mut arena, root);
+        let rects2 = layout(&arena, &inr, &mut text, &mut cache);
+        let prev = PrevScene {
+            subtree_hashes: &hashes1,
+            rects: &rects1,
+            items_flat: &items1,
+            ranges: &rec1,
+        };
+        let mut rec2 = FastMap::default();
+        let mut items2 = Vec::new();
+        build_scene_persistent(
+            &arena,
+            root,
+            &rects2,
+            &mut inr,
+            &mut text,
+            None,
+            &mut items2,
+            None,
+            Some(&prev),
+            &mut rec2,
+        );
+        let mut items_fresh = Vec::new();
+        build_scene_ex(
+            &arena,
+            root,
+            &rects2,
+            &mut inr,
+            &mut text,
+            None,
+            &mut items_fresh,
+            None,
+        );
+        let dbg = |v: &[DisplayItem]| v.iter().map(|i| format!("{i:?}")).collect::<Vec<_>>();
+        assert_eq!(
+            dbg(&items2),
+            dbg(&items_fresh),
+            "persistent build must produce the fresh scene"
+        );
+
+        // Reuse proof: poison label 0's recorded items; an unchanged subtree
+        // must surface the poison instead of regenerating its text.
+        let sentinel = DisplayItem::Rect {
+            rect: Rect::new(1.0, 2.0, 3.0, 4.0),
+            color: Color::from_hex(0xff00ff),
+            radius: 0.0,
+            border: None,
+        };
+        items1[0] = sentinel.clone();
+        let prev = PrevScene {
+            subtree_hashes: &hashes1,
+            rects: &rects1,
+            items_flat: &items1,
+            ranges: &rec1,
+        };
+        let mut items3 = Vec::new();
+        let mut rec3 = FastMap::default();
+        build_scene_persistent(
+            &arena,
+            root,
+            &rects2,
+            &mut inr,
+            &mut text,
+            None,
+            &mut items3,
+            None,
+            Some(&prev),
+            &mut rec3,
+        );
+        assert_eq!(
+            format!("{:?}", items3.first()),
+            format!("{:?}", Some(&sentinel)),
+            "unchanged subtree must be reused"
+        );
     }
 }

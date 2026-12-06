@@ -912,6 +912,17 @@ pub struct App<P: Program> {
     new_hashes: FastMap<NodeId, u64>,
     new_info: FastMap<NodeId, (Kind, InternId)>,
     new_order: Vec<NodeId>,
+    // M10 persistent-arena prototype (feature `persistent-arena`): last
+    // frame's per-node subtree items + subtree hashes, reused by
+    // `build_scene_persistent` when hash+rect are unchanged.
+    #[cfg(feature = "persistent-arena")]
+    prev_flat: Vec<DisplayItem>,
+    #[cfg(feature = "persistent-arena")]
+    prev_ranges: FastMap<NodeId, (usize, usize)>,
+    #[cfg(feature = "persistent-arena")]
+    rec_ranges: FastMap<NodeId, (usize, usize)>,
+    #[cfg(feature = "persistent-arena")]
+    prev_subtree: FastMap<NodeId, u64>,
     _program: std::marker::PhantomData<P>,
 }
 
@@ -960,6 +971,14 @@ impl<P: Program> App<P> {
             new_hashes: FastMap::default(),
             new_info: FastMap::default(),
             new_order: Vec::new(),
+            #[cfg(feature = "persistent-arena")]
+            prev_flat: Vec::new(),
+            #[cfg(feature = "persistent-arena")]
+            prev_ranges: FastMap::default(),
+            #[cfg(feature = "persistent-arena")]
+            rec_ranges: FastMap::default(),
+            #[cfg(feature = "persistent-arena")]
+            prev_subtree: FastMap::default(),
             _program: std::marker::PhantomData,
         }
     }
@@ -969,6 +988,11 @@ impl<P: Program> App<P> {
         self.text_cache.set_system(sys);
         self.layout_cache.clear();
         self.retained = Retained::default();
+        #[cfg(feature = "persistent-arena")]
+        {
+            self.prev_ranges.clear();
+            self.prev_subtree.clear();
+        }
         self.last_root_hash = None;
         self.deps.clear();
     }
@@ -1321,7 +1345,42 @@ impl<P: Program> App<P> {
             };
         }
 
+        #[cfg(not(feature = "persistent-arena"))]
         self.scene.clear(); // pooled buffer: capacity retained
+        #[cfg(feature = "persistent-arena")]
+        {
+            // Ping-pong the scene buffers: last frame's items become the
+            // reuse source (ranges stay valid), this frame builds into the
+            // cleared old buffer and records fresh ranges.
+            std::mem::swap(&mut self.scene, &mut self.prev_flat);
+            std::mem::swap(&mut self.prev_ranges, &mut self.rec_ranges);
+            self.scene.clear();
+            self.rec_ranges.clear();
+            let prev = crate::tree::PrevScene {
+                subtree_hashes: &self.prev_subtree,
+                rects: &self.retained.rects,
+                items_flat: &self.prev_flat,
+                ranges: &self.prev_ranges,
+            };
+            let prev = if self.prev_subtree.is_empty() {
+                None
+            } else {
+                Some(&prev)
+            };
+            crate::tree::build_scene_persistent(
+                &self.arena,
+                root,
+                &self.new_rects,
+                &mut self.interner,
+                &mut self.text_cache,
+                input.mouse,
+                &mut self.scene,
+                Some(&self.customs),
+                prev,
+                &mut self.rec_ranges,
+            );
+        }
+        #[cfg(not(feature = "persistent-arena"))]
         build_scene_ex(
             &self.arena,
             root,
@@ -1345,6 +1404,14 @@ impl<P: Program> App<P> {
         self.retained.hashes = std::mem::take(&mut self.new_hashes);
         self.retained.info = std::mem::take(&mut self.new_info);
         self.retained.order = std::mem::take(&mut self.new_order);
+        #[cfg(feature = "persistent-arena")]
+        {
+            self.prev_subtree.clear();
+            for (_, n) in self.arena.iter_alive() {
+                let (id, h) = (n.id, n.hash);
+                self.prev_subtree.insert(id, h);
+            }
+        }
         // Spatial index is only needed for hover queries (mouse present).
         self.hit_index_valid = input.mouse.is_some();
         if self.hit_index_valid {

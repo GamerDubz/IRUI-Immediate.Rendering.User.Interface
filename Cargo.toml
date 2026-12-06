@@ -39,6 +39,9 @@ ui-events = ["dep:ui-events"]
 parley-text = ["dep:parley"]
 # vello_cpu software rendering backend over the same scene.
 vello-cpu = ["dep:vello_cpu"]
+# M10 prototype: reuse retained scene items for subtrees whose hash+rect are
+# unchanged (persistent arena). Off by default; see PLAN.md M10.
+persistent-arena = []
 
 [dependencies]
 wgpu = { version = "31", optional = true }

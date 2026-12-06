@@ -37,6 +37,35 @@ measured ceiling that justifies the mitigations Fusion already has
 subtrees entirely) and sets the trigger for a persistent-arena prototype
 (PLAN M10): unvirtualized trees beyond ~10k live nodes.
 
+### M10 persistent-arena prototype — `bench_large` / `bench`, feature `persistent-arena`
+
+Prototype (2026-12-06, same machine/methodology as above): `App` retains
+the previous frame's scene items as flat ranges keyed by node id;
+`build_scene_persistent` clones a subtree's recorded items when its
+subtree hash + rect are unchanged, instead of re-resolving/re-measuring
+text. 3 runs of `bench_large` (50 tick frames each) and 2 runs of `bench`
+(2000 tick frames each), with and without `--features persistent-arena`:
+
+| Tree | Regime | Default | persistent-arena |
+|---|---|---|---|
+| 10,003 nodes | idle | 2.49–2.82 ms | 2.43–2.52 ms |
+| 10,003 nodes | tick | 17.7–19.6 ms | 17.0–17.4 ms (~5% better) |
+| 303 nodes | idle | 39–40 µs | 39–41 µs |
+| 303 nodes | tick | 299–304 µs | 276–278 µs (~8% better) |
+| 303 nodes | churn | 1.60–1.64 ms | 1.62–1.66 ms |
+
+An earlier cut recording per-node item `Vec`s was a wash to slower
+(18.8–24.9 ms tick at 10k) — recording allocations ate the reuse win;
+ranges into a ping-ponged flat buffer fixed that. Even so the win is
+small: at 10k nodes most of a tick frame is **not** scene building — it
+is the O(n) arrange/collect-info/diff/render walks that run regardless
+of reuse, so the 10k tick stays over a 60fps budget. Verdict: keep the
+prototype behind the `persistent-arena` feature (opt-in, no regression
+at 303 nodes); do not adopt always-on. A full persistent arena would
+need subtree retention in arrange/diff/render too — that rewrite is not
+justified by this data. Virtual lists / `ui.memo` remain the answer at
+this scale.
+
 Damage locality (integration-tested): changing one counter label damages
 ~18% of a 520×300 window (the stretched label line) instead of repainting
 the full frame; pixel tests prove undamaged regions are untouched.

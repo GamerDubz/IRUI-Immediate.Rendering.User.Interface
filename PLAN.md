@@ -6,13 +6,17 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-⏭ **Next: M10 persistent-arena prototype, or M7/M8 remainders.**
-M6 (whole-frame benchmarks) is complete and published in `PERF.md`.
-Verified state (2026-12-06, just run): all-features suite **51/51 green**
-(26 unit + 24 integration + doctest, features: window, shaped-text,
+⏭ **Next: M9 CLI/MCP tooling (`src/bin/fusion.rs`, std-only), then
+M8 file-dialog trait; M7 bidi rendering and the 💡 M9+ evaluations stay
+trigger-based (see their sections).**
+M6 (whole-frame benchmarks) and M10 (persistent-arena prototype) are
+complete and published in `PERF.md`.
+Verified state (2026-12-06, just run): all-features suite **52/52 green**
+(27 unit + 24 integration + doctest, features: window, shaped-text,
 clipboard, accesskit, accesskit-winit, rope, taffy-layout, softbuffer,
-ui-events, parley-text, vello-cpu), clippy `--all-targets` clean,
-`cargo fmt --check` clean.
+ui-events, parley-text, vello-cpu, persistent-arena), clippy
+`--all-targets --all-features -D warnings` clean, `cargo fmt --check`
+clean.
 Positioning (per AGENTS.md): immediate-mode UI that sleeps when nothing
 changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
 **not** source-compatible with them and no universal "miles better" claim
@@ -29,13 +33,13 @@ changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
   `clipboard` (arboard), `accesskit` + `accesskit-winit` (live a11y in
   wgpu runner), `rope` (ropey editor), `taffy-layout`, `softbuffer`
   (CPU window), `ui-events` (input conversion), `parley-text`,
-  `vello-cpu`, `mcp` (reserved empty — CLI/MCP deferred to M9).
+  `vello-cpu`, `persistent-arena` (M10 prototype, opt-in), `mcp`
+  (reserved empty — CLI/MCP is the current M9 next step).
 - Known remaining gaps (honest): GPUI never benchmarked on this machine
   (CPUI's published M4 numbers cited instead); bidi *rendering* via bitmap
   atlas is LTR-only (cosmic shaping handles bidi measurement); no IME
   candidate window (composition/commit consumed, platform draws it);
-  persistent-arena prototype not built (M10 trigger: >10k live nodes,
-  bench_large harness ready); vello GPU backend deferred (vello_cpu done).
+  vello GPU backend deferred (vello_cpu done).
 - Compare-bench methodology caveats live in PERF.md — do not quote its
   Iced hand-driven whole-frame number without the caveat.
 
@@ -134,12 +138,18 @@ with `windowed_cpu` + `FUSION_SMOKE_SECONDS=3`). Remaining:
 IME candidate-window plumbing is the platform's (composition/commit
 events are consumed), native file dialogs/tray.
 
-### ⏭ M10 — Persistent-arena prototype (trigger met at 10k nodes)
+### ✅ M10 — Persistent-arena prototype (trigger met at 10k nodes)
 bench_large measured: 10,003 unvirtualized nodes → idle 2.75ms,
-tick 18.9ms (over 60fps). Prototype a persistent arena (Blit-style
-frame retention by call-site identity) behind a feature and compare
-against bench_large + the 303-node bench before adopting. Mitigations
-already shipped: virtual lists, ui.memo.
+tick 18.9ms (over 60fps). Prototype built behind feature
+`persistent-arena`: `build_scene_persistent` reuses retained scene-item
+ranges for subtrees whose hash+rect are unchanged (buttons excluded
+under hover, `Custom` never skipped; regression test
+`persistent_scene_matches_fresh_build_after_leaf_change`). Measured
+(PERF.md): tick ~5% better at 10k nodes (17.0–17.4ms vs 17.7–19.6ms),
+~8% at 303 nodes, no idle/churn regression — but still over 60fps at
+10k because arrange/collect/diff/render walks dominate, not scene
+build. Verdict: keep opt-in behind the feature; not adopted always-on.
+Mitigations remain virtual lists, ui.memo.
 
 ### 💡 M9+ — Deferred evaluations (trigger-based, see ARCHITECTURE.md)
 CLI/MCP tooling (`src/bin/fusion.rs` + `mcp` feature deps; entry APIs

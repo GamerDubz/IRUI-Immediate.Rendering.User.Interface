@@ -81,6 +81,9 @@ pub fn compiled_features() -> Vec<&'static str> {
     if cfg!(feature = "softbuffer") {
         v.push("softbuffer");
     }
+    if cfg!(feature = "persistent-arena") {
+        v.push("persistent-arena");
+    }
     v
 }
 
@@ -141,6 +144,8 @@ pub use tree::{
     AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node, Retained,
     SpatialIndex, WidgetEvent, WidgetRegistry,
 };
+#[cfg(feature = "persistent-arena")]
+pub use tree::{build_scene_persistent, PrevScene};
 pub use ui::{App, BoundValue, FrameInput, FrameStats, Program, Stats, TestHarness, Ui, ROOT_ID};
 #[cfg(feature = "vello-cpu")]
 pub use vello_backend::VelloCpuDevice;
