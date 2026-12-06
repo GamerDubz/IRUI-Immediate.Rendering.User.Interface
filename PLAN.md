@@ -31,8 +31,7 @@ changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
   (CPU window), `ui-events` (input conversion), `parley-text`,
   `vello-cpu`, `mcp` (reserved empty — CLI/MCP deferred to M9).
 - Known remaining gaps (honest): GPUI never benchmarked on this machine
-  (CPUI's published M4 numbers cited instead); AccessKit feeding only in
-  wgpu runner (not softbuffer CPU runner); bidi *rendering* via bitmap
+  (CPUI's published M4 numbers cited instead); bidi *rendering* via bitmap
   atlas is LTR-only (cosmic shaping handles bidi measurement); no IME
   candidate window (composition/commit consumed, platform draws it);
   persistent-arena prototype not built (M10 trigger: >10k live nodes,
@@ -128,10 +127,11 @@ emoji/colour-glyph fallback policy.
 
 ### ⏭ M8 — Accessibility & platform services
 Done: clipboard (`arboard`, Ctrl+V), focus model (auto-first, click,
-Tab/BackTab, focus-gated editing), live AccessKit feeding in the wgpu
-runner via `accesskit_winit` (initial tree + per-frame updates +
-Click/Focus actions). Remaining: AccessKit in the softbuffer CPU runner,
- IME candidate-window plumbing is the platform's (composition/commit
+Tab/BackTab, focus-gated editing), live AccessKit feeding in both the
+wgpu and softbuffer CPU runners via `accesskit_winit` (initial tree +
+per-frame updates + Click/Focus actions; softbuffer path smoke-verified
+with `windowed_cpu` + `FUSION_SMOKE_SECONDS=3`). Remaining:
+IME candidate-window plumbing is the platform's (composition/commit
 events are consumed), native file dialogs/tray.
 
 ### ⏭ M10 — Persistent-arena prototype (trigger met at 10k nodes)

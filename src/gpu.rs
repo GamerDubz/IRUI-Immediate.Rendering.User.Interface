@@ -1491,7 +1491,10 @@ pub fn run_windowed<P: Program>(
 
 /// Zero-GPU windowed path (feature `softbuffer`): winit events in, the
 /// software CPU framebuffer blitted straight to the window. Same
-/// `FrameInput` pipeline as the wgpu runner — no GPU required.
+/// `FrameInput` pipeline as the wgpu runner — no GPU required. Under
+/// feature `accesskit-winit` it also feeds the live platform accessibility
+/// tree (initial tree, per-frame updates, Click/Focus actions), like the
+/// wgpu runner.
 #[cfg(feature = "softbuffer")]
 pub fn run_windowed_cpu<P: Program>(
     model: P::Model,
@@ -1518,6 +1521,10 @@ pub fn run_windowed_cpu<P: Program>(
         deadline: Option<std::time::Instant>,
         waker_registered: bool,
         proxy: Option<winit::event_loop::EventLoopProxy<RunnerEvent>>,
+        #[cfg(feature = "accesskit-winit")]
+        adapter: Option<accesskit_winit::Adapter>,
+        #[cfg(feature = "accesskit-winit")]
+        pending_click: Option<Point>,
     }
     impl<P: Program> CpuRunner<P> {
         fn request_redraw(&self) {
@@ -1554,8 +1561,41 @@ pub fn run_windowed_cpu<P: Program>(
         }
     }
     impl<P: Program> ApplicationHandler<RunnerEvent> for CpuRunner<P> {
-        fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: RunnerEvent) {
-            self.request_redraw();
+        fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: RunnerEvent) {
+            match event {
+                RunnerEvent::Wake => self.request_redraw(),
+                #[cfg(feature = "accesskit-winit")]
+                RunnerEvent::A11y(ev) => {
+                    use accesskit_winit::WindowEvent as A11yEvent;
+                    match ev.window_event {
+                        A11yEvent::InitialTreeRequested => {
+                            if let (Some(app), Some(adapter)) = (&self.app, &mut self.adapter) {
+                                let upd = crate::extend::build_accesskit_tree_update(app);
+                                adapter.update_if_active(move || upd);
+                            }
+                        }
+                        A11yEvent::ActionRequested(req) => match req.action {
+                            accesskit::Action::Click => {
+                                if let Some(app) = &self.app {
+                                    if let Some(r) = app.rect_of(req.target_node.0) {
+                                        self.pending_click =
+                                            Some(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0));
+                                        self.request_redraw();
+                                    }
+                                }
+                            }
+                            accesskit::Action::Focus => {
+                                if let Some(app) = &mut self.app {
+                                    app.set_focus_by_id(Some(req.target_node.0));
+                                }
+                                self.request_redraw();
+                            }
+                            _ => {}
+                        },
+                        A11yEvent::AccessibilityDeactivated => {}
+                    }
+                }
+            }
         }
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
             if let Some(d) = self.deadline {
@@ -1591,6 +1631,11 @@ pub fn run_windowed_cpu<P: Program>(
                 .with_inner_size(winit::dpi::PhysicalSize::new(size.w as u32, size.h as u32));
             if self.deadline.is_some() {
                 attrs = attrs.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+            }
+            #[cfg(feature = "accesskit-winit")]
+            {
+                // AccessKit adapter must be created before first show.
+                attrs = attrs.with_visible(false);
             }
             let window = match event_loop.create_window(attrs) {
                 Ok(w) => Arc::new(w),
@@ -1631,6 +1676,21 @@ pub fn run_windowed_cpu<P: Program>(
                 self.model.take().expect("model set once"),
                 Size::new(phys.width as f32, phys.height as f32),
             ));
+            #[cfg(feature = "accesskit-winit")]
+            {
+                if let Some(proxy) = self.proxy.clone() {
+                    let mut adapter =
+                        accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, proxy);
+                    if let Some(app) = &mut self.app {
+                        app.frame(&FrameInput::default());
+                        let upd = crate::extend::build_accesskit_tree_update(app);
+                        adapter.update_if_active(move || upd);
+                    }
+                    self.adapter = Some(adapter);
+                    println!("fusion windowed-cpu: accesskit adapter installed");
+                }
+                window.set_visible(true);
+            }
             #[cfg(feature = "shaped-text")]
             if let Some(app) = &mut self.app {
                 app.set_text_system(std::rc::Rc::new(crate::shaping::CosmicTextSystem::new()));
@@ -1648,6 +1708,10 @@ pub fn run_windowed_cpu<P: Program>(
             _id: WindowId,
             event: WindowEvent,
         ) {
+            #[cfg(feature = "accesskit-winit")]
+            if let (Some(adapter), Some(window)) = (&mut self.adapter, &self.window) {
+                adapter.process_event(window, &event);
+            }
             match event {
                 WindowEvent::CloseRequested => event_loop.exit(),
                 WindowEvent::Resized(s) => {
@@ -1749,9 +1813,17 @@ pub fn run_windowed_cpu<P: Program>(
                 }
                 WindowEvent::RedrawRequested => {
                     let Some(app) = &mut self.app else { return };
+                    // An assistive-tech click (accesskit) replaces the pointer for this frame.
+                    #[cfg(feature = "accesskit-winit")]
+                    let (mouse, click_edge) = match self.pending_click.take() {
+                        Some(p) => (Some(p), true),
+                        None => (self.mouse, self.click_edge),
+                    };
+                    #[cfg(not(feature = "accesskit-winit"))]
+                    let (mouse, click_edge) = (self.mouse, self.click_edge);
                     let input = FrameInput {
-                        mouse: self.mouse,
-                        click_edge: self.click_edge,
+                        mouse,
+                        click_edge,
                         mouse_down: self.mouse_down,
                         text: std::mem::take(&mut self.text),
                         backspace: self.backspace,
@@ -1763,6 +1835,13 @@ pub fn run_windowed_cpu<P: Program>(
                     self.click_edge = false;
                     self.backspace = false;
                     let stats = app.frame(&input);
+                    #[cfg(feature = "accesskit-winit")]
+                    if self.adapter.is_some() {
+                        let upd = crate::extend::build_accesskit_tree_update(app);
+                        if let Some(adapter) = &mut self.adapter {
+                            adapter.update_if_active(move || upd);
+                        }
+                    }
                     if !stats.skipped {
                         self.present();
                     }
@@ -1795,6 +1874,10 @@ pub fn run_windowed_cpu<P: Program>(
             .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s)),
         waker_registered: false,
         proxy: None,
+        #[cfg(feature = "accesskit-winit")]
+        adapter: None,
+        #[cfg(feature = "accesskit-winit")]
+        pending_click: None,
     };
     let event_loop = EventLoop::<RunnerEvent>::with_user_event().build()?;
     runner.proxy = Some(event_loop.create_proxy());
