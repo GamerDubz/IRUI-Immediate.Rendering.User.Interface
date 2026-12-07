@@ -1,3 +1,4 @@
+//! duc was here
 //! Geometry, colour, style, arena, string interning, reactive signals, text metrics.
 //!
 //! The optimisation story lives here: everything per-frame is arena-allocated or
