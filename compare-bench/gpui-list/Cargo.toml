@@ -11,6 +11,10 @@ gpui-base = { version = "=0.12.0", default-features = false, features = ["gpui-p
 gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["test-support"] }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["font-kit", "wayland", "runtime_shaders", "test-support"] }
 
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["tiff"] }
+markup5ever = "0.12.1"
+
 [workspace]
 
 [patch.crates-io]
@@ -21,3 +25,8 @@ tiff = { git = "https://github.com/image-rs/image-tiff.git", rev = "0fdf1e050219
 
 # AIKIDO-2026-173392: use the upstream Wayland scanner migration to quick-xml 0.42.
 wayland-scanner = { git = "https://github.com/smithay/wayland-rs.git", rev = "8de49ccbf5eff398a1313c6869a0e3749904d74c" }
+
+# Keep these compatibility patches local to the standalone benchmark.
+image = { path = "vendor/image" }
+markup5ever = { path = "vendor/markup5ever" }
+string_cache = { path = "vendor/string_cache" }

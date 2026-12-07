@@ -201,3 +201,6 @@ fn main() {
         );
     }
 }
+
+#[cfg(test)]
+mod dependency_tests;

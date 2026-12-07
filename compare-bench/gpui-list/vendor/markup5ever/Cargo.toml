@@ -1,0 +1,36 @@
+[package]
+edition = "2021"
+name = "markup5ever"
+publish = false
+version = "0.12.1"
+authors = ["The html5ever Project Developers"]
+build = "build.rs"
+description = "Common code for xml5ever and html5ever"
+documentation = "https://docs.rs/markup5ever"
+categories = [
+    "parser-implementations",
+    "web-programming",
+]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/servo/html5ever"
+
+[lib]
+path = "lib.rs"
+
+[dependencies.log]
+version = "0.4"
+
+[dependencies.phf]
+version = "0.14"
+
+[dependencies.string_cache]
+version = "0.11"
+
+[dependencies.tendril]
+version = "0.4"
+
+[build-dependencies.phf_codegen]
+version = "0.14"
+
+[build-dependencies.string_cache_codegen]
+version = "0.11"

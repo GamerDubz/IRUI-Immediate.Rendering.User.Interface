@@ -19,6 +19,20 @@ for optional XCB support, which the benchmark does not enable. Remove each pin
 when a compatible crates.io release carries the dependency update, then rerun
 the viewport preflight.
 
+The benchmark also carries source patches under `vendor/` for two dependency
+upgrades. The original crates and their licenses are retained there.
+
+- [Image 0.25.10](https://crates.io/crates/image/0.25.10) uses `moxcms` 0.9.2
+  for AIKIDO-2026-175889 and adapts its TIFF decoder to the pinned TIFF API.
+- [Markup5ever 0.12.1](https://crates.io/crates/markup5ever/0.12.1) uses
+  [string_cache 0.11.0](https://crates.io/crates/string_cache/0.11.0) and its
+  matching atom generator for AIKIDO-2026-577724. The local string cache
+  retains GPUI Kit's `AsRef<str>` inference by omitting the added
+  `AsRef<[u8]>` convenience impl. The upstream security fixes are intact.
+
+Remove these patches when the benchmark's upstream parents support the fixed
+versions directly.
+
 Both sides show the same ten labeled rows out of 100,000, in the same 320×280
 layout with 28-pixel rows. A 480-frame trace moves through four 120-frame
 forward-and-back bursts, one row per frame within each burst. GPUI Kit uses
