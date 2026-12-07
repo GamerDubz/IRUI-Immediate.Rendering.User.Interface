@@ -9,7 +9,7 @@ keywords = ["gui", "ui", "immediate-mode", "gpu", "reactive"]
 categories = ["gui"]
 
 [workspace]
-members = ["crates/irui-core", "crates/irui-layout"]
+members = ["crates/irui-core", "crates/irui-layout", "crates/irui-frontends"]
 # compare-bench is a standalone crate with its own lockfile and target dir.
 exclude = ["compare-bench"]
 
@@ -35,17 +35,18 @@ mcp = ["dep:serde_json"]
 # OS clipboard via arboard (Ctrl+V paste in the winit runner).
 clipboard = ["dep:arboard"]
 # AccessKit tree conversion for CustomWidget::accessibility().
-accesskit = ["dep:accesskit"]
+# (dep kept: the winit runner matches on accesskit::Action directly.)
+accesskit = ["dep:accesskit", "irui-frontends/accesskit"]
 # Live platform accessibility via accesskit_winit (winit adapter).
 accesskit-winit = ["dep:accesskit_winit", "accesskit", "window"]
 # Rope-backed editor buffer (ropey) for large documents.
-rope = ["irui-layout/rope"]
+rope = ["irui-layout/rope", "irui-frontends/rope"]
 # Taffy layout backend (flex/grid/block solver) behind the same Style.
-taffy-layout = ["irui-layout/taffy-layout"]
+taffy-layout = ["irui-layout/taffy-layout", "irui-frontends/taffy-layout"]
 # CPU framebuffer presentation. Reuses the window feature’s winit runner.
 softbuffer = ["dep:softbuffer", "window"]
 # Normalized pointer/keyboard/IME input types (winit conversion in runner).
-ui-events = ["dep:ui-events"]
+ui-events = ["irui-frontends/ui-events"]
 # Parley text layout backend (Fontique+HarfRust+Skrifa+ICU4X stack).
 parley-text = ["irui-layout/parley-text"]
 # vello_cpu software rendering backend over the same scene.
@@ -58,7 +59,7 @@ vello = ["dep:vello", "dep:wgpu", "dep:kurbo", "dep:pollster"]
 tiny-skia = ["dep:tiny-skia"]
 # M10 prototype: reuse retained scene items for subtrees whose hash+rect are
 # unchanged (persistent arena). Off by default; see PLAN.md M10.
-persistent-arena = ["irui-core/persistent-arena"]
+persistent-arena = ["irui-core/persistent-arena", "irui-frontends/persistent-arena"]
 # Native file dialogs via rfd (FileDialog seam on App).
 file-dialog = ["dep:rfd"]
 
@@ -67,6 +68,8 @@ file-dialog = ["dep:rfd"]
 irui-core = { path = "crates/irui-core" }
 # Layer 3 solver plugins (ROADMAP P1.1 slice 2), see crates/irui-layout.
 irui-layout = { path = "crates/irui-layout" }
+# Layer 1 front-end (ROADMAP P1.1 slice 3), see crates/irui-frontends.
+irui-frontends = { path = "crates/irui-frontends" }
 serde_json = { version = "1", optional = true }
 wgpu = { version = "30", optional = true }
 winit = { version = "0.30", optional = true }
@@ -75,7 +78,6 @@ arboard = { version = "3", default-features = false, optional = true }
 accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true }
 softbuffer = { version = "0.4", optional = true }
-ui-events = { version = "0.3", optional = true }
 vello_cpu = { version = "0.4", optional = true }
 ui-events-winit = { version = "0.3", optional = true }
 vello = { version = "0.12", optional = true }

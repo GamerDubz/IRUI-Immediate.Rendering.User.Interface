@@ -3,9 +3,9 @@
 //! frame pipeline: view -> hash -> cached layout -> diff -> damage -> pooled
 //! scene -> batched GPU calls + CPU rasterizer.
 
-use crate::core::*;
-use crate::render::*;
-use crate::tree::*;
+use irui_core::core::*;
+use irui_core::render::*;
+use irui_core::tree::*;
 
 pub const ROOT_ID: NodeId = 0xffff_ffff_ffff_fffe;
 
@@ -88,7 +88,7 @@ pub struct Ui<'a, M> {
     access: &'a mut FastMap<NodeId, AccessInfo>,
     capture: &'a mut Option<NodeId>,
     bindings: &'a mut Vec<(NodeId, BoundValue)>,
-    motions: &'a mut Vec<(u64, crate::anim::Spring)>,
+    motions: &'a mut Vec<(u64, irui_core::anim::Spring)>,
     focus: &'a mut Option<NodeId>,
     focusables: &'a mut Vec<NodeId>,
     memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
@@ -97,7 +97,7 @@ pub struct Ui<'a, M> {
     memo_misses: &'a mut u64,
     stack: Vec<usize>,
     next_key: Option<u64>,
-    next_motion: Option<(u64, crate::anim::Spring)>,
+    next_motion: Option<(u64, irui_core::anim::Spring)>,
     context: &'a Option<Box<dyn std::any::Any + Send>>,
     pub pending: Vec<M>,
     /// Node ids whose paint must be damaged this frame even if their
@@ -116,7 +116,7 @@ impl<'a, M> Ui<'a, M> {
         access: &'a mut FastMap<NodeId, AccessInfo>,
         capture: &'a mut Option<NodeId>,
         bindings: &'a mut Vec<(NodeId, BoundValue)>,
-        motions: &'a mut Vec<(u64, crate::anim::Spring)>,
+        motions: &'a mut Vec<(u64, irui_core::anim::Spring)>,
         context: &'a Option<Box<dyn std::any::Any + Send>>,
         focus: &'a mut Option<NodeId>,
         focusables: &'a mut Vec<NodeId>,
@@ -175,7 +175,7 @@ impl<'a, M> Ui<'a, M> {
     /// spring (blit-style motion): layout still solves the target rect each
     /// frame; the springs (fixed 1/60 step per frame) interpolate the
     /// rendered rect from last frame's. First sight of a key snaps to target.
-    pub fn motion(&mut self, key: u64, spring: crate::anim::Spring) {
+    pub fn motion(&mut self, key: u64, spring: irui_core::anim::Spring) {
         self.next_motion = Some((key, spring));
     }
 
@@ -701,7 +701,7 @@ impl<'a, M> Ui<'a, M> {
     #[track_caller]
     pub fn text_rope_editor(
         &mut self,
-        ed: &mut crate::rope_editor::RopeEditor,
+        ed: &mut irui_layout::rope_editor::RopeEditor,
         placeholder: &str,
         style: Style,
     ) -> bool {
@@ -916,9 +916,9 @@ pub struct App<P: Program> {
     file_dialog: Option<Box<dyn FileDialog>>, // set via set_file_dialog (feature `file-dialog` impl)
     flight: std::collections::VecDeque<FlightRecord>, // ring, capped at FLIGHT_CAPACITY
     bindings: Vec<(NodeId, BoundValue)>,      // rebuilt by view each frame; applied before hashing
-    motions_pending: Vec<(u64, crate::anim::Spring)>,
-    executor: crate::executor::Executor,
-    motion_states: FastMap<u64, [crate::anim::Spring; 4]>,
+    motions_pending: Vec<(u64, irui_core::anim::Spring)>,
+    executor: irui_core::executor::Executor,
+    motion_states: FastMap<u64, [irui_core::anim::Spring; 4]>,
     pending_force: Vec<NodeId>,
     last_damage: Vec<Rect>,
     context: Option<Box<dyn std::any::Any + Send>>,
@@ -974,7 +974,7 @@ impl<P: Program> App<P> {
             flight: std::collections::VecDeque::new(),
             bindings: Vec::new(),
             motions_pending: Vec::new(),
-            executor: crate::executor::Executor::new(),
+            executor: irui_core::executor::Executor::new(),
             motion_states: FastMap::default(),
             pending_force: Vec::new(),
             last_damage: Vec::new(),
@@ -1041,10 +1041,10 @@ impl<P: Program> App<P> {
         &mut self,
         name: impl Into<String>,
         f: impl FnMut() -> bool + 'static,
-    ) -> crate::executor::TaskId {
+    ) -> irui_core::executor::TaskId {
         self.executor.spawn(name, f)
     }
-    pub fn executor(&self) -> &crate::executor::Executor {
+    pub fn executor(&self) -> &irui_core::executor::Executor {
         &self.executor
     }
     /// Set keyboard focus by node id (platform adapters / assistive tech).
@@ -1282,7 +1282,7 @@ impl<P: Program> App<P> {
         self.new_hashes.clear();
         self.new_info.clear();
         #[cfg(feature = "taffy-layout")]
-        crate::tree::arrange_taffy(
+        irui_layout::taffy_layout::arrange_taffy(
             &self.arena,
             &self.interner,
             &mut self.text_cache,
@@ -1320,7 +1320,7 @@ impl<P: Program> App<P> {
             let pending = std::mem::take(&mut self.motions_pending);
             for (id, key, target) in targets {
                 let springs = self.motion_states.entry(key).or_insert_with(|| {
-                    let mk = |v: f64| crate::anim::Spring {
+                    let mk = |v: f64| irui_core::anim::Spring {
                         x: v,
                         v: 0.0,
                         target: v,
@@ -1430,7 +1430,7 @@ impl<P: Program> App<P> {
             std::mem::swap(&mut self.prev_ranges, &mut self.rec_ranges);
             self.scene.clear();
             self.rec_ranges.clear();
-            let prev = crate::tree::PrevScene {
+            let prev = irui_core::tree::PrevScene {
                 subtree_hashes: &self.prev_subtree,
                 rects: &self.retained.rects,
                 items_flat: &self.prev_flat,
@@ -1441,7 +1441,7 @@ impl<P: Program> App<P> {
             } else {
                 Some(&prev)
             };
-            crate::tree::build_scene_persistent(
+            irui_core::tree::build_scene_persistent(
                 &self.arena,
                 root,
                 &self.new_rects,

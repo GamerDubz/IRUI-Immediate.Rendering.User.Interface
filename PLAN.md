@@ -61,10 +61,27 @@ Slice 2 steps:
   clippy `-D warnings`, `fmt --check`, hook self-check, `counter` +
   `dashboard` run — all green.
 
-Remaining P1.1 slices (in order): extract `irui-frontends` (`ui.rs`,
-`extend.rs`; `input.rs`/`FrameInput` cycle resolved there), split
-`gpu.rs` into renderer-vs-runner and extract `irui-backend-gpu` /
-`irui-backend-cpu`. P1.1 is ✅ only when all Phase-1 members exist.
+Slice 3 steps:
+- [x] Create `crates/irui-frontends` (`ui`, `extend`, `input` moved;
+  `FrameInput` lives in `ui`, so `input` sits beside it — the cycle is
+  resolved by construction, no type moves). `crate::` rewrites in the
+  moved files: core/layout items → `irui_core::`/`irui_layout::`,
+  `crate::ui`/`crate::VERSION` unchanged (the crate defines its own
+  `VERSION`, kept in lockstep at 0.1.0).
+- [x] Facade features forward (`rope`/`taffy-layout`/`persistent-arena`
+  now also enable the frontends features of the same name; `accesskit`
+  keeps its facade dep because `gpu.rs` matches on `accesskit::Action`;
+  `ui-events` dep moved to frontends). Public paths unchanged via
+  module re-exports.
+- [x] Gates, just run: `--workspace` default, `-p irui` window +
+  shaped-text, `--workspace --all-features` (every block `ok`, exit 0),
+  clippy `-D warnings`, `fmt --check`, hook self-check, `counter` +
+  `dashboard` run, `cargo tree -p irui-frontends` shows only
+  core+layout by default — all green.
+
+Remaining P1.1 slice (last): split `gpu.rs` into renderer-vs-runner and
+extract `irui-backend-gpu` / `irui-backend-cpu`. P1.1 is ✅ only when
+all Phase-1 members exist.
 
 Out of scope: `no_std` (P1.2), `irui-layout`/`irui-frontends`/
 backend crates, any behaviour change, new dependencies.

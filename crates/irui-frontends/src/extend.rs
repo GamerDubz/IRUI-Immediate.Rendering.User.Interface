@@ -24,8 +24,8 @@ use crate::ui::{Program, Ui};
 /// (feature `accesskit`). The winit runner can build its platform tree from
 /// `App::accessibility()` + this mapping.
 #[cfg(feature = "accesskit")]
-pub fn to_accesskit_node(info: &crate::tree::AccessInfo) -> accesskit::Node {
-    use crate::tree::AccessRole;
+pub fn to_accesskit_node(info: &irui_core::tree::AccessInfo) -> accesskit::Node {
+    use irui_core::tree::AccessRole;
     let mut node = accesskit::Node::default();
     node.set_role(match info.role {
         AccessRole::Button => accesskit::Role::Button,
@@ -50,7 +50,7 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
     let mut node_by_id: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
     let mut focused = root_id;
     for n in &nodes {
-        let mut node = to_accesskit_node(&crate::tree::AccessInfo {
+        let mut node = to_accesskit_node(&irui_core::tree::AccessInfo {
             role: n.role,
             label: n.label.clone(),
         });
@@ -122,7 +122,7 @@ pub fn build_accesskit_tree<P: Program>(
     let pairs = nodes
         .iter()
         .map(|n| {
-            let mut node = to_accesskit_node(&crate::tree::AccessInfo {
+            let mut node = to_accesskit_node(&irui_core::tree::AccessInfo {
                 role: n.role,
                 label: n.label.clone(),
             });
@@ -192,8 +192,8 @@ impl<T: ViewProgram> Program for ViewProgramApp<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::*;
     use crate::ui::{App, FrameInput};
+    use irui_core::core::*;
 
     struct Counter {
         n: i32,

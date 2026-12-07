@@ -104,20 +104,22 @@ pub fn compiled_features() -> Vec<&'static str> {
 
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
-pub mod extend;
 #[cfg(feature = "file-dialog")]
 pub mod file_dialog;
 #[cfg(feature = "window")]
 pub mod gpu;
-#[cfg(feature = "ui-events")]
-pub mod input;
 #[cfg(feature = "tiny-skia")]
 pub mod tiny_skia_backend;
-pub mod ui;
 
 // Layer 2 (ROADMAP P1.1 slice 1): moved to the `irui-core` workspace
 // member, re-exported here so every public path is unchanged.
 pub use irui_core::{anim, core, executor, geom, render};
+
+// Layer 1 (ROADMAP P1.1 slice 3): immediate/Elm front-end in
+// `irui-frontends` (`input` carries the FrameInput cycle with it).
+#[cfg(feature = "ui-events")]
+pub use irui_frontends::input;
+pub use irui_frontends::{extend, ui};
 
 // Layer 3 (ROADMAP P1.1 slice 2): solver plugins in `irui-layout`.
 #[cfg(feature = "parley-text")]
@@ -141,9 +143,6 @@ pub mod vello_gpu_backend;
 
 #[cfg(feature = "clipboard")]
 pub use clipboard::ArboardClipboard;
-#[cfg(feature = "accesskit")]
-pub use extend::{build_accesskit_tree, build_accesskit_tree_update, to_accesskit_node};
-pub use extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, ViewProgramApp};
 #[cfg(feature = "file-dialog")]
 pub use file_dialog::RfdFileDialog;
 #[cfg(feature = "softbuffer")]
@@ -153,8 +152,6 @@ pub use gpu::run_windowed_cpu;
 pub use gpu::FusionWake;
 #[cfg(feature = "window")]
 pub use gpu::{run_windowed, IruiWake, WgpuRenderer};
-#[cfg(feature = "ui-events")]
-pub use input::UiEventsInput;
 pub use irui_core::anim::{Easing, Keyframes, Spring};
 pub use irui_core::core::GlyphImage;
 pub use irui_core::core::{
@@ -175,6 +172,16 @@ pub use irui_core::tree::{
 };
 #[cfg(feature = "persistent-arena")]
 pub use irui_core::tree::{build_scene_persistent, PrevScene};
+#[cfg(feature = "accesskit")]
+pub use irui_frontends::extend::{
+    build_accesskit_tree, build_accesskit_tree_update, to_accesskit_node,
+};
+pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, ViewProgramApp};
+#[cfg(feature = "ui-events")]
+pub use irui_frontends::input::UiEventsInput;
+pub use irui_frontends::ui::{
+    App, BoundValue, FlightRecord, FrameInput, FrameStats, Program, Stats, TestHarness, Ui, ROOT_ID,
+};
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text::ParleyTextSystem;
 #[cfg(feature = "rope")]
@@ -183,9 +190,6 @@ pub use irui_layout::rope_editor::RopeEditor;
 pub use irui_layout::shaping::CosmicTextSystem;
 #[cfg(feature = "tiny-skia")]
 pub use tiny_skia_backend::TinySkiaDevice;
-pub use ui::{
-    App, BoundValue, FlightRecord, FrameInput, FrameStats, Program, Stats, TestHarness, Ui, ROOT_ID,
-};
 #[cfg(feature = "vello-cpu")]
 pub use vello_backend::VelloCpuDevice;
 #[cfg(feature = "vello")]

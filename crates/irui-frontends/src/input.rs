@@ -4,8 +4,8 @@
 //! `FrameInput` (same normalized shape). Pointer position/button state
 //! persists across takes; click edges are consumed per take.
 
-use crate::core::Point;
 use crate::ui::FrameInput;
+use irui_core::core::Point;
 use ui_events::pointer::{PointerButton, PointerEvent};
 
 #[derive(Debug, Default)]

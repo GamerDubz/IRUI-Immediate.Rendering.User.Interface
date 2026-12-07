@@ -1414,6 +1414,7 @@ dependencies = [
  "accesskit_winit",
  "arboard",
  "irui-core",
+ "irui-frontends",
  "irui-layout",
  "kurbo",
  "pollster",
@@ -1421,7 +1422,6 @@ dependencies = [
  "serde_json",
  "softbuffer",
  "tiny-skia 0.12.0",
- "ui-events",
  "ui-events-winit",
  "vello",
  "vello_cpu",
@@ -1432,6 +1432,16 @@ dependencies = [
 [[package]]
 name = "irui-core"
 version = "0.1.0"
+
+[[package]]
+name = "irui-frontends"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "irui-core",
+ "irui-layout",
+ "ui-events",
+]
 
 [[package]]
 name = "irui-layout"

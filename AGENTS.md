@@ -67,7 +67,7 @@ Claude Code tooling in `.claude/`:
    `damage_key()` is the repaint-request protocol (mixed into own-hash),
    pointer capture delivers drags outside the rect until release, and
    `accessibility()` should be implemented for interactive widgets.
-7. **Internal maps use `FastMap`** (FxHash-style, `src/core.rs`) — SipHash on
+7. **Internal maps use `FastMap`** (FxHash-style, `crates/irui-core/src/core.rs`) — SipHash on
    integer keys was measured in the hot path. Not for untrusted input.
 
 ## Where things live
@@ -78,8 +78,8 @@ Claude Code tooling in `.claude/`:
 | Element tree, flex layout + cache, diff/damage, scene build, `CustomWidget` | `crates/irui-core/src/tree.rs` |
 | Scene items, batching, `GpuDevice`, CPU rasterizer (+5×7 font) | `crates/irui-core/src/render.rs` |
 | Animation springs/easing, task executor | `crates/irui-core/src/anim.rs`, `executor.rs` |
-| `Ui` + widgets, `Program`, `App` frame pipeline, stats | `src/ui.rs` |
-| App-shape adapters (`ImmediateApp`, `ViewProgram`) | `src/extend.rs` |
+| `Ui` + widgets, `Program`, `App` frame pipeline, stats | `crates/irui-frontends/src/ui.rs` |
+| App-shape adapters (`ImmediateApp`, `ViewProgram`), AccessKit builders, normalized input | `crates/irui-frontends/src/extend.rs`, `input.rs` |
 | cosmic-text shaping, parley measurement, ropey buffer, taffy solver | `crates/irui-layout/src/shaping.rs`, `parley_text.rs`, `rope_editor.rs`, `taffy_layout.rs` |
 | wgpu renderer + winit runner, signal wakeup user-event | `src/gpu.rs` (feature `window`) |
 
