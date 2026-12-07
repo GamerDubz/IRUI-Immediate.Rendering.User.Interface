@@ -95,6 +95,29 @@ fn elm_counter_click_and_message_flow() {
 }
 
 #[test]
+fn skipped_layout_and_paint_still_run_the_view() {
+    struct ViewCounter;
+    impl Program for ViewCounter {
+        type Model = usize;
+        type Msg = ();
+
+        fn update(_: &mut usize, _: ()) {}
+
+        fn view(count: &mut usize, ui: &mut Ui<'_, ()>) {
+            *count += 1;
+            ui.label("unchanged");
+        }
+    }
+
+    let mut app = App::<ViewCounter>::new(0, Size::new(200.0, 100.0));
+    assert!(!app.frame(&FrameInput::default()).skipped);
+    for count in 2..=4 {
+        assert!(app.frame(&FrameInput::default()).skipped);
+        assert_eq!(app.model, count);
+    }
+}
+
+#[test]
 fn unchanged_frame_is_skipped_and_signal_change_forces_repaint() {
     let mut app = App::<CounterApp>::new(
         Counter {
@@ -757,6 +780,129 @@ fn text_editor_cursor_ime_and_keys() {
 }
 
 // ------------------------------------------------------------- focus + memo
+
+#[test]
+fn ime_preedit_and_commit_follow_focus_between_text_fields() {
+    struct Form;
+    impl Program for Form {
+        type Model = (TextEditor, String);
+        type Msg = ();
+
+        fn update(_: &mut Self::Model, _: ()) {}
+
+        fn view(model: &mut Self::Model, ui: &mut Ui<'_, ()>) {
+            ui.key(1);
+            ui.text_editor(&mut model.0, "first", Style::default());
+            ui.key(2);
+            ui.text_area(&mut model.1, "second", Style::default());
+        }
+    }
+
+    let mut app = App::<Form>::new(
+        (TextEditor::new("aé".into()), String::new()),
+        Size::new(240.0, 160.0),
+    );
+    app.model.0.cursor = 1;
+    app.frame(&FrameInput::default());
+    let composition = FrameInput {
+        ime_composition: Some("水".into()),
+        ..FrameInput::default()
+    };
+    app.frame(&composition);
+    assert!(app.find_rect("a水é").is_some());
+    assert!(app.find_rect("second").is_some());
+    assert_eq!(
+        app.model.0,
+        TextEditor {
+            text: "aé".into(),
+            cursor: 1
+        }
+    );
+
+    app.frame(&FrameInput {
+        key: Some(KeyAction::Tab),
+        ..composition
+    });
+    let second = app.find_rect("水").unwrap();
+    assert!(app.find_rect("aé").is_some());
+    assert!(app.model.1.is_empty());
+
+    app.frame(&FrameInput {
+        key: Some(KeyAction::BackTab),
+        mouse: Some(Point::new(
+            second.x + second.w / 2.0,
+            second.y + second.h / 2.0,
+        )),
+        click_edge: true,
+        ime_commit: Some("水".into()),
+        ..FrameInput::default()
+    });
+    assert_eq!(app.model.0.text, "aé");
+    assert_eq!(app.model.1, "水");
+}
+
+#[test]
+fn direct_ui_resolves_click_and_commit_from_previous_focusables() {
+    let mut arena = Arena::default();
+    let mut interner = Interner::new();
+    let mut previous_rects = FastMap::default();
+    let mut focus = None;
+    let mut focusables = Vec::new();
+    let mut first = String::new();
+    let mut second = String::new();
+
+    for input in [
+        FrameInput::default(),
+        FrameInput {
+            mouse: Some(Point::new(75.0, 10.0)),
+            click_edge: true,
+            ime_commit: Some("水".into()),
+            ..FrameInput::default()
+        },
+    ] {
+        arena.reset();
+        let root = arena.alloc(Node::new(1, Kind::Container));
+        let mut customs = WidgetRegistry::default();
+        let mut access = FastMap::default();
+        let mut capture = None;
+        let mut bindings = Vec::new();
+        let mut motions = Vec::new();
+        let mut memo_templates = FastMap::default();
+        let mut memo_hits = 0;
+        let mut memo_misses = 0;
+        let mut ui = Ui::<()>::new(
+            &mut arena,
+            &mut interner,
+            &previous_rects,
+            &input,
+            &mut customs,
+            &mut access,
+            &mut capture,
+            &mut bindings,
+            &mut motions,
+            &None,
+            &mut focus,
+            &mut focusables,
+            &mut memo_templates,
+            &mut memo_hits,
+            &mut memo_misses,
+            root,
+        );
+        ui.key(1);
+        ui.text_input(&mut first, "", Style::default());
+        ui.key(2);
+        ui.text_input(&mut second, "", Style::default());
+        if !input.click_edge {
+            for (index, id) in focusables.iter().enumerate() {
+                previous_rects.insert(*id, Rect::new(index as f32 * 50.0, 0.0, 50.0, 20.0));
+            }
+        }
+    }
+    assert_eq!(first, "");
+    assert_eq!(second, "水");
+    assert_eq!(focusables.len(), 2);
+    assert_eq!(focus, Some(focusables[1]));
+}
 
 #[test]
 fn focus_routes_editing_and_tab_cycles() {

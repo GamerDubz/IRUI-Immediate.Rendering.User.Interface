@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]  # .claude/hooks/ -> repo root
-TOOLCHAIN = "stable-x86_64-pc-windows-msvc"  # default gnullvm has no linker (AGENTS.md)
+TOOLCHAIN = "stable-x86_64-pc-windows-msvc" if sys.platform == "win32" else "stable"
 RUSTFMT_TIMEOUT_SECONDS = 30
 
 

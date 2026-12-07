@@ -28,7 +28,7 @@ Snapshot: **2026-12-07**, checked against [main at `7202815`](https://github.com
 | cosmic-text / swash / Parley / Fontique / ropey | Dependencies | Optional shaping/rasterization, alternate layout/measurement, and rope-backed editor storage. | [Layout manifest](crates/irui-layout/Cargo.toml), [features](Cargo.toml) |
 | Taffy / ui-events / ui-events-winit | Dependencies | Optional flex/grid/block layout and normalized input. IRUI's built-in layout remains the default. | [Architecture](ARCHITECTURE.md), [features](Cargo.toml) |
 | AccessKit / accesskit-winit / arboard / crossterm / rfd / Serde JSON | Dependencies | Optional accessibility, clipboard, terminal, native file dialogs and CLI/MCP JSON. | [Features](Cargo.toml) |
-| Freya / Dioxus / Blitz / Snow UI / GPUI-CE / gpui-component / Cushy / Tessera / zgx / rui / Rosace / Teksilo / egui_dock / egui_plot / embedded-graphics / Bevy UI / Fyrox / macroquad | Survey | Tracked as possible frontend, widget, layout, rendering or tooling references. No full integration implied. | [Ecosystem mapping](ARCHITECTURE.md#ecosystem-mapping-adopted--compatible--deferred--rejected) |
+| Freya / Dioxus / Blitz / Snow UI / GPUI-CE / gpui-component / Cushy / Tessera / zgx / rui / Rosace / Teksilo / egui_dock / egui_plot / embedded-graphics / Bevy UI / Fyrox / macroquad | Survey | Tracked as possible frontend, widget, layout, rendering or tooling references. | [Extension seams](docs/adr/0003-three-seams-not-semantic-adapters.md) |
 
 ## What is not done
 
@@ -43,5 +43,3 @@ Dates here are the last status check, not promised delivery. A **trigger** says 
 | GPUI benchmark dependency cleanup | Standalone pins and patches remain · 2026-12-07 | [GPUI benchmark notes](compare-bench/gpui-list/README.md), [dependency triage](docs/dependency-triage.md) | When compatible upstream releases replace the local patches/pins. | Update one path at a time; run the locked build, dependency tests and viewport preflight. Check the live dependency graph before claiming a scanner finding is resolved. |
 | Full glyph runs and color emoji | Deferred · 2026-12-07 | [Architecture](ARCHITECTURE.md) | When a target app needs it; separate from the bounded mask atlas. | Fixtures for contextual shaping, bidi, font fallback and color rendering across CPU and GPU. |
 | Native OS projector and later shells | First Win32 slice landed · 2026-12-07 | [Roadmap P3](ROADMAP.md#phase-3--specialised-shells-archetypes-2-3-4-5-6-8) | Finish P3.2 before treating later shells as delivered. | Check native inputs, IME, menus and actual macOS/GTK host behavior. Follow the roadmap gates for bare-metal, HTML/CSS, CAD/docking, XR and trigger-based LiveView/FFI. |
-
-When updating a row, record the date, link the exact PR/commit or benchmark, and state the next verification gate. Keep proposed ideas and unverified results separate from shipped code. Use [PERF.md](PERF.md) for timings rather than duplicating them here.

@@ -30,8 +30,7 @@ def edit_manifest(old: str, new: str) -> int:
 
 def main() -> None:
     manifest = MANIFEST.read_text(encoding="utf-8")
-    anchor = 'wgpu = { version = "30", optional = true }'
-    assert anchor in manifest, "test anchor missing from Cargo.toml; update the test"
+    anchor = "[dependencies]"
 
     assert edit_manifest(anchor, anchor + '\nserde = { version = "1", optional = true }') == 0
     assert edit_manifest(anchor, anchor + '\nserde = "1"') == 2, "non-optional dep must be blocked"
@@ -41,6 +40,34 @@ def main() -> None:
         "dev-dependencies may be non-optional"
     )
     assert guard("Write", {"file_path": str(MANIFEST), "content": manifest + '\n[dependencies.foo]\nversion = "1"\n'}) == 2
+    assert edit_manifest(
+        anchor, anchor + '\nrenamed = { package = "iced", version = "1", optional = true }'
+    ) == 2
+    assert edit_manifest(
+        'irui-core = { path = "crates/irui-core", version = "0.1.0" }',
+        'irui-core = { package = "serde", version = "1" }',
+    ) == 2
+    core = ROOT / "crates" / "irui-core" / "Cargo.toml"
+    assert guard("Write", {
+        "file_path": str(core),
+        "content": core.read_text(encoding="utf-8")
+        + '\n[target.\'cfg(windows)\'.dev-dependencies]\nfoo = "1"\n',
+    }) == 2, "core is dependency-free in every target and build mode"
+    backend = ROOT / "crates" / "irui-backend-cpu" / "Cargo.toml"
+    assert guard("Write", {
+        "file_path": str(backend),
+        "content": backend.read_text(encoding="utf-8")
+        + '\n[target.\'cfg(windows)\'.dependencies]\nui = { package = "eframe", version = "1" }\n',
+    }) == 2
+    implicit_member = run("guard_dependencies.py", {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": str(backend),
+            "content": backend.read_text(encoding="utf-8")
+            + '\n[target.\'cfg(windows)\'.dev-dependencies]\nhelper = { path = "../helper" }\n',
+        },
+    })
+    assert implicit_member.returncode == 2 and "workspace.members" in implicit_member.stderr
     assert guard("Edit", {"file_path": str(ROOT / "Cargo.lock"), "old_string": "a", "new_string": "b"}) == 2
     assert guard("Edit", {"file_path": str(ROOT / "compare-bench" / "Cargo.toml"), "old_string": "a", "new_string": "egui = \"1\""}) == 0
     assert guard("Write", {"file_path": str(ROOT / "README.md"), "content": "egui = \"1\""}) == 0

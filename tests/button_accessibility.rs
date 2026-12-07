@@ -81,6 +81,28 @@ fn disabled_button_keeps_its_role_and_id_but_blocks_all_activation() {
 }
 
 #[test]
+fn clicking_a_newly_disabled_button_keeps_focus_in_the_previous_field() {
+    let mut h = TestHarness::<Form>::new(
+        Model {
+            enabled: true,
+            ..Model::default()
+        },
+        Size::new(300.0, 240.0),
+    );
+    assert!(h.click_role(AccessRole::TextInput, "Other"));
+    let focused = h.focused_access().unwrap().id;
+
+    h.app.model.enabled = false;
+    assert!(h.click_text("Save"));
+    assert_eq!(h.focused_access().unwrap().id, focused);
+    assert_eq!(h.app.model.saves, 0);
+
+    h.type_text("second field");
+    assert_eq!(h.app.model.second, "second field");
+    assert!(h.app.model.draft.is_empty());
+}
+
+#[test]
 fn role_clicks_keep_pointer_behavior_for_existing_controls() {
     let mut h = TestHarness::<Form>::new(Model::default(), Size::new(300.0, 240.0));
     assert!(h.click_role(AccessRole::TextInput, "Other"));

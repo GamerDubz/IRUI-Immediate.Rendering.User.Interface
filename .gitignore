@@ -3,3 +3,4 @@
 /compare-bench/fastframe-list/target
 *.ppm
 *.png
+__pycache__/
