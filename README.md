@@ -76,7 +76,7 @@ to match your directory layout:
 
 ```toml
 [dependencies]
-irui = { path = "../IRUI-ImmediateRenderingUserInterface" }
+irui = { path = "../IRUI-Immediate.Rendering.User.Interface" }
 ```
 
 Save the following as `src/main.rs` in your project, then run `cargo run`
