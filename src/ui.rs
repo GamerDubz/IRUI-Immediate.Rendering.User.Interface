@@ -1061,6 +1061,7 @@ pub struct App<P: Program> {
     motion_states: FastMap<u64, [crate::anim::Spring; 4]>,
     pending_force: Vec<NodeId>,
     last_damage: Vec<Rect>,
+    ink_damage: InkDamage,
     context: Option<Box<dyn std::any::Any + Send>>,
     focus: Option<NodeId>,
     focusables: Vec<NodeId>, // previous frame's list at frame start (tab cycling), rebuilt by view
@@ -1130,6 +1131,7 @@ impl<P: Program> App<P> {
             motion_states: FastMap::default(),
             pending_force: Vec::new(),
             last_damage: Vec::new(),
+            ink_damage: InkDamage::default(),
             context: None,
             focus: None,
             focusables: Vec::new(),
@@ -1180,6 +1182,7 @@ impl<P: Program> App<P> {
     /// Install a shaping backend (e.g. cosmic-text); forces a full relayout.
     pub fn set_text_system(&mut self, sys: std::rc::Rc<dyn TextSystem>) {
         self.text_cache.set_system(sys);
+        self.ink_damage = InkDamage::default();
         self.layout_cache.clear();
         self.retained = Retained::default();
         self.prev_slots.clear();
@@ -1616,20 +1619,19 @@ impl<P: Program> App<P> {
             self.last_hover = hover_now;
         }
 
-        self.last_damage.clear();
-        self.last_damage.extend_from_slice(&damage.rects);
-        let stats = FrameStats {
+        let mut stats = FrameStats {
             skipped: false,
             nodes: self.arena.alive(),
             items: 0,
             batches: 0,
-            damage_rects: damage.rects.len(),
-            damage_area: damage.bounds().area(),
+            damage_rects: 0,
+            damage_area: 0.0,
             layout_hits: self.layout_cache.hits - hits0,
             layout_misses: self.layout_cache.misses - misses0,
         };
 
-        if damage.is_empty() {
+        let track_ink = !self.renderer.fb.is_empty() && self.text_cache.system().is_some();
+        if damage.is_empty() && (!track_ink || identical) {
             self.stats.paint_skipped_frames += 1;
             // Identical structure: retained remains valid.
             let out = FrameStats {
@@ -1753,6 +1755,21 @@ impl<P: Program> App<P> {
             );
             (false, false)
         };
+        if let Some(sys) = self.text_cache.system().filter(|_| track_ink) {
+            self.ink_damage
+                .update(&self.scene, &self.interner, sys, &mut damage);
+            // CPU paint and presentation target whole pixels; carry that
+            // coverage through even for fractional glyph origins and layout.
+            for r in &mut damage.rects {
+                let (x, y) = (r.x.floor(), r.y.floor());
+                *r = Rect::new(x, y, r.right().ceil() - x, r.bottom().ceil() - y)
+                    .intersect(viewport_rect);
+            }
+        }
+        self.last_damage.extend_from_slice(&damage.rects);
+        stats.damage_rects = damage.rects.len();
+        stats.damage_area = damage.bounds().area();
+
         if !batches_valid {
             batch_into(&self.scene, &mut self.batches);
         }

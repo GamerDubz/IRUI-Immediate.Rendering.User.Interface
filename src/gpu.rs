@@ -2,12 +2,16 @@
 //! `FrameInput`, and a wgpu renderer consuming the same batched scene as the
 //! CPU rasterizer. Rects are SDF-rounded instanced quads (one shared unit
 //! quad + per-instance data, Glacex-style), text samples a glyph atlas
-//! built from the built-in 5×7 font, batches are honoured as draw ranges.
+//! backed by a built-in 5×7 font or an on-demand Unicode coverage cache.
 
 use crate::core::*;
 use crate::render::*;
 use crate::ui::{App, FrameInput, Program};
 use std::sync::Arc;
+
+#[cfg(feature = "shaped-text")]
+#[path = "gpu/glyph_atlas.rs"]
+mod glyph_atlas;
 
 const SHADER: &str = r#"
 struct Uniforms { viewport: vec2<f32> };
@@ -53,7 +57,7 @@ fn sd_round_box(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
 fn fs(f: VsOut) -> @location(0) vec4<f32> {
     if f.radius_kind.y > 0.5 {
         let tex = textureSample(atlas, samp, f.uv);
-        return vec4<f32>(f.color.rgb, f.color.a * tex.a);
+        return vec4<f32>(f.color.rgb, f.color.a * tex.r);
     }
     let half = f.rect.zw * 0.5;
     let center = f.rect.xy + half;
@@ -142,7 +146,7 @@ fn push_quad(
 const ATLAS_W: u32 = 512;
 const ATLAS_H: u32 = 7;
 
-/// One glyph in the shaped atlas (rasterized at 32px, scaled per draw).
+/// Coverage and layout metrics of a packed glyph.
 #[derive(Debug, Clone, Copy)]
 pub struct AtlasGlyph {
     pub u0: f32,
@@ -156,13 +160,107 @@ pub struct AtlasGlyph {
     pub advance: f32,
 }
 
+fn valid_mask(g: &GlyphImage) -> bool {
+    g.advance.is_finite()
+        && g.advance >= 0.0
+        && (g.width as usize).checked_mul(g.height as usize) == Some(g.alpha.len())
+}
+
+fn glyph_placement(size: [u32; 2], x: u32, y: u32, g: &GlyphImage) -> AtlasGlyph {
+    let [w, h] = size.map(|n| n as f32);
+    AtlasGlyph {
+        u0: x as f32 / w,
+        v0: y as f32 / h,
+        u1: (x + g.width) as f32 / w,
+        v1: (y + g.height) as f32 / h,
+        left: g.left as f32,
+        top: g.top as f32,
+        w: g.width as f32,
+        h: g.height as f32,
+        advance: g.advance,
+    }
+}
+
+fn bitmap_mask(w: u32, h: u32) -> Vec<u8> {
+    let mut pixels = vec![0; (w * h) as usize];
+    for (i, ch) in (' '..='~').enumerate() {
+        if let Some(rows) = glyph_rows(ch) {
+            for (y, row) in rows.iter().enumerate() {
+                for x in 0..5 {
+                    pixels[y * w as usize + i * 5 + x] =
+                        if row & (1 << (4 - x)) == 0 { 0 } else { 255 };
+                }
+            }
+        }
+    }
+    pixels
+}
+
+fn write_mask(pixels: &mut [u8], stride: u32, x: u32, y: u32, g: &GlyphImage) {
+    if g.width == 0 || g.height == 0 {
+        return;
+    }
+    for (row, src) in g.alpha.chunks_exact(g.width as usize).enumerate() {
+        let dst = (y as usize + row) * stride as usize + x as usize;
+        pixels[dst..dst + src.len()].copy_from_slice(src);
+    }
+}
+
+fn create_mask_texture(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("irui-glyph-mask"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn upload_mask(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    [x, y]: [u32; 2],
+    [width, height]: [u32; 2],
+    stride: u32,
+    pixels: &[u8],
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        &pixels[(y * stride + x) as usize..],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(stride),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 fn build_instances(
+    insts: &mut Vec<InstanceData>,
     items: &[DisplayItem],
     interner: &Interner,
     linearize: bool,
-    shaped: Option<&std::collections::HashMap<char, AtlasGlyph>>,
-) -> Vec<InstanceData> {
-    let mut insts = Vec::with_capacity(items.len());
+    bitmap_size: [u32; 2],
+    pixel_aligned: bool,
+    mut lookup: impl FnMut(char, f32) -> Option<AtlasGlyph>,
+) {
     for item in items {
         match item {
             DisplayItem::Rect {
@@ -172,7 +270,7 @@ fn build_instances(
                 border,
             } => {
                 push_quad(
-                    &mut insts,
+                    insts,
                     *rect,
                     [0.0, 0.0],
                     [0.0, 0.0],
@@ -189,63 +287,66 @@ fn build_instances(
                         Rect::new(rect.x, rect.y, t, rect.h),
                         Rect::new(rect.right() - t, rect.y, t, rect.h),
                     ] {
-                        push_quad(
-                            &mut insts,
-                            br,
-                            [0.0, 0.0],
-                            [0.0, 0.0],
-                            *bc,
-                            0.0,
-                            0.0,
-                            linearize,
-                        );
+                        push_quad(insts, br, [0.0, 0.0], [0.0, 0.0], *bc, 0.0, 0.0, linearize);
                     }
                 }
             }
             DisplayItem::Text(t) => {
-                let s = interner.resolve(t.text);
-                let visual = visual_order(s);
                 let line_h = t.size * 1.25;
+                if !line_h.is_finite() || line_h <= 0.0 || t.color.a == 0 {
+                    continue;
+                }
+                let visual = visual_order(interner.resolve(t.text));
                 let mut x = t.origin.x;
                 for ch in visual.chars() {
-                    if let Some(ag) = shaped.and_then(|m| m.get(&ch)) {
-                        let scale = t.size / 32.0;
+                    if let Some(ag) = lookup(ch, t.size) {
                         let baseline = t.origin.y + t.size * 0.9;
-                        push_quad(
-                            &mut insts,
-                            Rect::new(
-                                x + ag.left * scale,
-                                baseline - ag.top * scale,
-                                ag.w * scale,
-                                ag.h * scale,
-                            ),
-                            [ag.u0, ag.v0],
-                            [ag.u1 - ag.u0, ag.v1 - ag.v0],
-                            t.color,
-                            0.0,
-                            1.0,
-                            linearize,
-                        );
-                        x += ag.advance * scale;
+                        let mut gx = x + ag.left;
+                        let mut gy = baseline - ag.top;
+                        if pixel_aligned {
+                            // CPU places one texel per pixel, clipping before
+                            // truncation. Flooring also handles negative bearings.
+                            gx = gx.floor();
+                            gy = gy.floor();
+                        }
+                        if ag.w > 0.0 && ag.h > 0.0 {
+                            push_quad(
+                                insts,
+                                Rect::new(gx, gy, ag.w, ag.h),
+                                [ag.u0, ag.v0],
+                                [ag.u1 - ag.u0, ag.v1 - ag.v0],
+                                t.color,
+                                0.0,
+                                1.0,
+                                linearize,
+                            );
+                        }
+                        x += ag.advance;
                         continue;
                     }
                     let adv = char_advance(ch, t.size);
-                    if let Some(rows) = glyph_rows(ch) {
-                        let _ = rows;
+                    if ch == ' ' {
+                        x += adv;
+                        continue;
+                    }
+                    if (' '..='~').contains(&ch) {
                         let idx = (ch as u32) - 32;
-                        let u0 = idx as f32 * 5.0 / ATLAS_W as f32;
+                        let u0 = idx as f32 * 5.0 / bitmap_size[0] as f32;
                         let qw = adv * 0.85;
                         push_quad(
-                            &mut insts,
+                            insts,
                             Rect::new(x, t.origin.y, qw, line_h),
                             [u0, 0.0],
-                            [5.0 / ATLAS_W as f32, 1.0],
+                            [
+                                5.0 / bitmap_size[0] as f32,
+                                ATLAS_H as f32 / bitmap_size[1] as f32,
+                            ],
                             t.color,
                             0.0,
                             1.0,
                             linearize,
                         );
-                    } else if ch != ' ' {
+                    } else {
                         // hollow block, matching the CPU fallback shape
                         let br = Rect::new(x, t.origin.y, adv * 0.8, line_h);
                         for edge in [
@@ -255,7 +356,7 @@ fn build_instances(
                             Rect::new(br.right() - 1.0, br.y, 1.0, br.h),
                         ] {
                             push_quad(
-                                &mut insts,
+                                insts,
                                 edge,
                                 [0.0, 0.0],
                                 [0.0, 0.0],
@@ -279,7 +380,7 @@ fn build_instances(
                     60 + ((h >> 16) % 140) as u8,
                 );
                 push_quad(
-                    &mut insts,
+                    insts,
                     *rect,
                     [0.0, 0.0],
                     [0.0, 0.0],
@@ -291,7 +392,6 @@ fn build_instances(
             }
         }
     }
-    insts
 }
 
 fn timestamp_if_supported(adapter: &wgpu::Adapter) -> wgpu::Features {
@@ -341,66 +441,13 @@ pub struct WgpuRenderer {
     last_gpu_us: Option<f64>,
     bind_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    shaped: Option<std::collections::HashMap<char, AtlasGlyph>>,
+    shaped: Option<FastMap<char, AtlasGlyph>>,
+    atlas_size: [u32; 2],
+    #[cfg(feature = "shaped-text")]
+    dynamic: Option<glyph_atlas::DynamicAtlas>,
 }
 
 impl WgpuRenderer {
-    fn make_atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
-        let mut data = vec![0u8; (ATLAS_W * ATLAS_H * 4) as usize];
-        for ci in 0..95u32 {
-            let ch = char::from_u32(ci + 32).unwrap();
-            if let Some(rows) = glyph_rows(ch) {
-                for (row, &bits) in rows.iter().enumerate() {
-                    for col in 0..5u32 {
-                        if bits & (1u8 << (4 - col)) != 0 {
-                            let x = (ci * 5 + col) as usize;
-                            let y = row;
-                            let i = (y * ATLAS_W as usize + x) * 4;
-                            data[i] = 255;
-                            data[i + 1] = 255;
-                            data[i + 2] = 255;
-                            data[i + 3] = 255;
-                        }
-                    }
-                }
-            }
-        }
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("irui-atlas"),
-            size: wgpu::Extent3d {
-                width: ATLAS_W,
-                height: ATLAS_H,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(ATLAS_W * 4),
-                rows_per_image: Some(ATLAS_H),
-            },
-            wgpu::Extent3d {
-                width: ATLAS_W,
-                height: ATLAS_H,
-                depth_or_array_layers: 1,
-            },
-        );
-        tex
-    }
-
     fn finish(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -408,7 +455,15 @@ impl WgpuRenderer {
         viewport: Size,
         adapter_name: String,
     ) -> Self {
-        let atlas = Self::make_atlas(&device, &queue);
+        let atlas = create_mask_texture(&device, [ATLAS_W, ATLAS_H]);
+        upload_mask(
+            &queue,
+            &atlas,
+            [0, 0],
+            [ATLAS_W, ATLAS_H],
+            ATLAS_W,
+            &bitmap_mask(ATLAS_W, ATLAS_H),
+        );
         let atlas_view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -587,101 +642,16 @@ impl WgpuRenderer {
             bind_layout,
             sampler,
             shaped: None,
+            atlas_size: [ATLAS_W, ATLAS_H],
+            #[cfg(feature = "shaped-text")]
+            dynamic: None,
         }
     }
 
-    /// Replace the bitmap atlas with glyphs rasterized by a shaping backend
-    /// (ASCII printable, 32px raster scaled per draw). Returns glyphs installed.
-    pub fn set_text_system(&mut self, sys: &dyn TextSystem) -> usize {
-        const PX: f32 = 32.0;
-        const CELL_W: u32 = 40;
-        const CELL_H: u32 = 48;
-        const COLS: u32 = 16;
-        const ROWS: u32 = 7;
-        const TW: u32 = COLS * CELL_W;
-        const TH: u32 = ROWS * CELL_H;
-        const BASELINE: i32 = 36; // px from cell top
-        let mut data = vec![0u8; (TW * TH * 4) as usize];
-        let mut map = std::collections::HashMap::new();
-        for (i, code) in (32u32..127).enumerate() {
-            let ch = char::from_u32(code).unwrap();
-            let Some(g) = sys.glyph(ch, PX) else { continue };
-            let cell_x = (i as u32 % COLS) * CELL_W;
-            let cell_y = (i as u32 / COLS) * CELL_H;
-            let off_x = g.left.max(0) as u32;
-            let off_y = (BASELINE - g.top).max(0) as u32;
-            if off_x + g.width > CELL_W || off_y + g.height > CELL_H {
-                continue;
-            }
-            for row in 0..g.height {
-                for col in 0..g.width {
-                    let a = g.alpha[(row * g.width + col) as usize];
-                    if a == 0 {
-                        continue;
-                    }
-                    let x = (cell_x + off_x + col) as usize;
-                    let y = (cell_y + off_y + row) as usize;
-                    let idx = (y * TW as usize + x) * 4;
-                    data[idx] = 255;
-                    data[idx + 1] = 255;
-                    data[idx + 2] = 255;
-                    data[idx + 3] = a;
-                }
-            }
-            let u0 = (cell_x + off_x) as f32 / TW as f32;
-            let v0 = (cell_y + off_y) as f32 / TH as f32;
-            map.insert(
-                ch,
-                AtlasGlyph {
-                    u0,
-                    v0,
-                    u1: u0 + g.width as f32 / TW as f32,
-                    v1: v0 + g.height as f32 / TH as f32,
-                    // Bearing relative to glyph origin, adjusted for cell placement.
-                    left: g.left as f32,
-                    top: g.top as f32,
-                    w: g.width as f32,
-                    h: g.height as f32,
-                    advance: g.advance,
-                },
-            );
-        }
-        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("irui-atlas-shaped"),
-            size: wgpu::Extent3d {
-                width: TW,
-                height: TH,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(TW * 4),
-                rows_per_image: Some(TH),
-            },
-            wgpu::Extent3d {
-                width: TW,
-                height: TH,
-                depth_or_array_layers: 1,
-            },
-        );
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    fn bind_atlas(&mut self, atlas: &wgpu::Texture, sampler: &wgpu::Sampler) {
+        let view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
         self.bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("irui-bg-shaped"),
+            label: Some("irui-bg"),
             layout: &self.bind_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -694,13 +664,69 @@ impl WgpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: wgpu::BindingResource::Sampler(sampler),
                 },
             ],
         });
-        let n = map.len();
+    }
+
+    /// Rasterize visible characters on demand at their draw size, keeping a
+    /// bounded coverage atlas. Missing glyphs, oversized masks, and glyphs
+    /// that don't fit in a single frame use the built-in fallback.
+    /// Share the app's text system to match its per-character font metrics.
+    #[cfg(feature = "shaped-text")]
+    pub fn set_dynamic_text_system(&mut self, sys: std::rc::Rc<dyn TextSystem>) {
+        let atlas = glyph_atlas::DynamicAtlas::new(&self.device, &self.queue, sys);
+        let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        self.bind_atlas(&atlas.texture, &sampler);
+        self.atlas_size = glyph_atlas::ATLAS_SIZE;
+        self.shaped = None;
+        self.dynamic = Some(atlas);
+    }
+
+    /// Replace the bitmap atlas with glyphs rasterized by a shaping backend
+    /// (ASCII printable, 32px raster scaled per draw). Returns glyphs installed.
+    pub fn set_text_system(&mut self, sys: &dyn TextSystem) -> usize {
+        const PX: f32 = 32.0;
+        const CELL_W: u32 = 40;
+        const CELL_H: u32 = 48;
+        const COLS: u32 = 16;
+        const TW: u32 = COLS * CELL_W;
+        const TH: u32 = ATLAS_H + 7 * CELL_H;
+        const BASELINE: i32 = 36;
+        let mut data = bitmap_mask(TW, TH);
+        let mut map = FastMap::default();
+        for (i, ch) in (' '..='~').enumerate() {
+            let Some(g) = sys.glyph(ch, PX) else { continue };
+            let off_x = g.left.max(0) as u32;
+            let off_y = BASELINE.saturating_sub(g.top).max(0) as u32;
+            if off_x.saturating_add(g.width) > CELL_W
+                || off_y.saturating_add(g.height) > CELL_H
+                || !valid_mask(&g)
+            {
+                continue;
+            }
+            let x = i as u32 % COLS * CELL_W + off_x;
+            let y = ATLAS_H + i as u32 / COLS * CELL_H + off_y;
+            write_mask(&mut data, TW, x, y, &g);
+            map.insert(ch, glyph_placement([TW, TH], x, y, &g));
+        }
+        let size = [TW, TH];
+        let texture = create_mask_texture(&self.device, size);
+        upload_mask(&self.queue, &texture, [0, 0], size, TW, &data);
+        self.bind_atlas(&texture, &self.sampler.clone());
+        self.atlas_size = size;
+        let count = map.len();
         self.shaped = Some(map);
-        n
+        #[cfg(feature = "shaped-text")]
+        {
+            self.dynamic = None;
+        }
+        count
     }
 
     /// Offscreen renderer (no surface): draws into a texture you can read back.
@@ -848,18 +874,51 @@ impl WgpuRenderer {
         }
     }
 
-    fn draw_into(&mut self, view: &wgpu::TextureView, items: &[DisplayItem], interner: &Interner) {
-        let insts = build_instances(items, interner, self.linearize, self.shaped.as_ref());
-        if insts.is_empty() {
+    fn glyph_instances(
+        &mut self,
+        insts: &mut Vec<InstanceData>,
+        items: &[DisplayItem],
+        interner: &Interner,
+    ) {
+        #[cfg(feature = "shaped-text")]
+        if let Some(atlas) = &mut self.dynamic {
+            atlas.build(insts, items, interner, self.linearize);
+            atlas.upload(&self.queue);
             return;
         }
-        let mut bytes = Vec::with_capacity(insts.len() * 56);
-        for v in &insts {
-            bytes.extend_from_slice(&v.bytes());
+        build_instances(
+            insts,
+            items,
+            interner,
+            self.linearize,
+            self.atlas_size,
+            false,
+            |ch, size| {
+                let mut g = *self.shaped.as_ref()?.get(&ch)?;
+                let scale = size / 32.0;
+                g.left *= scale;
+                g.top *= scale;
+                g.w *= scale;
+                g.h *= scale;
+                g.advance *= scale;
+                Some(g)
+            },
+        );
+    }
+
+    fn draw_into(&mut self, view: &wgpu::TextureView, items: &[DisplayItem], interner: &Interner) {
+        let mut insts = Vec::with_capacity(items.len());
+        self.glyph_instances(&mut insts, items, interner);
+        if !insts.is_empty() {
+            let mut bytes = Vec::with_capacity(insts.len() * 56);
+            for v in &insts {
+                bytes.extend_from_slice(&v.bytes());
+            }
+            self.ensure_vbuf(bytes.len() as u64);
+            self.queue
+                .write_buffer(self.vbuf.as_ref().unwrap(), 0, &bytes);
         }
-        self.ensure_vbuf(bytes.len() as u64);
-        let vbuf = self.vbuf.as_ref().unwrap();
-        self.queue.write_buffer(vbuf, 0, &bytes);
+        let [r, g, b, _] = c4_lin(Color::rgb(20, 20, 26), self.linearize);
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -874,9 +933,9 @@ impl WgpuRenderer {
                     depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 20.0 / 255.0,
-                            g: 20.0 / 255.0,
-                            b: 26.0 / 255.0,
+                            r: r as f64,
+                            g: g as f64,
+                            b: b as f64,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -894,11 +953,13 @@ impl WgpuRenderer {
                 multiview_mask: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.quad_buf.slice(..));
-            pass.set_vertex_buffer(1, vbuf.slice(..));
-            pass.draw(0..6, 0..insts.len() as u32);
+            if !insts.is_empty() {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, self.quad_buf.slice(..));
+                pass.set_vertex_buffer(1, self.vbuf.as_ref().unwrap().slice(..));
+                pass.draw(0..6, 0..insts.len() as u32);
+            }
         }
         let profiling = self.profiling && self.query_set.is_some() && self.query_buf.is_some();
         if profiling {
@@ -1295,6 +1356,16 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
             self.model.take().expect("model set once"),
             Size::new(phys.width as f32, phys.height as f32),
         ));
+        #[cfg(feature = "shaped-text")]
+        {
+            let sys = std::rc::Rc::new(crate::shaping::CosmicTextSystem::new());
+            if let Some(app) = &mut self.app {
+                app.set_text_system(sys.clone());
+            }
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_dynamic_text_system(sys);
+            }
+        }
         #[cfg(feature = "accesskit-winit")]
         {
             if let Some(proxy) = self.proxy.clone() {
@@ -1311,17 +1382,6 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
             window.set_visible(true);
         }
         self.window = Some(window);
-        #[cfg(feature = "shaped-text")]
-        {
-            let sys = std::rc::Rc::new(crate::shaping::CosmicTextSystem::new());
-            if let Some(app) = &mut self.app {
-                app.set_text_system(sys.clone());
-            }
-            if let Some(r) = &mut self.renderer {
-                let n = r.set_text_system(sys.as_ref());
-                println!("irui windowed: shaped atlas installed {n} glyphs");
-            }
-        }
         self.request_redraw();
     }
 
@@ -2160,7 +2220,16 @@ mod tests {
                 color: Color::WHITE,
             }),
         ];
-        let insts = build_instances(&items, &inr, false, None);
+        let mut insts = Vec::new();
+        build_instances(
+            &mut insts,
+            &items,
+            &inr,
+            false,
+            [ATLAS_W, ATLAS_H],
+            false,
+            |_, _| None,
+        );
         // 1 rect + 2 bitmap glyphs = 3 instances (was 18 expanded vertices).
         assert_eq!(insts.len(), 3);
         assert_eq!(insts[0].rect, [0.0, 0.0, 20.0, 20.0]);
