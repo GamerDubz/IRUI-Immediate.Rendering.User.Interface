@@ -44,8 +44,6 @@ pub use core::{
     TextCache, TextEditor, TextSystem,
 };
 pub use executor::{Executor, TaskId};
-#[cfg(feature = "std")]
-pub use render::TerminalDevice;
 pub use render::{batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem};
 pub use tree::{
     arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,

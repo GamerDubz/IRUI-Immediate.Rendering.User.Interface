@@ -1,0 +1,17 @@
+[package]
+name = "irui-backend-tui"
+version = "0.1.0"
+edition = "2021"
+description = "IRUI Layer 4 terminal target: ANSI TerminalDevice with UAX#14 wrapping and a crossterm input runner over the same scene/layout tree."
+license = "MIT OR Apache-2.0"
+
+[features]
+# Crossterm terminal input runner (run_tui). Off by default so the
+# ANSI device alone has no terminal-control deps.
+crossterm = ["dep:crossterm"]
+
+[dependencies]
+irui-core = { path = "../irui-core" }
+irui-frontends = { path = "../irui-frontends" }
+unicode-linebreak = "0.1.5"
+crossterm = { version = "0.29", optional = true }

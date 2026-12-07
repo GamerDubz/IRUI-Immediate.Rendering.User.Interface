@@ -6,27 +6,40 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-### ✅ P2.1 — `kittest` headless runner completion (complete 2026-12-07)
+### ✅ P2.2 — `irui-backend-tui` (crossterm + pixel mode) (complete 2026-12-07)
 
-Audit verdict: `TestHarness` already covered most of the kittest-style
-list (find/click by role+text, type, keys, a11y + layout snapshots).
-Filled the four gaps found, harness-only (no `App`/`FrameInput`
-changes): `drag(from, to)` (press → move → release, mirroring real
-runner frame sequences), `hover(p)`, `focused_access()`,
-`find_all_access(role)`, and `layout_snapshot()` passthrough.
-Regression test `harness_kittest_style_surface` drives a real slider
-drag, focus-after-click + focus-gated typing, and role counts through
-the harness. TESTING.md gained a TestHarness section (and its stale
-pre-workspace paths were fixed). Scroll/wheel was explicitly not a
-gap: it is absent from `FrameInput` and outside the P2.1 list.
+New crate `crates/irui-backend-tui`:
+- `TerminalDevice` + `TermCell` moved out of `irui_core::render`
+  (logic unchanged except wrapping); its core test moved along.
+  Facade keeps `irui::TerminalDevice` at the same path.
+- Text wrapping is now UAX#14 (`unicode-linebreak` 0.1.5,
+  Apache-2.0 — verified in-plan): break-opportunity segments pack
+  into rows, whole segment wraps when it fits a fresh row,
+  hard-split only beyond a full row. Test asserts row-2 addressing.
+- `impl IRUIBackend for TerminalDevice` + trait test.
+- Crossterm runner `run_tui<P>(model)` (feature `crossterm`, facade
+  feature `tui`): raw mode, blocking reads (idle sleeps), Resize →
+  `App::resize` + device resize, Esc/Ctrl-C quit, bracketed paste,
+  mouse click/drag mapping; keyboard nav reuses core `KeyAction`
+  handling unchanged. Pure `event_to_frame` mapping unit-tested
+  (keys/mouse/paste/resize). Example `examples/tui_counter.rs`.
+- `fontdue` evaluated and NOT adopted (verified exists: MIT/Apache/
+  Zlib, no_std — but bitmap + cosmic raster paths already cover
+  pixel text; pixel mode remains backend-cpu's softbuffer runner
+  over the same layout tree, which is the right layering).
 
-Verified (2026-12-07): `--workspace` default, `-p irui` window +
-shaped-text, `--workspace --all-features` (every block `ok`, exit 0),
-clippy `-D warnings`, `fmt --check`, hook self-check. Examples not
-re-run: this slice touches only the harness + docs.
+Verified (2026-12-07): backend-tui tests 5/5 (moved ANSI test, wrap
+test, trait test, 2 mapping tests); `--workspace` default, `-p irui`
+window + shaped-text, `--workspace --all-features` (includes `tui`)
+every block `ok`; clippy `-D warnings`; `fmt --check`; hook
+self-check; wasm32 core check still clean (core shed the terminal
+block). Examples `counter`/`dashboard`/`gpu_smoke` unchanged paths
+green. `run_tui` itself needs a real terminal — not smoke-run
+headlessly (raw mode requires a tty); mapping tests cover the logic.
 
-Next: ⏭ **P2.2** (`irui-backend-tui`: crossterm + pixel mode) in
-ROADMAP.md — its plan gets written into this section when picked up.
+Next: ⏭ **P2.3** (`irui-backend-web` first slice: wasm proof +
+patch protocol) in ROADMAP.md — its plan gets written into this
+section when picked up.
 
 ### Handoff snapshot (for a fresh session)
 

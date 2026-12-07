@@ -15,6 +15,7 @@ members = [
     "crates/irui-frontends",
     "crates/irui-backend-gpu",
     "crates/irui-backend-cpu",
+    "crates/irui-backend-tui",
 ]
 # compare-bench is a standalone crate with its own lockfile and target dir.
 exclude = ["compare-bench"]
@@ -79,6 +80,8 @@ ui-events-winit = [
 vello = ["dep:wgpu", "dep:pollster", "irui-backend-gpu/vello"]
 # tiny-skia CPU backend with damage-scoped repaint.
 tiny-skia = ["irui-backend-cpu/tiny-skia"]
+# Terminal (ANSI/crossterm) runner over the same scene.
+tui = ["irui-backend-tui/crossterm"]
 # M10 prototype: reuse retained scene items for subtrees whose hash+rect are
 # unchanged (persistent arena). Off by default; see PLAN.md M10.
 persistent-arena = ["irui-core/persistent-arena", "irui-frontends/persistent-arena"]
@@ -95,6 +98,8 @@ irui-frontends = { path = "crates/irui-frontends" }
 # Layer 4 backends (ROADMAP P1.1 slice 4), see crates/irui-backend-*.
 irui-backend-gpu = { path = "crates/irui-backend-gpu" }
 irui-backend-cpu = { path = "crates/irui-backend-cpu" }
+# Layer 4 terminal target (ROADMAP P2.2), see crates/irui-backend-tui.
+irui-backend-tui = { path = "crates/irui-backend-tui" }
 serde_json = { version = "1", optional = true }
 # Kept for examples/vello_windowed.rs direct use (see `window` feature).
 wgpu = { version = "30", optional = true }

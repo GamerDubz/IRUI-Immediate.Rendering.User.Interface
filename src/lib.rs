@@ -178,6 +178,9 @@ pub use irui_backend_cpu::tiny_skia_backend::TinySkiaDevice;
 pub use irui_backend_cpu::vello_backend::VelloCpuDevice;
 #[cfg(feature = "vello")]
 pub use irui_backend_gpu::vello_gpu_backend::VelloDevice;
+#[cfg(feature = "tui")]
+pub use irui_backend_tui::run_tui;
+pub use irui_backend_tui::TerminalDevice;
 pub use irui_core::anim::{Easing, Keyframes, Spring};
 pub use irui_core::core::GlyphImage;
 pub use irui_core::core::{
@@ -189,7 +192,7 @@ pub use irui_core::core::{
 };
 pub use irui_core::executor::{Executor, TaskId};
 pub use irui_core::render::{
-    batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TerminalDevice, TextItem,
+    batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem,
 };
 pub use irui_core::tree::{
     arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,

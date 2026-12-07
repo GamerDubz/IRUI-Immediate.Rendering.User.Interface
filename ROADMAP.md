@@ -141,7 +141,7 @@ Members are added when their phase item starts — no stub crates.
 | `irui-backend-gpu` | `gpu.rs` (`window`: wgpu), `vello_gpu_backend.rs` (`vello`) | ✅ extracted (P1.1/4) + both devices behind `IRUIBackend`, windowless `renderer` feature (P1.4) |
 | `irui-backend-cpu` | `CpuRenderer`, `tiny_skia_backend.rs`, `vello_backend.rs`, `softbuffer` | ✅ extracted (P1.1/4) + all devices behind `IRUIBackend` + facade `FallbackDevice`/`run_windowed_auto` (P1.5); built-in `CpuRenderer` stays in irui-core |
 | `irui-backend-os` | `accesskit-winit` live tree; `rfd` dialogs; `arboard` clipboard | ◐ services exist; native-control projection = P3.2 |
-| `irui-backend-tui` | `TerminalDevice` (ANSI over the scene) | ◐ no crossterm yet — P2.2 |
+| `irui-backend-tui` | `TerminalDevice` (ANSI over the scene) | ✅ extracted + crossterm runner + UAX#14 wrapping (P2.2); pixel mode stays backend-cpu softbuffer (fontdue evaluated, not adopted) |
 | `irui-backend-mcu` | — | ⬜ P3.3 |
 | `irui-backend-web` | — (CLI/MCP stdio binary exists; not LiveView) | ⬜ P2.3 |
 | `irui` facade | the crate itself (`Cargo.toml` features, `lib.rs` re-exports) | ◐ stays at workspace root; re-exports all members at original paths |
@@ -268,7 +268,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   the runner lives against `irui-core`'s semantic tree, no second
   harness. Depends on P1.7.
 
-### ⏭ P2.2 — `irui-backend-tui` (crossterm + pixel mode)
+### ✅ P2.2 — `irui-backend-tui` (crossterm + pixel mode) (done 2026-12-07)
 
 - **Goal:** crossterm input/ANSI output behind `IRUIBackend`
   (today's `TerminalDevice` moves here), `unicode-linebreak` wrapping,
@@ -276,7 +276,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   `fontdue` (candidate, verified in-plan) pixel mode
   sharing the same layout tree and keyboard navigation. Depends on P1.7.
 
-### P2.3 — `irui-backend-web` first slice (wasm proof + patch protocol)
+### ⏭ P2.3 — `irui-backend-web` first slice (wasm proof + patch protocol)
 
 - **Goal:** prove `irui-core` compiles for `wasm32-unknown-unknown`
   (exact command recorded; installing the target is a stated
