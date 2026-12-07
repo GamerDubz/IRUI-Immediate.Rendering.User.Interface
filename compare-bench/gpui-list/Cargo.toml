@@ -12,3 +12,9 @@ gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, fe
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["font-kit", "wayland", "runtime_shaders", "test-support"] }
 
 [workspace]
+
+[patch.crates-io]
+# Use the upstream dependency upgrades until the next compatible crates.io releases.
+cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "8195b1160ea3aaa7c0fd1b079158de808dc027fb" }
+gif = { git = "https://github.com/image-rs/image-gif.git", rev = "e60e4dd7708cc50f9371185cefa04273f410f116" }
+tiff = { git = "https://github.com/image-rs/image-tiff.git", rev = "0fdf1e05021983061f3a1029adfd1ace147c7dc6" }
