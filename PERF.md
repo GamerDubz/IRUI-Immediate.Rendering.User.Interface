@@ -28,7 +28,8 @@ Median present-call elapsed time fell from 1.428 ms (1.395–1.449) to
 frame matched byte for byte; all measured Fusion redraws presented.
 Only age-one buffers reuse undamaged pixels. Unknown/older buffers still
 receive a full copy, and resizing or failed submission forces full
-presentation. This is a small-damage software-window benchmark, not
+presentation. Failed presentations schedule a delayed retry even when the window is idle.
+This is a small-damage software-window benchmark, not
 an all-workload, all-platform, or physical-GPU claim.
 
 ### Large redraws, same native runtime

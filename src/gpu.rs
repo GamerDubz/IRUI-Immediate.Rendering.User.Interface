@@ -1605,9 +1605,36 @@ fn prepare_cpu_present(
     rectangles
 }
 
+#[cfg(feature = "softbuffer")]
+#[derive(Default)]
+struct PresentRetry(Option<std::time::Instant>);
+
+#[cfg(feature = "softbuffer")]
+impl PresentRetry {
+    fn after_present(&mut self, success: bool) {
+        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+        self.0 = (!success).then(|| std::time::Instant::now() + RETRY_DELAY);
+    }
+
+    fn wake_deadline(&self, app: Option<std::time::Instant>) -> Option<std::time::Instant> {
+        self.0.into_iter().chain(app).min()
+    }
+}
+
 #[cfg(all(test, feature = "softbuffer"))]
 mod cpu_present_tests {
     use super::*;
+
+    #[test]
+    fn failed_present_wakes_an_idle_window_until_success() {
+        let mut retry = PresentRetry::default();
+        let now = std::time::Instant::now();
+        retry.after_present(false);
+        assert!(retry.wake_deadline(None).unwrap() > now);
+        assert_eq!(retry.wake_deadline(Some(now)), Some(now));
+        retry.after_present(true);
+        assert_eq!(retry.wake_deadline(None), None);
+    }
 
     #[test]
     fn preserves_undamaged_pixels_and_copies_fractional_coverage() {
@@ -1682,6 +1709,7 @@ pub fn run_windowed_cpu<P: Program>(
         window: Option<Arc<Window>>,
         surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
         force_full_present: bool,
+        retry: PresentRetry,
         mouse: Option<Point>,
         mouse_down: bool,
         click_edge: bool,
@@ -1710,18 +1738,25 @@ pub fn run_windowed_cpu<P: Program>(
                 w.request_redraw();
             }
         }
-        fn present(&mut self) {
+        fn present(&mut self) -> bool {
             let (Some(surface), Some(app)) = (&mut self.surface, &self.app) else {
-                return;
+                return false;
             };
+            let (Some(width), Some(height)) = (
+                std::num::NonZeroU32::new(app.renderer.w),
+                std::num::NonZeroU32::new(app.renderer.h),
+            ) else {
+                return false;
+            };
+            if self.force_full_present && surface.resize(width, height).is_err() {
+                return false;
+            }
             let Ok(mut buffer) = surface.buffer_mut() else {
-                self.force_full_present = true;
-                return;
+                return false;
             };
             let size = (buffer.width().get(), buffer.height().get());
             if size != (app.renderer.w, app.renderer.h) {
-                self.force_full_present = true;
-                return;
+                return false;
             }
             let age = buffer.age();
             let damage = prepare_cpu_present(
@@ -1737,7 +1772,7 @@ pub fn run_windowed_cpu<P: Program>(
             } else {
                 buffer.present_with_damage(&damage)
             };
-            self.force_full_present = result.is_err();
+            result.is_ok()
         }
     }
     impl<P: Program> ApplicationHandler<RunnerEvent> for CpuRunner<P> {
@@ -1786,7 +1821,10 @@ pub fn run_windowed_cpu<P: Program>(
                 self.request_redraw();
                 return;
             }
-            match self.app.as_ref().and_then(|a| a.wake_deadline()) {
+            match self
+                .retry
+                .wake_deadline(self.app.as_ref().and_then(|a| a.wake_deadline()))
+            {
                 Some(t) => {
                     event_loop.set_control_flow(ControlFlow::WaitUntil(t));
                     if std::time::Instant::now() >= t {
@@ -1916,12 +1954,6 @@ pub fn run_windowed_cpu<P: Program>(
                     if let Some(app) = &mut self.app {
                         app.resize(size);
                     }
-                    if let Some(surf) = &mut self.surface {
-                        let _ = surf.resize(
-                            std::num::NonZeroU32::new(s.width).unwrap(),
-                            std::num::NonZeroU32::new(s.height).unwrap(),
-                        );
-                    }
                     self.request_redraw();
                 }
                 WindowEvent::CursorMoved { position, .. } => {
@@ -2048,7 +2080,9 @@ pub fn run_windowed_cpu<P: Program>(
                         }
                     }
                     if !stats.skipped || self.force_full_present {
-                        self.present();
+                        let success = self.present();
+                        self.force_full_present = !success;
+                        self.retry.after_present(success);
                     }
                 }
                 _ => {}
@@ -2064,6 +2098,7 @@ pub fn run_windowed_cpu<P: Program>(
         window: None,
         surface: None,
         force_full_present: true,
+        retry: PresentRetry::default(),
         mouse: None,
         mouse_down: false,
         click_edge: false,
