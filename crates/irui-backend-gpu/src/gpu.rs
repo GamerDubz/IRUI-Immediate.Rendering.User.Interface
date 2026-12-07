@@ -734,13 +734,33 @@ impl WgpuRenderer {
 
     /// Offscreen renderer (no surface): draws into a texture you can read back.
     pub fn new_offscreen(width: u32, height: u32) -> Result<Self, String> {
+        Self::new_offscreen_inner(width, height, true)
+    }
+
+    #[cfg(all(test, feature = "vello", feature = "shaped-text", feature = "window"))]
+    pub(crate) fn new_offscreen_without_timestamps(
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        Self::new_offscreen_inner(width, height, false)
+    }
+
+    fn new_offscreen_inner(
+        width: u32,
+        height: u32,
+        enable_timestamps: bool,
+    ) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .map_err(|e| format!("request_adapter failed: {e:?}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("irui-gpu"),
-            required_features: timestamp_if_supported(&adapter),
+            required_features: if enable_timestamps {
+                timestamp_if_supported(&adapter)
+            } else {
+                wgpu::Features::empty()
+            },
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,

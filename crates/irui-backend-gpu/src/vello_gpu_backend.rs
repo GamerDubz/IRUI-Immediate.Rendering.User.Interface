@@ -491,8 +491,13 @@ mod tests {
             radius: 0.0,
             border: None,
         }];
-        eprintln!("shared GPU test: creating quad renderer");
-        let quad = crate::gpu::WgpuRenderer::new_offscreen(40, 20).expect("quad renderer");
+        eprintln!("shared GPU test: creating quad renderer without timestamp queries");
+        let quad = crate::gpu::WgpuRenderer::new_offscreen_without_timestamps(40, 20)
+            .expect("quad renderer without timestamp features");
+        assert!(!quad
+            .device()
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY));
         eprintln!(
             "shared GPU test: creating Vello on {:?}",
             quad.device().adapter_info()
