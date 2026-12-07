@@ -33,6 +33,9 @@ from the ecosystem survey in `ARCHITECTURE.md` as adopted/compatible/
 deferred/rejected so their ideas are mapped to IRUI's seams without
 pretending each repo was audited line-by-line.
 
+See the [project index](PROJECT_INDEX.md) for what IRUI borrowed, tested,
+or deferred and how to verify the remaining work.
+
 ## How a frame works
 
 ```
