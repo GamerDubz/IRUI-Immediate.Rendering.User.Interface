@@ -1,4 +1,4 @@
-# IRUI — llms.txt
+# IRUI (Immediate Rendering User Interface)
 
 > Immediate-mode Rust UI that sleeps when nothing changes and renders on
 > CPU or GPU from one scene. Dependency-free core: Elm `Program`, immediate `Ui`, reactive
