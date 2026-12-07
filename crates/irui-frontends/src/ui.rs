@@ -1281,20 +1281,9 @@ impl<P: Program> App<P> {
         self.new_order.clear();
         self.new_hashes.clear();
         self.new_info.clear();
-        #[cfg(feature = "taffy-layout")]
-        irui_layout::taffy_layout::arrange_taffy(
-            &self.arena,
-            &self.interner,
-            &mut self.text_cache,
-            &mut self.layout_cache,
-            root,
-            Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h),
-            &mut self.new_rects,
-            &mut self.new_order,
-            Some(&self.customs),
-        );
-        #[cfg(not(feature = "taffy-layout"))]
-        arrange_ex(
+        // One layout seam (P1.3): irui-layout dispatches taffy vs the
+        // built-in solver; front-ends never branch on the solver.
+        irui_layout::arrange(
             &self.arena,
             &self.interner,
             &mut self.text_cache,

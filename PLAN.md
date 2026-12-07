@@ -6,39 +6,28 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-### ✅ P1.2 — `irui-core` to `no_std` + `alloc` (complete 2026-12-07)
+### ✅ P1.3 — `irui-layout` as swappable solver plugins (complete 2026-12-07)
 
-`irui-core` is `#![no_std]` + `alloc`, zero dependencies. Default
-feature `std` gates only: signal thread-local registries, `FileDialog`
-(`PathBuf`), `TerminalDevice` + `CpuRenderer::write_ppm` (io), OKLab
-colour conversions (libm powf/cbrt/atan2/cos/sin). Everything else is
-core/alloc — including float helpers `floorf`/`ceilf`/`roundf` in
-`geom.rs` (core has no floor/ceil/round on this toolchain; exact for
-pixel-space magnitudes) used by layout/render in all builds.
-`FastMap` = FxHash HashMap under `std`, BTreeMap under no_std
-(`alloc::collections::HashMap` is unstable-path-only here; `Ord`
-derives added to `InternId`/`GenHandle` for it). Signal registries
-fall back to `NsCell<RefCell<…>>` statics (single-threaded contract
-documented in `core.rs`; std builds keep exact thread-local behaviour).
+One core-facing seam: `irui_layout::arrange(...)` dispatches to the
+taffy plugin under `taffy-layout`, else core's built-in flex/grid;
+`irui-frontends` calls it once with no solver cfg-branch (the two
+cfg'd call sites collapsed). Text seam unchanged and already singular:
+core `TextSystem` trait with layout plugins (cosmic shaping/parley
+measurement) selected via `App::set_text_system`, core bitmap default.
+Deferred solving: frame-level structural-hash gate already skips
+arrange on unchanged frames; both solvers measure through
+`LayoutCache`/`TextCache` (dirty subtrees only). Taffy's TaffyTree is
+rebuilt per solved frame (documented in `taffy_layout.rs`); kasuari
+remains P3.5.
 
-`IRUIBackend` frozen in `crates/irui-core/src/backend.rs` with
-core-owned types (`render_frame(scene: &[DisplayItem], damage_rects:
-&[Rect])`, `poll_events(&mut Vec<Self::Input>)`) + in-test
-`NullBackend`. Access update parameter deferred to P1.4.
+Verified (2026-12-07): `--workspace` default (built-in),
+`-p irui` window + shaped-text, `--workspace --all-features`
+(taffy+parley+cosmic through the seam; solver-agnostic
+`grid_layout_places_cells_row_major` passes under both solvers),
+clippy `-D warnings`, `fmt --check`, hook self-check,
+`counter`/`dashboard` run, `gpu_smoke` parity OK.
 
-Verified (2026-12-07):
-- [x] Probe: `cargo check -p irui-frontends --no-default-features
-  --features accesskit,ui-events --target wasm32-unknown-unknown` —
-  both crates are wasm-clean (informational; trait stays frozen as-is).
-- [x] `cargo check -p irui-core --no-default-features --target
-  wasm32-unknown-unknown` clean; same on host, zero warnings.
-- [x] Gates: `--workspace` default, `-p irui` window + shaped-text,
-  `--workspace --all-features` (every block `ok`, exit 0), clippy
-  `-D warnings`, `fmt --check`, hook self-check, `counter` +
-  `dashboard` run, `gpu_smoke` parity OK, `cargo tree -p irui-core
-  --all-features` still empty.
-
-Next: ⏭ **P1.3** (`irui-layout` as swappable solver plugins) in
+Next: ⏭ **P1.4** (`irui-backend-gpu` behind `IRUIBackend`) in
 ROADMAP.md — its plan gets written into this section when picked up.
 
 ### Handoff snapshot (for a fresh session)

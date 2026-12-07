@@ -132,7 +132,7 @@ Members are added when their phase item starts — no stub crates.
 | Target member | Today in `irui` | Status |
 |---|---|---|
 | `irui-core` | `core.rs`, `geom.rs`, `tree.rs` (diff/damage), `render.rs` scene/`GpuDevice`, `anim.rs`, `extend.rs` a11y data, `input.rs` | ✅ extracted (P1.1/1) + `#![no_std]`+alloc (P1.2, wasm32-checked); a11y builders/`input.rs` now in irui-frontends (P1.1/3) |
-| `irui-layout` | built-in flex/grid in `tree.rs`; `taffy` (`taffy-layout`); `parley` (`parley-text`); `ropey`; `cosmic-text` | ◐ slice 2 extracted (2026-12-07): shaping/parley/rope/taffy plugins; kasuari = P3.5 |
+| `irui-layout` | built-in flex/grid in `tree.rs`; `taffy` (`taffy-layout`); `parley` (`parley-text`); `ropey`; `cosmic-text` | ✅ plugins extracted (P1.1/2) + single `arrange` seam (P1.3); kasuari = P3.5 |
 | `irui-frontends` | `ui.rs` (`Ui`/`Program`), `extend.rs` (`ImmediateApp`/`ViewProgram`) | ◐ slice 3 extracted (2026-12-07, incl. `input.rs`); HTML/CSS = P3.4 |
 | `irui-backend-gpu` | `gpu.rs` (`window`: wgpu), `vello_gpu_backend.rs` (`vello`) | ◐ slice 4 extracted (2026-12-07): renderer split from runners; `IRUIBackend` trait = P1.4 |
 | `irui-backend-cpu` | `CpuRenderer`, `tiny_skia_backend.rs`, `vello_backend.rs`, `softbuffer` | ◐ slice 4 extracted (2026-12-07): tiny-skia/vello_cpu/softbuffer runner; built-in `CpuRenderer` stays in irui-core; GPU→CPU fallback = P1.5 |
@@ -214,7 +214,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   dependency blocks `no_std`, record it here and stop rather than
   forking silently.
 
-### ⏭ P1.3 — `irui-layout` as swappable solver plugins
+### ✅ P1.3 — `irui-layout` as swappable solver plugins (done 2026-12-07)
 
 - **Goal:** layout/text behind one core-facing seam in
   `crates/irui-layout`: built-in flex/grid remains the dependency-free
@@ -223,7 +223,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   Depends on P1.1 (P1.2 in parallel-safe order: layout after core types
   settle).
 
-### P1.4 — `irui-backend-gpu` (wgpu + vello)
+### ⏭ P1.4 — `irui-backend-gpu` (wgpu + vello)
 
 - **Goal:** move the wgpu quad pipeline and the vello scene backend
   behind `IRUIBackend`; renderer must also be usable windowless

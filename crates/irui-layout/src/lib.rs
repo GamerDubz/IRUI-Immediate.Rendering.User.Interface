@@ -7,6 +7,15 @@
 //! (behaviour unchanged); the `irui` facade re-exports every item at its
 //! original path. The built-in flex/grid solver stays in `irui-core` as
 //! the dependency-free default.
+//!
+//! The one core-facing layout seam is [`arrange`] (P1.3): front-ends
+//! call it once and never know which solver ran — taffy under
+//! `taffy-layout`, the built-in solver otherwise. Text goes through
+//! core's `TextSystem` trait; cosmic/parley above are its plugins
+//! (selected via `App::set_text_system`, default = core bitmap).
+
+use irui_core::core::{Arena, FastMap, Interner, NodeId, Rect, TextCache};
+use irui_core::tree::{LayoutCache, Node, WidgetRegistry};
 
 #[cfg(feature = "parley-text")]
 pub mod parley_text;
@@ -16,3 +25,31 @@ pub mod rope_editor;
 pub mod shaping;
 #[cfg(feature = "taffy-layout")]
 pub mod taffy_layout;
+
+/// Arrange the subtree at `idx` into absolute `rects`/`order` (DFS paint
+/// order). The single layout entry point for front-ends: taffy
+/// whole-tree solve under `taffy-layout`, built-in flex/grid otherwise.
+/// Both measure through the shared caches, so unchanged subtrees cost
+/// a cache hit; the caller's structural-hash gate skips this entirely
+/// on unchanged frames.
+#[allow(clippy::too_many_arguments)]
+pub fn arrange(
+    arena: &Arena<Node>,
+    interner: &Interner,
+    text: &mut TextCache,
+    cache: &mut LayoutCache,
+    idx: usize,
+    rect: Rect,
+    rects: &mut FastMap<NodeId, Rect>,
+    order: &mut Vec<NodeId>,
+    customs: Option<&WidgetRegistry>,
+) {
+    #[cfg(feature = "taffy-layout")]
+    taffy_layout::arrange_taffy(
+        arena, interner, text, cache, idx, rect, rects, order, customs,
+    );
+    #[cfg(not(feature = "taffy-layout"))]
+    irui_core::tree::arrange_ex(
+        arena, interner, text, cache, idx, rect, rects, order, customs,
+    );
+}
