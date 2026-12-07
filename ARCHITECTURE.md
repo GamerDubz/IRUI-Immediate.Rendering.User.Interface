@@ -29,6 +29,8 @@ structural hash of view output
 Permanent invariants (see `AGENTS.md` for the operational form):
 view always executes; signals wake, hash skips; identity excludes dynamic
 text; diff correctness (old∪new damage) beats cache cleverness.
+With `persistent-arena`, layout writes a separate rectangle map so scene reuse
+can compare old and new positions before copying draw items.
 
 ## The three seams (extension points)
 

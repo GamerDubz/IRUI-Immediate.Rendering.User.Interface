@@ -443,45 +443,47 @@ impl Style {
         self
     }
 
-    /// FNV-style structural hash; part of the per-node diff key.
+    /// Fast structural hash; part of the per-node diff key.
+    #[inline]
     pub fn hash(&self) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
-        let mut mix = |v: u64| {
-            h ^= v;
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        };
-        let col = |c: Option<Color>| c.map_or(0u64, |c| c.to_argb() as u64);
-        mix(col(self.bg));
-        mix(col(self.border));
-        mix(self.fg.to_argb() as u64);
-        for v in [
-            self.padding.top,
-            self.padding.right,
-            self.padding.bottom,
-            self.padding.left,
-            self.margin.top,
-            self.margin.right,
-            self.margin.bottom,
-            self.margin.left,
-            self.gap,
-            self.grow,
-            self.font_size,
-            self.radius,
-        ] {
-            mix(v.to_bits() as u64);
+        #[inline(always)]
+        fn mix(h: &mut u64, v: u64) {
+            *h ^= v;
+            *h = h.wrapping_mul(0x517c_c1b7_2722_0a95);
         }
-        mix(self.width.map_or(0, |v| v.to_bits() as u64 + 1));
-        mix(self.height.map_or(0, |v| v.to_bits() as u64 + 1));
-        mix(self.direction as u64);
-        mix(self.align as u64);
-        mix(self.justify as u64);
-        mix(self.grid_cols.map_or(0, |n| n as u64 + 1));
+        #[inline(always)]
+        fn pack_f32(a: f32, b: f32) -> u64 {
+            ((a.to_bits() as u64) << 32) | (b.to_bits() as u64)
+        }
+        let col = |c: Option<Color>| c.map_or(0u64, |c| (c.to_argb() as u64) | (1u64 << 32));
+        mix(&mut h, col(self.bg));
+        mix(&mut h, col(self.border));
+        mix(
+            &mut h,
+            ((self.fg.to_argb() as u64) << 32)
+                | (self.direction as u64)
+                | ((self.align as u64) << 2)
+                | ((self.justify as u64) << 4),
+        );
+        mix(&mut h, pack_f32(self.padding.top, self.padding.right));
+        mix(&mut h, pack_f32(self.padding.bottom, self.padding.left));
+        mix(&mut h, pack_f32(self.margin.top, self.margin.right));
+        mix(&mut h, pack_f32(self.margin.bottom, self.margin.left));
+        mix(&mut h, pack_f32(self.gap, self.grow));
+        mix(&mut h, pack_f32(self.font_size, self.radius));
+        mix(&mut h, self.width.map_or(0, |v| v.to_bits() as u64 + 1));
+        mix(&mut h, self.height.map_or(0, |v| v.to_bits() as u64 + 1));
+        if let Some(n) = self.grid_cols {
+            mix(&mut h, n as u64 + 1);
+        }
         h
     }
 }
 
 // ---------------------------------------------------------------- hashing / ids
 
+#[inline]
 pub fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
     let mut h = seed;
     for &b in bytes {
@@ -490,6 +492,7 @@ pub fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
     }
     h
 }
+#[inline(always)]
 pub fn mix_u64(mut h: u64, v: u64) -> u64 {
     h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
     h = h.wrapping_mul(0x0000_0100_0000_01b3);
