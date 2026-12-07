@@ -6,33 +6,32 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-### ✅ P1.4 — `irui-backend-gpu` behind `IRUIBackend` (complete 2026-12-07)
+### ✅ P1.5 — `irui-backend-cpu` + GPU→CPU fallback (complete 2026-12-07)
 
-Both GPU devices implement `IRUIBackend` by delegating to their
-existing `GpuDevice::draw`: `WgpuRenderer` (quad pipeline) and
-`VelloDevice` (vello scene), `Error = String`, `Input = FrameInput`.
-Core's trait widened to a core-owned `Frame { items, batches,
-interner, damage_rects }` (the exact `draw` inputs `App` passes);
-damage rects are accepted but currently full-frame on both devices
-(documented at each impl). `poll_events` appends nothing on both —
-events arrive via the existing push-based winit runner; the trait
-surface serves pull-based embedder hosts. Windowless: new backend
-feature `renderer = [wgpu, pollster]` (gpu module gates on it,
-`window = [renderer, winit]`); facade `window` unchanged.
+All CPU devices behind `IRUIBackend`, delegating to `GpuDevice::draw`
+(`CpuRenderer` to its inherent damage-scoped `render`, empty damage =
+whole frame): `CpuRenderer` (core, `Input = ()`, `Error = Infallible`),
+`TinySkiaDevice` and `VelloCpuDevice` (backend-cpu, `FrameInput`),
+each with a pixel-asserting trait test. Automatic fallback in the
+facade (`src/fallback.rs`):
+- `FallbackDevice` (window+tiny-skia): GPU offscreen first, CPU on
+  failure; `from_gpu_result` split makes the fallback branch testable
+  (forced-failure test renders through the CPU variant).
+- `run_windowed_auto` (window+softbuffer): probes with a 1×1 offscreen
+  `WgpuRenderer`, then dispatches to the wgpu or softbuffer runner —
+  runtime choice in one binary. Documented limit: surface failure
+  after a successful probe still takes the wgpu runner's error path
+  (the runner swallows init failure as loop exit with model consumed,
+  which is why the probe exists).
 
-Verified (2026-12-07):
-- [x] `cargo check -p irui-backend-gpu --features renderer` clean and
-  clippy `-D warnings` clean on renderer-only; `cargo tree -p
-  irui-backend-gpu --features renderer` contains **zero winit lines**.
-- [x] New trait tests render real offscreen frames through
-  `IRUIBackend` for both devices (quad + vello pixel assertions).
-- [x] Gates: `--workspace` default, `-p irui` window + shaped-text,
-  `--workspace --all-features` (every block `ok`, exit 0), clippy
-  `-D warnings`, `fmt --check`, hook self-check, `counter` +
-  `dashboard` run, `gpu_smoke` parity OK.
+Verified (2026-12-07): `--workspace` default, `-p irui` window +
+shaped-text, `--workspace --all-features` (every block `ok`, exit 0),
+clippy `-D warnings` (enum variants boxed for size), `fmt --check`,
+hook self-check, `counter`/`dashboard`/`gpu_smoke` run, wasm core
+check still clean.
 
-Next: ⏭ **P1.5** (`irui-backend-cpu` + GPU→CPU fallback) in
-ROADMAP.md — its plan gets written into this section when picked up.
+Next: ⏭ **P1.6** (front-end happy path: `irui::run(...)` + 12 core
+widgets audit) in ROADMAP.md — plan written there when picked up.
 
 ### Handoff snapshot (for a fresh session)
 

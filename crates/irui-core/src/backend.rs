@@ -8,7 +8,8 @@
 //! `Input`.
 
 use crate::core::{Interner, Rect};
-use crate::render::{Batch, DisplayItem};
+use crate::render::{Batch, CpuRenderer, DisplayItem};
+use crate::tree::Damage;
 use alloc::vec::Vec;
 
 /// One frame's worth of backend input: the batched scene plus the
@@ -27,6 +28,32 @@ pub trait IRUIBackend {
     type Input;
     fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), Self::Error>;
     fn poll_events(&mut self, out: &mut Vec<Self::Input>) -> Result<(), Self::Error>;
+}
+
+/// Built-in CPU rasterizer behind the Layer-4 contract (P1.5).
+/// `Input = ()`: core owns no event source — front-end runners feed
+/// `FrameInput` through `App`, not through the device. An empty
+/// damage list means "paint the whole frame" (the inherent
+/// `render` treats empty damage as a no-op).
+impl IRUIBackend for CpuRenderer {
+    type Error = core::convert::Infallible;
+    type Input = ();
+    fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), Self::Error> {
+        let damage = if frame.damage_rects.is_empty() {
+            Damage {
+                rects: alloc::vec![Rect::new(0.0, 0.0, self.w as f32, self.h as f32)],
+            }
+        } else {
+            Damage {
+                rects: frame.damage_rects.to_vec(),
+            }
+        };
+        self.render(frame.items, frame.interner, &damage);
+        Ok(())
+    }
+    fn poll_events(&mut self, _out: &mut Vec<Self::Input>) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -72,5 +99,29 @@ mod tests {
         assert_eq!(b.frames, 1);
         assert_eq!(b.drained, 3);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn cpu_renderer_renders_through_trait() {
+        use crate::core::Color;
+        let mut dev = CpuRenderer::new(20, 20, Color::BLACK);
+        let inr = Interner::new();
+        let items = [DisplayItem::Rect {
+            rect: Rect::new(2.0, 2.0, 10.0, 10.0),
+            color: Color::rgb(200, 30, 30),
+            radius: 0.0,
+            border: None,
+        }];
+        // Empty damage = whole frame (trait contract).
+        let frame = Frame {
+            items: &items,
+            batches: &[],
+            interner: &inr,
+            damage_rects: &[],
+        };
+        dev.render_frame(&frame).unwrap();
+        let painted = dev.fb[5 * 20 + 5];
+        assert_ne!(painted, Color::BLACK.to_argb(), "rect pixel painted");
+        assert_eq!(painted, Color::rgb(200, 30, 30).to_argb());
     }
 }

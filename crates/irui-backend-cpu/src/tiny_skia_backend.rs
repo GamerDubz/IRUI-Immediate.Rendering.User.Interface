@@ -3,6 +3,7 @@
 //! repaints into scratch and copies only damaged rows across — the
 //! damage-scoped present path (compare `CpuRenderer`'s clipped repaint).
 
+use irui_core::backend::{Frame, IRUIBackend};
 use irui_core::core::*;
 use irui_core::render::*;
 use tiny_skia::{Color as SkColor, Paint, Pixmap, Rect as SkRect, Shader, Transform};
@@ -145,6 +146,21 @@ impl GpuDevice for TinySkiaDevice {
     }
 }
 
+/// Layer-4 contract (P1.5): delegates to `GpuDevice::draw`; damage
+/// rects accepted, full repaint (use `render_damage` directly for
+/// damage-scoped present).
+impl IRUIBackend for TinySkiaDevice {
+    type Error = core::convert::Infallible;
+    type Input = irui_frontends::ui::FrameInput;
+    fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), Self::Error> {
+        GpuDevice::draw(self, frame.batches, frame.items, frame.interner);
+        Ok(())
+    }
+    fn poll_events(&mut self, _out: &mut Vec<Self::Input>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +231,29 @@ mod tests {
         );
         dev.render_damage(&items, &inr, &[Rect::new(6.0, 3.0, -2.0, 3.0), rect]);
         assert_eq!(dev.pixmap.pixels(), expected.pixmap.pixels());
+    }
+
+    #[test]
+    fn irui_backend_renders_frame() {
+        let inr = Interner::new();
+        let items = [DisplayItem::Rect {
+            rect: Rect::new(2.0, 2.0, 10.0, 10.0),
+            color: Color::rgb(200, 30, 30),
+            radius: 0.0,
+            border: None,
+        }];
+        let mut dev = TinySkiaDevice::new(20, 20);
+        let frame = Frame {
+            items: &items,
+            batches: &[],
+            interner: &inr,
+            damage_rects: &[],
+        };
+        dev.render_frame(&frame).unwrap();
+        assert_eq!(dev.frames, 1);
+        assert_eq!(
+            dev.framebuffer_argb()[5 * 20 + 5],
+            Color::rgb(200, 30, 30).to_argb()
+        );
     }
 }

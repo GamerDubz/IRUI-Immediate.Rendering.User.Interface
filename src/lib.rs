@@ -139,6 +139,15 @@ pub use irui_backend_cpu::vello_backend;
 #[cfg(feature = "vello")]
 pub use irui_backend_gpu::vello_gpu_backend;
 
+/// Automatic GPU→CPU fallback (P1.5): device-level composition and
+/// the runtime-choice windowed runner. Items are individually gated.
+#[cfg(feature = "window")]
+pub mod fallback;
+#[cfg(all(feature = "window", feature = "softbuffer"))]
+pub use fallback::run_windowed_auto;
+#[cfg(all(feature = "window", feature = "tiny-skia"))]
+pub use fallback::FallbackDevice;
+
 /// `gpu` shim (ROADMAP P1.1 slice 4): renderer + wgpu runner from
 /// `irui-backend-gpu`, softbuffer CPU runner from `irui-backend-cpu`,
 /// so `irui::gpu::*` keeps its path.

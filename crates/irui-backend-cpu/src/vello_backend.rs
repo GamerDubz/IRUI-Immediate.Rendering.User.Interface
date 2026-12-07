@@ -5,6 +5,7 @@
 //! glyph pipeline needs a font to shape against, which is the
 //! `shaped-text`/parley backends' job).
 
+use irui_core::backend::{Frame, IRUIBackend};
 use irui_core::core::*;
 use irui_core::render::*;
 use vello_cpu::{Pixmap, RenderContext, Resources};
@@ -136,6 +137,20 @@ impl GpuDevice for VelloCpuDevice {
     }
 }
 
+/// Layer-4 contract (P1.5): delegates to `GpuDevice::draw`; damage
+/// rects accepted, full repaint per frame.
+impl IRUIBackend for VelloCpuDevice {
+    type Error = core::convert::Infallible;
+    type Input = irui_frontends::ui::FrameInput;
+    fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), Self::Error> {
+        GpuDevice::draw(self, frame.batches, frame.items, frame.interner);
+        Ok(())
+    }
+    fn poll_events(&mut self, _out: &mut Vec<Self::Input>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +187,26 @@ mod tests {
             "clear pixel at (39,0)"
         );
         assert_eq!(dev.frames, 1);
+    }
+
+    #[test]
+    fn irui_backend_renders_frame() {
+        let inr = Interner::new();
+        let items = [DisplayItem::Rect {
+            rect: Rect::new(0.0, 0.0, 20.0, 20.0),
+            color: Color::rgb(200, 30, 30),
+            radius: 0.0,
+            border: None,
+        }];
+        let mut dev = VelloCpuDevice::new(20, 20);
+        let frame = Frame {
+            items: &items,
+            batches: &[],
+            interner: &inr,
+            damage_rects: &[],
+        };
+        dev.render_frame(&frame).unwrap();
+        assert_eq!(dev.frames, 1);
+        assert_eq!(dev.framebuffer_argb()[0], Color::rgb(200, 30, 30).to_argb());
     }
 }
