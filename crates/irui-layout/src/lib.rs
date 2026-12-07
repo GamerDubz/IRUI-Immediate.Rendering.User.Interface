@@ -26,6 +26,9 @@ pub mod shaping;
 #[cfg(feature = "taffy-layout")]
 pub mod taffy_layout;
 
+/// Whether this build uses the built-in layout solver.
+pub const USES_BUILT_IN_LAYOUT: bool = !cfg!(feature = "taffy-layout");
+
 /// Arrange the subtree at `idx` into absolute `rects`/`order` (DFS paint
 /// order). The single layout entry point for front-ends: taffy
 /// whole-tree solve under `taffy-layout`, built-in flex/grid otherwise.

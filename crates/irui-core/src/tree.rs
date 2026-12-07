@@ -1315,7 +1315,6 @@ fn build_scene_inner(
 /// (zero HashMap lookups), records each slot's `(start, len)` in `ranges` for
 /// future in-place patching, and avoids cloning `Node` or allocating `String`s
 /// for non-wrapped labels.
-#[cfg(not(feature = "persistent-arena"))]
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
 pub fn build_scene_slots(
@@ -1347,7 +1346,6 @@ pub fn build_scene_slots(
 /// Patch only `dirty_slots` into the existing `items` buffer in place.
 /// Returns `Some(batches_still_valid)` on success, or `None` if any dirty slot
 /// changed item count (caller falls back to `build_scene_slots`).
-#[cfg(not(feature = "persistent-arena"))]
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
 pub fn patch_scene_slots(

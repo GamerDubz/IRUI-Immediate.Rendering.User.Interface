@@ -1546,7 +1546,7 @@ impl<P: Program> App<P> {
         let mut damage = Damage::default();
         // Persistent scene reuse compares last frame's rects with the current layout.
         const INCREMENTAL_LAYOUT: bool =
-            !cfg!(any(feature = "taffy-layout", feature = "persistent-arena"));
+            irui_layout::USES_BUILT_IN_LAYOUT && !cfg!(feature = "persistent-arena");
         let used_incremental = if INCREMENTAL_LAYOUT
             && self.customs.is_empty()
             && self.motion_states.is_empty()

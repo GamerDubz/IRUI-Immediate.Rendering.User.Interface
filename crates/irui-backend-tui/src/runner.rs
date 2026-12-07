@@ -25,9 +25,15 @@ pub fn event_to_frame(ev: &Event, cell_w: f32, cell_h: f32) -> Option<FrameInput
                     if key.modifiers.contains(KeyModifiers::CONTROL) {
                         return None;
                     }
+                    if c == ' ' {
+                        f.key = Some(KeyAction::Space);
+                    }
                     f.text = c.to_string();
                 }
-                KeyCode::Enter => f.text = "\n".to_owned(),
+                KeyCode::Enter => {
+                    f.key = Some(KeyAction::Enter);
+                    f.text = "\n".to_owned();
+                }
                 KeyCode::Backspace => f.backspace = true,
                 KeyCode::Left => f.key = Some(KeyAction::Left),
                 KeyCode::Right => f.key = Some(KeyAction::Right),
@@ -70,6 +76,36 @@ fn is_quit(ev: &Event) -> bool {
             || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))))
 }
 
+#[derive(Default)]
+struct PointerState {
+    position: Option<Point>,
+    is_down: bool,
+}
+
+impl PointerState {
+    fn frame(&mut self, event: &Event, width: f32, height: f32) -> Option<FrameInput> {
+        let mut frame = if matches!(event, Event::Resize(..)) {
+            FrameInput::default()
+        } else {
+            event_to_frame(event, width, height)?
+        };
+        if let Event::Mouse(mouse) = event {
+            self.position = frame.mouse;
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left)
+                | MouseEventKind::Drag(MouseButton::Left) => {
+                    self.is_down = true;
+                }
+                MouseEventKind::Up(MouseButton::Left) => self.is_down = false,
+                _ => {}
+            }
+        }
+        frame.mouse = self.position;
+        frame.mouse_down = self.is_down;
+        Some(frame)
+    }
+}
+
 struct RawModeGuard;
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
@@ -92,6 +128,7 @@ pub fn run_tui<P: Program>(model: P::Model) -> Result<(), Box<dyn std::error::Er
         Size::new(cols as f32 * dev.cell_w, rows as f32 * dev.cell_h),
     );
     app.frame_with(&FrameInput::default(), &mut dev);
+    let mut pointer = PointerState::default();
     loop {
         let ev = crossterm::event::read()?;
         if is_quit(&ev) {
@@ -100,10 +137,8 @@ pub fn run_tui<P: Program>(model: P::Model) -> Result<(), Box<dyn std::error::Er
         if let Event::Resize(c, r) = ev {
             dev.resize(c, r);
             app.resize(Size::new(c as f32 * dev.cell_w, r as f32 * dev.cell_h));
-            app.frame_with(&FrameInput::default(), &mut dev);
-            continue;
         }
-        if let Some(f) = event_to_frame(&ev, dev.cell_w, dev.cell_h) {
+        if let Some(f) = pointer.frame(&ev, dev.cell_w, dev.cell_h) {
             app.frame_with(&f, &mut dev);
         }
     }
@@ -134,6 +169,44 @@ mod tests {
         assert!(event_to_frame(&ctrl_c, 8.0, 16.0).is_none());
         assert!(is_quit(&ctrl_c));
         assert!(is_quit(&key(KeyCode::Esc)));
+    }
+
+    #[test]
+    fn activation_keys_also_preserve_editor_text() {
+        for (code, action, text) in [
+            (KeyCode::Enter, KeyAction::Enter, "\n"),
+            (KeyCode::Char(' '), KeyAction::Space, " "),
+        ] {
+            let frame = event_to_frame(&key(code), 8.0, 16.0).unwrap();
+            assert_eq!(frame.key, Some(action));
+            assert_eq!(frame.text, text);
+        }
+    }
+
+    #[test]
+    fn keyboard_and_resize_keep_the_pointer_pressed_until_release() {
+        let mouse = |kind| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 3,
+                row: 2,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let mut pointer = PointerState::default();
+        let down = pointer
+            .frame(&mouse(MouseEventKind::Down(MouseButton::Left)), 8.0, 16.0)
+            .unwrap();
+        assert!(down.click_edge && down.mouse_down);
+        for event in [key(KeyCode::Char('x')), Event::Resize(80, 24)] {
+            let frame = pointer.frame(&event, 8.0, 16.0).unwrap();
+            assert_eq!(frame.mouse, down.mouse);
+            assert!(frame.mouse_down && !frame.click_edge);
+        }
+        let up = pointer
+            .frame(&mouse(MouseEventKind::Up(MouseButton::Left)), 8.0, 16.0)
+            .unwrap();
+        assert!(!up.mouse_down);
     }
 
     #[test]
