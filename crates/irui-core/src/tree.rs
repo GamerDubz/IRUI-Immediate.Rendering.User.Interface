@@ -667,6 +667,10 @@ pub struct NodeSnapshot {
     pub text: String,
     pub rect: Rect,
     pub style: Style,
+    /// Slider/progress fraction 0..1 (0.0 for other kinds).
+    pub value: f64,
+    /// Checkbox state (false for other kinds).
+    pub checked: bool,
 }
 
 /// Uniform-grid spatial index over retained rects (rstar-style hit testing

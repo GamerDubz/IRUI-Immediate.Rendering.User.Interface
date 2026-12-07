@@ -18,7 +18,7 @@
 //! upserts: uvarint count, then per node:
 //!   id u64 | parent u64 (u64::MAX = none) | kind u8 (stable map below)
 //!   text: uvarint byte len + utf8 bytes
-//!   rect: 4 × f32
+//!   rect: 4 × f32 | value f32 | checked u8
 //!   style: direction u8 | align u8 | justify u8
 //!          font_size f32 | gap f32 | grow f32 | radius f32
 //!          padding 4×f32 (t,r,b,l) | margin 4×f32
@@ -332,6 +332,8 @@ fn put_node(out: &mut Vec<u8>, n: &NodeSnapshot) {
     put_uvarint(out, n.text.len() as u64);
     out.extend_from_slice(n.text.as_bytes());
     put_rect(out, &n.rect);
+    put_f32(out, n.value as f32);
+    out.push(if n.checked { 1 } else { 0 });
     put_style(out, &n.style);
 }
 
@@ -477,6 +479,12 @@ impl Cursor<'_> {
         let text_bytes = self.bytes(len)?.to_vec();
         let text = String::from_utf8(text_bytes).map_err(|_| DecodeError::InvalidUtf8)?;
         let rect = self.rect()?;
+        let value = self.f32()? as f64;
+        let checked = match self.byte()? {
+            0 => false,
+            1 => true,
+            _ => return Err(DecodeError::InvalidData("bad checked tag")),
+        };
         let style = self.style()?;
         Ok(NodeSnapshot {
             id,
@@ -485,6 +493,8 @@ impl Cursor<'_> {
             text,
             rect,
             style,
+            value,
+            checked,
         })
     }
 }
@@ -503,6 +513,8 @@ mod tests {
             text: text.to_owned(),
             rect,
             style: Style::default(),
+            value: 0.0,
+            checked: false,
         }
     }
 

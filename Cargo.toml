@@ -17,6 +17,7 @@ members = [
     "crates/irui-backend-cpu",
     "crates/irui-backend-tui",
     "crates/irui-backend-web",
+    "crates/irui-backend-os",
 ]
 # compare-bench is a standalone crate with its own lockfile and target dir.
 exclude = ["compare-bench"]

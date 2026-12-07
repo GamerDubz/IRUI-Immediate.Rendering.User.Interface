@@ -6,37 +6,32 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-### ✅ P2.3 — `irui-backend-web` first slice (complete 2026-12-07) — Phase 2 done
+### 🔨 P3.2 — `irui-backend-os`: native OS projector (slice 1 landed)
 
-Wasm proof (recorded commands, both clean 2026-12-07):
-`cargo check -p irui-core --no-default-features --target
-wasm32-unknown-unknown` and the same for the new crate
-`cargo check -p irui-backend-web --target wasm32-unknown-unknown`
-(backend-web depends on core with default features off: its whole
-dependency tree is core alone).
+Slice 1 (2026-12-07): platform-neutral projector + Win32 host.
+- `NodeSnapshot` gained `value`/`checked`; backend-web wire v1
+  extended in lockstep (round-trip tests still exact).
+- `crates/irui-backend-os`: `NativeHost` trait + `Projector<H>`
+  over `backend_web::diff` (host called only for diffed nodes;
+  mock-host test asserts create/update/remove call counts).
+- Win32 host (feature `windows`, windows-rs 0.62.2, verified
+  in-plan: MIT OR Apache-2.0): top-level window + child controls
+  per kind (BUTTON/STATIC/EDIT/trackbar/progress), text/rect/
+  check/pos updates on upsert, destroy on remove, class +
+  common-controls registered once. Real-window test in this
+  session: create → same-HWND text update → remove destroys.
 
-Patch protocol v1 shipped in `crates/irui-backend-web`:
-- Producer seam: core `NodeSnapshot { id, parent, kind, text, rect,
-  style }` + `App::arena_snapshot()` (front-ends, DFS over the
-  retained arena; integration test asserts root/text/parent-link
-  integrity).
-- `diff(old, new, viewport) -> Patch { viewport, damage, removes,
-  upserts }`; `encode`/`decode` for the documented `IRUI` v1 wire
-  format (stable kind map, packed style covering every `Style`
-  field, LE f32 bits — round-trip exact); `apply` onto a consumer
-  `BTreeMap`. Tests: apply reaches new state, empty↔full, byte
-  round-trip incl. style optionals, garbage/truncation rejection.
-- No transport/DOM yet (Phase 3); no facade re-exports this slice.
+Remaining P3.2 slices: native event back-channel (WM_COMMAND etc.
+→ `FrameInput`), IME + menus (muda 0.22.2 verified, deferred),
+macOS host (objc2 0.6.5 verified MIT — cannot build/test on this
+Windows machine), GTK4 host (same constraint). Item stays 🔨
+until those land; no ⏭ moves yet.
 
-Verified (2026-12-07): wasm checks above; `--workspace` default,
-`-p irui` window + shaped-text, `--workspace --all-features` (every
-block `ok`, exit 0); clippy `-D warnings`; `fmt --check`; hook
-self-check. Examples not re-run: additive-only changes (new struct,
-new method, new crate).
-
-Next: ⏭ **P3.2** (`irui-backend-os`: native OS projector) in
-ROADMAP.md — Phase 2 is complete, so the ⏭ moves to the first
-Phase-3 item; its plan gets written into this section when picked up.
+Verified for slice 1 (2026-12-07): `--workspace` default, `-p irui`
+window + shaped-text, `--workspace --all-features` (pulls windows
+crate; every block `ok`, exit 0), clippy `-D warnings`, `fmt
+--check`, hook self-check, wasm core check clean,
+`counter`/`dashboard`/`gpu_smoke` green.
 
 ### Handoff snapshot (for a fresh session)
 

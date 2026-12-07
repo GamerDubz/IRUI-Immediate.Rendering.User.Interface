@@ -140,7 +140,7 @@ Members are added when their phase item starts — no stub crates.
 | `irui-frontends` | `ui.rs` (`Ui`/`Program`), `extend.rs` (`ImmediateApp`/`ViewProgram`) | ◐ slice 3 extracted (2026-12-07, incl. `input.rs`); HTML/CSS = P3.4 |
 | `irui-backend-gpu` | `gpu.rs` (`window`: wgpu), `vello_gpu_backend.rs` (`vello`) | ✅ extracted (P1.1/4) + both devices behind `IRUIBackend`, windowless `renderer` feature (P1.4) |
 | `irui-backend-cpu` | `CpuRenderer`, `tiny_skia_backend.rs`, `vello_backend.rs`, `softbuffer` | ✅ extracted (P1.1/4) + all devices behind `IRUIBackend` + facade `FallbackDevice`/`run_windowed_auto` (P1.5); built-in `CpuRenderer` stays in irui-core |
-| `irui-backend-os` | `accesskit-winit` live tree; `rfd` dialogs; `arboard` clipboard | ◐ services exist; native-control projection = P3.2 |
+| `irui-backend-os` | `accesskit-winit` live tree; `rfd` dialogs; `arboard` clipboard | ◐ slice 1 (2026-12-07): neutral projector + Win32 host behind `windows` feature; events/IME/menus/macOS/GTK = later slices |
 | `irui-backend-tui` | `TerminalDevice` (ANSI over the scene) | ✅ extracted + crossterm runner + UAX#14 wrapping (P2.2); pixel mode stays backend-cpu softbuffer (fontdue evaluated, not adopted) |
 | `irui-backend-mcu` | — | ⬜ P3.3 |
 | `irui-backend-web` | — (CLI/MCP stdio binary exists; not LiveView) | ◐ first slice (P2.3): binary arena-patch protocol + wasm32 proof; DOM/LiveView transport = Phase 3 |
@@ -293,7 +293,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   change. Phase-3 items are no longer ADR-blocked; they remain sequenced
   after Phases 1–2.
 
-### ⏭ P3.2 — `irui-backend-os`: native OS projector (Archetype 2)
+### ⏭ P3.2 — `irui-backend-os`: native OS projector (Archetype 2) (🔨 slice 1 landed: neutral projector + Win32 host; events/IME/menus/macOS/GTK remain)
 
 - **Goal:** diff arena → mutate live AppKit/UIKit (`objc2`), Win32
   (`windows-rs`), GTK4 widgets — changed properties only — with native

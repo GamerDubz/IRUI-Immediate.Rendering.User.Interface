@@ -70,6 +70,7 @@ def check_manifest(text: str) -> None:
                     "irui-backend-cpu",
                     "irui-backend-tui",
                     "irui-backend-web",
+                    "irui-backend-os",
                 )
                 and not (isinstance(spec, dict) and spec.get("optional") is True)
             ):

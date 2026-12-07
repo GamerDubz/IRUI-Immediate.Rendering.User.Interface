@@ -1662,6 +1662,8 @@ impl<P: Program> App<P> {
                     .copied()
                     .unwrap_or_else(|| Rect::new(0.0, 0.0, 0.0, 0.0)),
                 style: node.style.clone(),
+                value: node.value,
+                checked: node.checked,
             });
             for c in children(&app.arena, idx) {
                 walk(app, c, Some(node.id), out);
