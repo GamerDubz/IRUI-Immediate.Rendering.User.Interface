@@ -5,6 +5,30 @@ Except where stated, Fusion numbers below were measured on the development machi
 Ranges are across repetitions of the same run. Another project's numbers
 are cited as theirs and never mixed into Fusion rows.
 
+## Linux native presentation: damage-only surface copy
+
+Six rotated trials each of stock Fusion (`4cfce66`), the damage-only
+copy candidate, and standalone Iced. Same 900×700, 60-row changing-tick
+window, 300 warm-up and 600 measured frames per run. Standalone Rust
+1.100.1 release binaries, same software X11 virtual display over
+loopback, app pinned to one logical CPU. Values are the medians of the
+per-run statistics. This is runtime frame cadence, not monitor latency.
+
+| App | p50 interval | p95 interval | Peak app RSS |
+|---|---:|---:|---:|
+| Fusion stock | 1.731 ms | 2.117 ms | 10.53 MiB |
+| Fusion damage-only copy | 1.413 ms | 1.849 ms | 10.62 MiB |
+| Iced 0.14 tiny-skia | 1.536 ms | 2.015 ms | 11.04 MiB |
+
+The candidate was faster than both baselines on p50 in all six rotations.
+Median present-call elapsed time fell from 1.428 to 1.099 ms; the
+renderer stayed at 0.267 ms. An untimed X11 capture of the same final
+frame matched byte for byte; all measured Fusion redraws presented.
+Only age-one buffers reuse undamaged pixels. Unknown/older buffers still
+receive a full copy, and resizing or failed submission forces full
+presentation. This is a small-damage software-window benchmark, not
+an all-workload, all-platform, or physical-GPU claim.
+
 ## Linux before/after: clipped CPU painting
 
 On one x86-64 Xeon Platinum 8573C cloud host, compare baseline
