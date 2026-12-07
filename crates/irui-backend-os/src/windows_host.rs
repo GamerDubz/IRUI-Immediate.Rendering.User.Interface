@@ -1,17 +1,18 @@
 //! Win32 native host (feature `windows`, Windows targets only):
 //! maps arena snapshots onto live HWND controls — changed
 //! properties only (the projector diffs; this host just applies).
-//! Render-only in this slice: native events are not yet fed back
-//! as `FrameInput` (later P3.2 slice).
+//! Button activations can be forwarded to the frontend by node ID.
 
 use crate::NativeHost;
 use irui_core::core::{FastMap, NodeId, Rect};
 use irui_core::tree::{Kind, NodeSnapshot};
+use std::{cell::RefCell, collections::VecDeque};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, MoveWindow, RegisterClassW, SetWindowTextW,
-    ShowWindow, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, MoveWindow, RegisterClassW,
+    SetWindowTextW, ShowWindow, BN_CLICKED, GA_ROOT, WM_COMMAND, WNDCLASSW, WS_CHILD,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 const CLASS_NAME: &str = "IRUIProjectorWindow\0";
@@ -22,6 +23,20 @@ const ES_AUTOHSCROLL: u32 = 0x0080;
 const TBM_SETPOS: u32 = 0x0405;
 const PBM_SETPOS: u32 = 0x0402;
 const BM_SETCHECK: u32 = 0x00F1;
+
+const MAX_PENDING_CLICKS: usize = 64;
+
+#[derive(Default)]
+struct Clicks {
+    buttons: FastMap<usize, NodeId>,
+    pending: VecDeque<NodeId>,
+}
+
+// Win32 invokes the parent procedure on its owning UI thread. Keep click
+// state outside the host so synchronous Win32 calls cannot alias &mut self.
+thread_local! {
+    static CLICKS: RefCell<FastMap<usize, Clicks>> = RefCell::default();
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(core::iter::once(0)).collect()
@@ -54,6 +69,19 @@ unsafe extern "system" fn def_wndproc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
+    // Menu/accelerator WM_COMMAND messages have no child HWND.
+    if msg == WM_COMMAND && (wparam.0 >> 16) as u16 as u32 == BN_CLICKED && lparam.0 != 0 {
+        let root = GetAncestor(hwnd, GA_ROOT).0 as usize;
+        CLICKS.with(|clicks| {
+            if let Some(clicks) = clicks.borrow_mut().get_mut(&root) {
+                if let Some(&id) = clicks.buttons.get(&(lparam.0 as usize)) {
+                    if clicks.pending.len() < MAX_PENDING_CLICKS {
+                        clicks.pending.push_back(id);
+                    }
+                }
+            }
+        });
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
@@ -108,6 +136,11 @@ impl Win32Host {
         unsafe {
             let _ = ShowWindow(root, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
         }
+        CLICKS.with(|clicks| {
+            clicks
+                .borrow_mut()
+                .insert(root.0 as usize, Clicks::default())
+        });
         Ok(Self {
             root,
             map: FastMap::default(),
@@ -117,6 +150,19 @@ impl Win32Host {
 
     pub fn hwnd_of(&self, id: NodeId) -> Option<HWND> {
         self.map.get(&id).copied()
+    }
+
+    /// Take the oldest pending button activation after dispatching Win32
+    /// messages. Feed the returned ID into the frontend's `access_click`.
+    /// The queue keeps the first 64 pending clicks when full.
+    pub fn next_button_click(&mut self) -> Option<NodeId> {
+        CLICKS.with(|clicks| {
+            clicks
+                .borrow_mut()
+                .get_mut(&(self.root.0 as usize))?
+                .pending
+                .pop_front()
+        })
     }
 
     fn relative_rect(&self, node: &NodeSnapshot) -> Rect {
@@ -213,6 +259,13 @@ impl NativeHost for Win32Host {
         match hwnd {
             Ok(h) => {
                 self.map.insert(node.id, h);
+                if node.kind == Kind::Button {
+                    CLICKS.with(|clicks| {
+                        if let Some(clicks) = clicks.borrow_mut().get_mut(&(self.root.0 as usize)) {
+                            clicks.buttons.insert(h.0 as usize, node.id);
+                        }
+                    });
+                }
                 self.origins.insert(node.id, (node.rect.x, node.rect.y));
                 self.apply_state(h, node);
             }
@@ -223,6 +276,12 @@ impl NativeHost for Win32Host {
     fn remove(&mut self, id: NodeId) {
         self.origins.remove(&id);
         if let Some(hwnd) = self.map.remove(&id) {
+            CLICKS.with(|clicks| {
+                if let Some(clicks) = clicks.borrow_mut().get_mut(&(self.root.0 as usize)) {
+                    clicks.buttons.remove(&(hwnd.0 as usize));
+                    clicks.pending.retain(|&pending| pending != id);
+                }
+            });
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -232,6 +291,7 @@ impl NativeHost for Win32Host {
 
 impl Drop for Win32Host {
     fn drop(&mut self) {
+        CLICKS.with(|clicks| clicks.borrow_mut().remove(&(self.root.0 as usize)));
         unsafe {
             let _ = DestroyWindow(self.root);
         }
@@ -303,6 +363,38 @@ mod tests {
             assert_eq!(control_rect.left - parent_rect.left, x as i32 - 16);
             assert_eq!(control_rect.top - parent_rect.top, 8);
         }
+    }
+
+    #[test]
+    fn nested_native_button_queues_a_click_for_its_own_host() {
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, BM_CLICK};
+
+        let mut host = Win32Host::new("button test", 320, 200).unwrap();
+        let mut other = Win32Host::new("other window", 320, 200).unwrap();
+        let rect = Rect::new(8.0, 8.0, 100.0, 20.0);
+        host.upsert(&snap(
+            1,
+            None,
+            Kind::Container,
+            "",
+            Rect::new(0.0, 0.0, 200.0, 100.0),
+        ));
+        host.upsert(&snap(2, Some(1), Kind::Button, "Click", rect));
+        let button = host.hwnd_of(2).unwrap();
+
+        for _ in 0..MAX_PENDING_CLICKS + 3 {
+            // BM_CLICK exercises the control's native WM_COMMAND notification.
+            unsafe { SendMessageW(button, BM_CLICK, None, None) };
+        }
+        assert_eq!(other.next_button_click(), None);
+        for _ in 0..MAX_PENDING_CLICKS {
+            assert_eq!(host.next_button_click(), Some(2));
+        }
+        assert_eq!(host.next_button_click(), None);
+
+        unsafe { SendMessageW(button, BM_CLICK, None, None) };
+        host.remove(2);
+        assert_eq!(host.next_button_click(), None);
     }
 
     #[test]
