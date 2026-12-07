@@ -1181,7 +1181,7 @@ fn build_scene_inner(
             let fill = if node.checked {
                 st.fg
             } else {
-                Color::from_hex(0x2a2a33)
+                st.bg.unwrap_or(Color::from_hex(0x2a2a33))
             };
             items.push(DisplayItem::Rect {
                 rect: box_rect,
@@ -1193,7 +1193,7 @@ fn build_scene_inner(
                 let inner = Rect::new(box_rect.x + 5.0, box_rect.y + 5.0, 8.0, 8.0);
                 items.push(DisplayItem::Rect {
                     rect: inner,
-                    color: Color::from_hex(0x111116),
+                    color: st.bg.unwrap_or(Color::from_hex(0x111116)),
                     radius: 2.0,
                     border: None,
                 });

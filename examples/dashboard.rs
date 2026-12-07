@@ -152,8 +152,9 @@ impl Program for Dash {
                             );
                         }
                     });
-                    ui.checkbox("dark mode", &mut m.dark);
-                    ui.checkbox("wifi", &mut m.wifi);
+                    let checkbox = palette.text(14.0, scale).bg(palette.background);
+                    ui.checkbox_styled("dark mode", &mut m.dark, checkbox.clone());
+                    ui.checkbox_styled("wifi", &mut m.wifi, checkbox);
                     ui.text_input(
                         &mut m.name,
                         "type your name…",
@@ -273,6 +274,30 @@ mod tests {
         assert_eq!(app.find_rect("Hello, stranger").unwrap().h, initial);
         click(&mut app, "Smaller");
         assert_eq!(app.model.text_scale, 90);
+    }
+
+    #[test]
+    fn light_theme_scales_both_checkbox_labels() {
+        let mut app = App::<Dash>::new(model(), Size::new(800.0, 600.0));
+        app.frame(&FrameInput::default());
+        click(&mut app, "dark mode");
+        for _ in 0..3 {
+            click(&mut app, "Larger");
+        }
+        for label in ["dark mode", "wifi"] {
+            let text = app
+                .scene()
+                .iter()
+                .find_map(|item| match item {
+                    DisplayItem::Text(t) if app.interner().resolve(t.text) == label => Some(t),
+                    _ => None,
+                })
+                .expect("checkbox label");
+            assert_eq!(text.color, Color::from_hex(0x181820));
+            assert_eq!(text.size, 14.0 * 1.3);
+        }
+        click(&mut app, "wifi");
+        assert!(!app.model.wifi);
     }
 
     #[test]
