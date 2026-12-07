@@ -213,10 +213,15 @@ Behind the `window` feature (`src/gpu.rs`), IRUI ships a real backend:
   `App::frame_with` and requests redraws only on input. Coordinates are
   physical pixels.
 - **GPU**: `WgpuRenderer` implements `GpuDevice` over wgpu — rects are
-  SDF-rounded quads, text samples a glyph atlas built from the 5×7 font,
-  borders/images are quads, and sRGB targets get linearized vertex colours so
-  GPU bytes match the CPU renderer exactly. It renders to a surface *or* to an
-  offscreen texture with readback (`read_offscreen`).
+  SDF-rounded quads, text uses the 5×7 bitmap atlas by default, and borders
+  and images use quads. It renders to a surface or to an offscreen texture
+  with readback (`read_offscreen`).
+- **Unicode glyphs**: enable `window,shaped-text` to rasterize glyph masks from
+  installed fonts on demand. The GPU atlas has a fixed budget and retains a
+  bitmap fallback for glyphs it cannot fit or resolve. This improves Unicode
+  coverage; it does not add full text-run shaping or color emoji rendering.
+  Custom window hosts can share their `Rc<dyn TextSystem>` with
+  `WgpuRenderer::set_dynamic_text_system`.
 
 Verified on a GTX 1070 by `gpu_smoke`: the dashboard scene rendered offscreen
 matches the CPU framebuffer pixel-for-pixel at sampled points (background
