@@ -1452,7 +1452,10 @@ impl<P: Program> App<P> {
         let misses0 = self.layout_cache.misses;
         let viewport_rect = Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h);
         let mut damage = Damage::default();
-        let used_incremental = if !cfg!(feature = "taffy-layout")
+        // Persistent scene reuse compares last frame's rects with the current layout.
+        const INCREMENTAL_LAYOUT: bool =
+            !cfg!(any(feature = "taffy-layout", feature = "persistent-arena"));
+        let used_incremental = if INCREMENTAL_LAYOUT
             && self.customs.is_empty()
             && self.motion_states.is_empty()
             && self.motions_pending.is_empty()
@@ -1736,15 +1739,10 @@ impl<P: Program> App<P> {
             } else {
                 Some(&prev)
             };
-            let active_rects = if used_incremental {
-                &self.retained.rects
-            } else {
-                &self.new_rects
-            };
             crate::tree::build_scene_persistent(
                 &self.arena,
                 root,
-                active_rects,
+                &self.new_rects,
                 &mut self.interner,
                 &mut self.text_cache,
                 input.mouse,
@@ -1785,7 +1783,7 @@ impl<P: Program> App<P> {
             std::mem::swap(&mut self.retained.info, &mut self.new_info);
             std::mem::swap(&mut self.retained.order, &mut self.new_order);
         }
-        if !cfg!(feature = "taffy-layout") && !used_incremental {
+        if INCREMENTAL_LAYOUT && !used_incremental {
             self.prev_slots.clear();
             let nodes = self.arena.as_slice();
             self.prev_slots.reserve(nodes.len());

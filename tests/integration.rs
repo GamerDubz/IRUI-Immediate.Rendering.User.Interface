@@ -1457,6 +1457,17 @@ fn leaf_growth_damages_reflowed_siblings() {
         below_after,
         label_after
     );
+    let mut fresh = App::<GrowApp>::new(
+        GrowModel {
+            long: Signal::new(true),
+        },
+        Size::new(400.0, 200.0),
+    );
+    fresh.frame(&FrameInput::default());
+    assert!(
+        app.renderer.fb == fresh.renderer.fb,
+        "reflowed pixels differ from a fresh render"
+    );
 }
 
 // ------------------------------------------------------------- ordering semantics
