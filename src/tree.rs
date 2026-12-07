@@ -84,6 +84,8 @@ pub struct Node {
     /// Slider position 0..1; otherwise unused.
     pub value: f64,
     pub checked: bool,
+    pub(crate) disabled: bool,
+    pub(crate) keyboard_button: bool,
     pub style: Style,
     pub first_child: Option<usize>,
     pub last_child: Option<usize>,
@@ -112,6 +114,8 @@ impl Node {
             text: InternId(0),
             value: 0.0,
             checked: false,
+            disabled: false,
+            keyboard_button: false,
             style: Style::default(),
             first_child: None,
             last_child: None,
@@ -135,6 +139,8 @@ pub struct AccessNode {
     pub label: String,
     pub rect: Rect,
     pub focused: bool,
+    pub disabled: bool,
+    pub focusable: bool,
 }
 
 /// Snapshot a subtree as a standalone template (links remapped to template
@@ -195,7 +201,8 @@ pub fn hash_subtree(arena: &mut Arena<Node>, idx: usize) -> u64 {
                 (n.kind as u64)
                     | ((n.text.0 as u64) << 8)
                     | ((n.checked as u64) << 40)
-                    | ((n.child_count as u64) << 41),
+                    | ((n.disabled as u64) << 41)
+                    | ((n.child_count as u64) << 42),
             );
             if n.value != 0.0 {
                 h = mix_u64(h, n.value.to_bits());
@@ -1628,7 +1635,7 @@ fn emit_node_items(
             }
         }
         Kind::Button => {
-            let is_hover = hover.is_some_and(|p| rect.contains(p));
+            let is_hover = !node.disabled && hover.is_some_and(|p| rect.contains(p));
             let bg = st.bg.unwrap_or(Color::from_hex(0x2e8bff));
             let bg = if is_hover {
                 bg.lerp(Color::WHITE, 0.18)
