@@ -29,7 +29,15 @@ def main() -> None:
     run(*cargo, "test", "--locked", "--workspace")
     for feature in ("window", "shaped-text"):
         run(*cargo, "test", "--locked", "-p", "irui", "--features", feature)
-    run(*cargo, "test", "--locked", "--workspace", "--all-features")
+    if sys.platform == "win32":
+        # Hosted Windows intermittently exits in the GPU test process.
+        # Try serial device tests without dropping coverage or slowing the other crates.
+        run(*cargo, "test", "--locked", "--workspace", "--all-features",
+            "--exclude", "irui-backend-gpu")
+        run(*cargo, "test", "--locked", "-p", "irui-backend-gpu", "--all-features",
+            "--", "--test-threads=1")
+    else:
+        run(*cargo, "test", "--locked", "--workspace", "--all-features")
     run(*cargo, "clippy", "--locked", "--workspace", "--all-targets", "--all-features",
         "--", "-D", "warnings")
     run(*cargo, "fmt", "--all", "--", "--check")
