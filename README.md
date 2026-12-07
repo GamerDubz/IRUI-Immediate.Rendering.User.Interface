@@ -64,6 +64,24 @@ FrameInput ─► view() builds arena tree (sibling linked lists, interned strin
 
 ## Quickstart
 
+From an IRUI checkout, run the headless counter demo:
+
+```sh
+cargo run --example counter
+```
+
+The demo writes `target/counter.ppm`. To use the library from a separate
+Cargo project, add the checkout as a path dependency and adjust the path
+to match your directory layout:
+
+```toml
+[dependencies]
+irui = { path = "../IRUI-ImmediateRenderingUserInterface" }
+```
+
+Save the following as `src/main.rs` in your project, then run `cargo run`
+from its root. It writes `frame.ppm` in that directory.
+
 ```rust
 use irui::*;
 
@@ -104,15 +122,18 @@ automatically (equal-value `set` is a no-op).
 ## CLI and agent tooling
 
 Build the optional CLI with `cargo build --release --features mcp --bin irui`.
-Use `irui --help` for command details. `irui inspect --json` returns
+Run `./target/release/irui --help` from the checkout (on Windows,
+`.\target\release\irui.exe --help`). The `inspect --json` command returns
 the built-in counter's viewport, text, and frame counters without writing
-a file; `irui render preview.ppm` explicitly exports an image locally.
+a file. Use `render preview.ppm` to export an image locally.
 
 For MCP, point your client's stdio command at the built `irui` executable
-and pass `["mcp"]` as its arguments. The server exposes only version,
-features, and built-in scene inspection. It cannot export files or control
-another application. It negotiates MCP revisions 2024-11-05 through
+and pass `["mcp"]` as its arguments. It advertises four read-only tools:
+`irui_version`, `irui_features`, `irui_scene_texts`, and `irui_inspect`.
+It negotiates MCP revisions 2024-11-05 through
 2025-11-25 (2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25).
+
+For projects upgrading from Fusion UI, see the [migration notes](CHANGELOG.md#branding-and-migration).
 
 ## Measured performance
 
