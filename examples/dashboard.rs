@@ -145,7 +145,11 @@ impl Program for Dash {
                             ("Larger", Msg::Larger),
                             ("Reset size", Msg::ResetText),
                         ] {
-                            ui.button_msg_styled(label, Style::default().bg(action_color), action);
+                            ui.button_msg_styled(
+                                label,
+                                Style::default().bg(action_color).font_size(14.0 * scale),
+                                action,
+                            );
                         }
                     });
                     ui.checkbox("dark mode", &mut m.dark);
@@ -259,9 +263,11 @@ mod tests {
         let mut app = App::<Dash>::new(model(), Size::new(800.0, 600.0));
         app.frame(&FrameInput::default());
         let initial = app.find_rect("Hello, stranger").unwrap().h;
+        let button = app.find_rect("Larger").unwrap().h;
         click(&mut app, "Larger");
         assert_eq!(app.model.text_scale, 110);
         assert!(app.find_rect("Hello, stranger").unwrap().h > initial);
+        assert!(app.find_rect("Larger").unwrap().h > button);
         click(&mut app, "Reset size");
         assert_eq!(app.model.text_scale, 100);
         assert_eq!(app.find_rect("Hello, stranger").unwrap().h, initial);
@@ -273,10 +279,12 @@ mod tests {
     fn theme_repaints_the_dash_and_text_size_has_limits() {
         let mut app = App::<Dash>::new(model(), Size::new(800.0, 600.0));
         app.frame(&FrameInput::default());
-        let dark = app.renderer.fb.clone();
+        // Top-right margin is dashboard background, not a widget.
+        let pixel = 6 * 800 + 790;
+        assert_eq!(app.renderer.fb[pixel], Color::from_hex(0x14141c).to_argb());
         click(&mut app, "dark mode");
         assert!(!app.model.dark);
-        assert_ne!(app.renderer.fb, dark);
+        assert_eq!(app.renderer.fb[pixel], Color::from_hex(0xeef0f4).to_argb());
         for _ in 0..10 {
             Dash::update(&mut app.model, Msg::Larger);
         }
