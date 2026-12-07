@@ -7,7 +7,7 @@
 //! facade re-exports every item at its original path. Behind the common
 //! `IRUIBackend` trait is P1.4.
 
-#[cfg(feature = "window")]
+#[cfg(feature = "renderer")]
 pub mod gpu;
 #[cfg(feature = "window")]
 pub mod runner;

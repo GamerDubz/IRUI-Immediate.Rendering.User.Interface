@@ -6,10 +6,12 @@ description = "IRUI Layer 4 GPU targets: wgpu instanced-quad renderer + winit ru
 license = "MIT OR Apache-2.0"
 
 [features]
+# wgpu renderer only (offscreen/windowless-capable): no winit.
+renderer = ["dep:wgpu", "dep:pollster"]
 # Real window + GPU backend (winit runner + wgpu renderer).
-window = ["dep:wgpu", "dep:winit", "dep:pollster"]
+window = ["renderer", "dep:winit"]
 # GPU vello backend (scene encoding -> wgpu surfaces/textures).
-vello = ["dep:vello", "dep:kurbo", "dep:wgpu", "dep:pollster"]
+vello = ["dep:vello", "dep:kurbo", "renderer"]
 # AccessKit tree conversion (forwarded; runner matches on its types).
 accesskit = ["dep:accesskit", "irui-frontends/accesskit"]
 # Live platform accessibility via accesskit_winit (winit adapter).

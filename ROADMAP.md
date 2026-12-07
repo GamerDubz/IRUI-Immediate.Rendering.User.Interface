@@ -134,7 +134,7 @@ Members are added when their phase item starts — no stub crates.
 | `irui-core` | `core.rs`, `geom.rs`, `tree.rs` (diff/damage), `render.rs` scene/`GpuDevice`, `anim.rs`, `extend.rs` a11y data, `input.rs` | ✅ extracted (P1.1/1) + `#![no_std]`+alloc (P1.2, wasm32-checked); a11y builders/`input.rs` now in irui-frontends (P1.1/3) |
 | `irui-layout` | built-in flex/grid in `tree.rs`; `taffy` (`taffy-layout`); `parley` (`parley-text`); `ropey`; `cosmic-text` | ✅ plugins extracted (P1.1/2) + single `arrange` seam (P1.3); kasuari = P3.5 |
 | `irui-frontends` | `ui.rs` (`Ui`/`Program`), `extend.rs` (`ImmediateApp`/`ViewProgram`) | ◐ slice 3 extracted (2026-12-07, incl. `input.rs`); HTML/CSS = P3.4 |
-| `irui-backend-gpu` | `gpu.rs` (`window`: wgpu), `vello_gpu_backend.rs` (`vello`) | ◐ slice 4 extracted (2026-12-07): renderer split from runners; `IRUIBackend` trait = P1.4 |
+| `irui-backend-gpu` | `gpu.rs` (`window`: wgpu), `vello_gpu_backend.rs` (`vello`) | ✅ extracted (P1.1/4) + both devices behind `IRUIBackend`, windowless `renderer` feature (P1.4) |
 | `irui-backend-cpu` | `CpuRenderer`, `tiny_skia_backend.rs`, `vello_backend.rs`, `softbuffer` | ◐ slice 4 extracted (2026-12-07): tiny-skia/vello_cpu/softbuffer runner; built-in `CpuRenderer` stays in irui-core; GPU→CPU fallback = P1.5 |
 | `irui-backend-os` | `accesskit-winit` live tree; `rfd` dialogs; `arboard` clipboard | ◐ services exist; native-control projection = P3.2 |
 | `irui-backend-tui` | `TerminalDevice` (ANSI over the scene) | ◐ no crossterm yet — P2.2 |
@@ -223,7 +223,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   Depends on P1.1 (P1.2 in parallel-safe order: layout after core types
   settle).
 
-### ⏭ P1.4 — `irui-backend-gpu` (wgpu + vello)
+### ✅ P1.4 — `irui-backend-gpu` (wgpu + vello) (done 2026-12-07)
 
 - **Goal:** move the wgpu quad pipeline and the vello scene backend
   behind `IRUIBackend`; renderer must also be usable windowless
@@ -232,7 +232,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   candidates for Archetypes 4–5 needs only, adopted in Phase 3 items
   with verification — not Phase 1 by default. Depends on P1.1–P1.2.
 
-### P1.5 — `irui-backend-cpu` + GPU→CPU fallback
+### ⏭ P1.5 — `irui-backend-cpu` + GPU→CPU fallback
 
 - **Goal:** `CpuRenderer`/`tiny-skia`/`vello_cpu` + `softbuffer` present
   behind `IRUIBackend`, plus automatic fallback: GPU unavailable →

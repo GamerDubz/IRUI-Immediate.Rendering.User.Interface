@@ -6,28 +6,32 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-### ✅ P1.3 — `irui-layout` as swappable solver plugins (complete 2026-12-07)
+### ✅ P1.4 — `irui-backend-gpu` behind `IRUIBackend` (complete 2026-12-07)
 
-One core-facing seam: `irui_layout::arrange(...)` dispatches to the
-taffy plugin under `taffy-layout`, else core's built-in flex/grid;
-`irui-frontends` calls it once with no solver cfg-branch (the two
-cfg'd call sites collapsed). Text seam unchanged and already singular:
-core `TextSystem` trait with layout plugins (cosmic shaping/parley
-measurement) selected via `App::set_text_system`, core bitmap default.
-Deferred solving: frame-level structural-hash gate already skips
-arrange on unchanged frames; both solvers measure through
-`LayoutCache`/`TextCache` (dirty subtrees only). Taffy's TaffyTree is
-rebuilt per solved frame (documented in `taffy_layout.rs`); kasuari
-remains P3.5.
+Both GPU devices implement `IRUIBackend` by delegating to their
+existing `GpuDevice::draw`: `WgpuRenderer` (quad pipeline) and
+`VelloDevice` (vello scene), `Error = String`, `Input = FrameInput`.
+Core's trait widened to a core-owned `Frame { items, batches,
+interner, damage_rects }` (the exact `draw` inputs `App` passes);
+damage rects are accepted but currently full-frame on both devices
+(documented at each impl). `poll_events` appends nothing on both —
+events arrive via the existing push-based winit runner; the trait
+surface serves pull-based embedder hosts. Windowless: new backend
+feature `renderer = [wgpu, pollster]` (gpu module gates on it,
+`window = [renderer, winit]`); facade `window` unchanged.
 
-Verified (2026-12-07): `--workspace` default (built-in),
-`-p irui` window + shaped-text, `--workspace --all-features`
-(taffy+parley+cosmic through the seam; solver-agnostic
-`grid_layout_places_cells_row_major` passes under both solvers),
-clippy `-D warnings`, `fmt --check`, hook self-check,
-`counter`/`dashboard` run, `gpu_smoke` parity OK.
+Verified (2026-12-07):
+- [x] `cargo check -p irui-backend-gpu --features renderer` clean and
+  clippy `-D warnings` clean on renderer-only; `cargo tree -p
+  irui-backend-gpu --features renderer` contains **zero winit lines**.
+- [x] New trait tests render real offscreen frames through
+  `IRUIBackend` for both devices (quad + vello pixel assertions).
+- [x] Gates: `--workspace` default, `-p irui` window + shaped-text,
+  `--workspace --all-features` (every block `ok`, exit 0), clippy
+  `-D warnings`, `fmt --check`, hook self-check, `counter` +
+  `dashboard` run, `gpu_smoke` parity OK.
 
-Next: ⏭ **P1.4** (`irui-backend-gpu` behind `IRUIBackend`) in
+Next: ⏭ **P1.5** (`irui-backend-cpu` + GPU→CPU fallback) in
 ROADMAP.md — its plan gets written into this section when picked up.
 
 ### Handoff snapshot (for a fresh session)

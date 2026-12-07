@@ -5,6 +5,7 @@
 //! slice 4; logic unchanged. Usable offscreen with no winit in the
 //! build (windowless render into a host texture).
 
+use irui_core::backend::{Frame, IRUIBackend};
 use irui_core::core::*;
 use irui_core::render::*;
 
@@ -1098,6 +1099,23 @@ impl GpuDevice for WgpuRenderer {
     }
 }
 
+/// Layer-4 contract (P1.4): delegates to `GpuDevice::draw`. Damage
+/// rects are accepted but currently ignored — the quad pipeline
+/// redraws the whole target per frame (offscreen texture or surface).
+impl IRUIBackend for WgpuRenderer {
+    type Error = String;
+    type Input = irui_frontends::ui::FrameInput;
+    fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), String> {
+        GpuDevice::draw(self, frame.batches, frame.items, frame.interner);
+        Ok(())
+    }
+    fn poll_events(&mut self, _out: &mut Vec<Self::Input>) -> Result<(), String> {
+        // Events arrive via the push-based winit runner (see `runner`);
+        // this device owns no event source.
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1126,5 +1144,36 @@ mod tests {
         assert_eq!(insts[0].rect, [0.0, 0.0, 20.0, 20.0]);
         assert_eq!(insts[0].radius_kind, [4.0, 0.0]);
         assert_eq!(insts[1].radius_kind[1], 1.0, "text kind");
+    }
+
+    #[test]
+    fn irui_backend_renders_offscreen_frame() {
+        let Ok(mut dev) = WgpuRenderer::new_offscreen(64, 64) else {
+            return;
+        };
+        let inr = Interner::new();
+        let items = vec![DisplayItem::Rect {
+            rect: Rect::new(4.0, 4.0, 20.0, 12.0),
+            color: Color::rgb(200, 30, 30),
+            radius: 4.0,
+            border: None,
+        }];
+        let damage = [Rect::new(0.0, 0.0, 64.0, 64.0)];
+        let frame = Frame {
+            items: &items,
+            batches: &batch(&items),
+            interner: &inr,
+            damage_rects: &damage,
+        };
+        dev.render_frame(&frame).expect("render_frame");
+        let mut events = Vec::new();
+        dev.poll_events(&mut events).expect("poll_events");
+        assert!(events.is_empty());
+        let (w, h, px) = dev.read_offscreen().expect("readback");
+        assert_eq!((w, h), (64, 64));
+        assert!(
+            px.iter().any(|&b| b != 0),
+            "framebuffer should not be blank"
+        );
     }
 }

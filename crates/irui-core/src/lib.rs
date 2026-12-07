@@ -33,7 +33,7 @@ pub mod render;
 pub mod tree;
 
 pub use anim::{Easing, Keyframes, Spring};
-pub use backend::IRUIBackend;
+pub use backend::{Frame, IRUIBackend};
 #[cfg(feature = "std")]
 pub use core::FileDialog;
 pub use core::{

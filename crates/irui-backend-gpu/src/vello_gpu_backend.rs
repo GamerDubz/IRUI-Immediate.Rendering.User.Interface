@@ -5,6 +5,7 @@
 //! wgpu texture. Images use the same deterministic tint as the other
 //! backends (placeholder parity — there is no texture upload path yet).
 
+use irui_core::backend::{Frame, IRUIBackend};
 use irui_core::core::*;
 use irui_core::render::*;
 use kurbo::{
@@ -417,6 +418,23 @@ impl GpuDevice for VelloDevice {
     }
 }
 
+/// Layer-4 contract (P1.4): delegates to `GpuDevice::draw`. Damage
+/// rects are accepted but currently ignored — vello re-renders the
+/// whole scene into its target texture per frame.
+impl IRUIBackend for VelloDevice {
+    type Error = String;
+    type Input = irui_frontends::ui::FrameInput;
+    fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), String> {
+        GpuDevice::draw(self, frame.batches, frame.items, frame.interner);
+        Ok(())
+    }
+    fn poll_events(&mut self, _out: &mut Vec<Self::Input>) -> Result<(), String> {
+        // Events arrive via the push-based winit runner (see `runner`
+        // in this crate); this device owns no event source.
+        Ok(())
+    }
+}
+
 #[cfg(feature = "shaped-text")]
 #[cfg(test)]
 mod tests {
@@ -483,5 +501,30 @@ mod tests {
             &[30, 30, 200, 255],
             "rect pixel on shared device"
         );
+    }
+
+    #[test]
+    fn irui_backend_renders_offscreen_frame() {
+        let inr = Interner::new();
+        let items = vec![DisplayItem::Rect {
+            rect: Rect::new(0.0, 0.0, 20.0, 20.0),
+            color: Color::rgb(200, 30, 30),
+            radius: 4.0,
+            border: None,
+        }];
+        let mut dev = VelloDevice::new_offscreen(48, 20).expect("vello offscreen device");
+        let frame = Frame {
+            items: &items,
+            batches: &batch(&items),
+            interner: &inr,
+            damage_rects: &[],
+        };
+        dev.render_frame(&frame).expect("render_frame");
+        let mut events = Vec::new();
+        dev.poll_events(&mut events).expect("poll_events");
+        assert!(events.is_empty());
+        let px = dev.read_rgba8().expect("readback");
+        let i = ((2 * 48 + 2) * 4) as usize;
+        assert_eq!(&px[i..i + 4], &[200, 30, 30, 255], "rect pixel via trait");
     }
 }
