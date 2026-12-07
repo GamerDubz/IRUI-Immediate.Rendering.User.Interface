@@ -61,6 +61,15 @@ default library. CLI and MCP share the same headless demo and diagnostics.
 The stdio server is read-only; only the explicit CLI render command exports
 a PPM to disk. Neither path adds a new library API.
 
+## Native dependency pins
+
+The workspace pins an upstream Cosmic Text revision that uses HarfRust 0.12.
+The Wayland scanner backport keeps the 0.31.11 code generator and applies
+upstream commit `8de49ccb` to its parser for quick-xml 0.42. The Wayland decoration backport in
+`vendor/sctk-adwaita` keeps the winit 0.30 interface and uses the Skrifa title
+renderer from sctk-adwaita 0.11.1. Revisit the pins when compatible releases
+carry the fixes and winit can select Skrifa directly.
+
 ## Ecosystem mapping (adopted / compatible / deferred / rejected)
 
 Decisions from surveying the Rust GUI ecosystem. "Compatible" means the

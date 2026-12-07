@@ -1,0 +1,47 @@
+[package]
+edition = "2021"
+rust-version = "1.86"
+name = "wayland-scanner"
+publish = false
+version = "0.31.11"
+authors = ["Elinor Berger <elinor@safaradeg.net>"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Wayland Scanner for generating rust APIs from XML wayland protocol files."
+documentation = "https://docs.rs/wayland-scanner/"
+readme = "README.md"
+keywords = [
+    "wayland",
+    "codegen",
+]
+categories = [
+    "gui",
+    "api-bindings",
+]
+license = "MIT"
+repository = "https://github.com/smithay/wayland-rs"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = [
+    "--cfg",
+    "docsrs",
+]
+
+[lib]
+name = "wayland_scanner"
+path = "src/lib.rs"
+proc-macro = true
+
+[dependencies.proc-macro2]
+version = "1.0.11"
+
+[dependencies.quick-xml]
+version = "0.42"
+
+[dependencies.quote]
+version = "1.0"

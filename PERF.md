@@ -167,6 +167,13 @@ the full frame; pixel tests prove undamaged regions are untouched.
 
 ## Head-to-head — `compare-bench/` (same program, this machine)
 
+The older comparison keeps Iced 0.14's Cosmic Text 0.15 API through a local
+source patch using HarfRust 0.12 and fontdb 0.24. Slint's image dependencies
+use the patched Image source shared with the GPUI benchmark and the upstream
+GIF revision that uses Weezl 0.2. The lockfile selects typed-index-collections
+3.2.3, the latest compatible release before its optional Bincode dependency.
+The figures below were recorded before these dependency changes.
+
 Program: tick label + 60 rows of (label, button, label, spacer), 900×700,
 tick changes every frame. Median of 5 runs × 500 frames, repeated 4×.
 What each timing includes differs — read the middle column:

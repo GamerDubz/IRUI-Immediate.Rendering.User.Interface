@@ -102,7 +102,7 @@ irui-backend-gpu = { path = "crates/irui-backend-gpu", version = "0.1.0" }
 irui-backend-cpu = { path = "crates/irui-backend-cpu", version = "0.1.0" }
 # Layer 4 terminal target (ROADMAP P2.2), see crates/irui-backend-tui.
 irui-backend-tui = { path = "crates/irui-backend-tui", version = "0.1.0" }
-serde_json = { version = "1", optional = true }
+serde_json = { version = "1.0.157", optional = true }
 # Kept for examples/vello_windowed.rs direct use (see `window` feature).
 wgpu = { version = "30", optional = true }
 winit = { version = "0.30", optional = true }
@@ -126,3 +126,10 @@ panic = "abort"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+
+[patch.crates-io]
+# Remove these pins when compatible releases include the HarfRust and quick-xml fixes.
+cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "8195b1160ea3aaa7c0fd1b079158de808dc027fb" }
+wayland-scanner = { path = "vendor/wayland-scanner" }
+# winit 0.30 enables the legacy title feature; the backport uses Skrifa for it.
+sctk-adwaita = { path = "vendor/sctk-adwaita" }

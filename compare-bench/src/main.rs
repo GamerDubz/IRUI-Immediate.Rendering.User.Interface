@@ -135,9 +135,18 @@ fn egui_frame(ctx: &egui::Context, tick: u64) {
             });
         }
     });
-    let out = ctx.end_pass();
+    let mut out = ctx.end_pass();
     let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
     std::hint::black_box(&prims);
+    // This benchmark stops at tessellation and has no GPU texture uploader.
+    out.textures_delta.clear();
+}
+
+#[test]
+fn egui_tessellates_consecutive_headless_frames() {
+    let context = egui::Context::default();
+    egui_frame(&context, 1);
+    egui_frame(&context, 2);
 }
 
 // --------------------------------------------------------------- Iced
@@ -203,7 +212,9 @@ impl IcedBench {
             iced_core::Size::new(0.0, 0.0),
             iced_core::Size::new(900.0, 700.0),
         );
-        let node = el.as_widget_mut().layout(&mut self.tree, &self.renderer, &limits);
+        let node = el
+            .as_widget_mut()
+            .layout(&mut self.tree, &self.renderer, &limits);
         let layout = iced_core::Layout::new(&node);
         let viewport_rect = iced_core::Rectangle::new(
             iced_core::Point::new(0.0, 0.0),
@@ -229,7 +240,10 @@ impl IcedBench {
             &[viewport_rect],
             iced_core::Color::WHITE,
         );
-        self.pixmap.pixel(450, 350).map(|p| p.red() as u32).unwrap_or(0)
+        self.pixmap
+            .pixel(450, 350)
+            .map(|p| p.red() as u32)
+            .unwrap_or(0)
     }
 }
 
@@ -272,7 +286,9 @@ impl SlintBench {
         Self {
             window,
             ui,
-            buffer: (0..900 * 700).map(|_| slint::Rgb8Pixel::default()).collect(),
+            buffer: (0..900 * 700)
+                .map(|_| slint::Rgb8Pixel::default())
+                .collect(),
             frames_seen: 0,
         }
     }
@@ -297,7 +313,12 @@ impl SlintBench {
 }
 
 fn main() {
-    println!("same program (tick + 60 rows), 900x700, release, this machine");
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    println!("same program (tick + 60 rows), 900x700, {profile}, this machine");
     println!("median of 5 runs x 500 frames\n");
 
     let mut fus = irui_bench::Bench::new();
@@ -324,10 +345,16 @@ fn main() {
 
     let mut iced_whole = IcedBench::new();
     let mut checksum = 0u32;
-    let i_whole = bench_n("iced    whole frame (diff+layout+draw+paint)", 10, 30, 3, || {
-        it += 1;
-        checksum = checksum.wrapping_add(iced_whole.frame(it));
-    });
+    let i_whole = bench_n(
+        "iced    whole frame (diff+layout+draw+paint)",
+        10,
+        30,
+        3,
+        || {
+            it += 1;
+            checksum = checksum.wrapping_add(iced_whole.frame(it));
+        },
+    );
     println!("  (iced pixmap checksum sample: {checksum:#x})");
 
     let mut slint_bench = SlintBench::new();

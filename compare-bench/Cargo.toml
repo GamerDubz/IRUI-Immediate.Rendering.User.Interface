@@ -23,3 +23,10 @@ slint-build = "1.19"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+
+[patch.crates-io]
+# Keep the older comparison's Iced API while using fixed HarfRust and fontdb.
+cosmic-text = { path = "vendor/cosmic-text" }
+# Share the same compatible image fix as the standalone GPUI benchmark.
+image = { path = "gpui-list/vendor/image" }
+gif = { git = "https://github.com/image-rs/image-gif.git", rev = "e60e4dd7708cc50f9371185cefa04273f410f116" }

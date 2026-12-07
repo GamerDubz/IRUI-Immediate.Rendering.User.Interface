@@ -24,9 +24,12 @@ gif = { git = "https://github.com/image-rs/image-gif.git", rev = "e60e4dd7708cc5
 tiff = { git = "https://github.com/image-rs/image-tiff.git", rev = "0fdf1e05021983061f3a1029adfd1ace147c7dc6" }
 
 # AIKIDO-2026-173392: use the upstream Wayland scanner migration to quick-xml 0.42.
-wayland-scanner = { git = "https://github.com/smithay/wayland-rs.git", rev = "8de49ccbf5eff398a1313c6869a0e3749904d74c" }
+wayland-scanner = { path = "../../vendor/wayland-scanner" }
 
 # Keep these compatibility patches local to the standalone benchmark.
 image = { path = "vendor/image" }
 markup5ever = { path = "vendor/markup5ever" }
 string_cache = { path = "vendor/string_cache" }
+
+# Keep automatic direction detection with the newer Cosmic Text API on Linux.
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
