@@ -156,6 +156,10 @@ pub struct Color {
     pub b: u8,
     pub a: u8,
 }
+/// OKLCH chroma below which a colour counts as grey: sRGB greys measure under
+/// 4e-7 (rounding), the least saturated non-grey (254, 255, 255) about 1e-3.
+const ACHROMATIC_CHROMA: f32 = 1e-4;
+
 impl Color {
     pub const TRANSPARENT: Self = Self {
         r: 0,
@@ -236,12 +240,6 @@ impl Color {
         let m_ = l - 0.1055613458 * a_ - 0.0638541728 * b_;
         let s_ = l - 0.0894841775 * a_ - 1.291_485_5480 * b_;
         let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
-        let lin = |r: f32, g: f32, b: f32| {
-            let v = 4.076_741_6621 * r - 3.307_711_5913 * g + 0.2309699292 * b;
-            let _ = (r, g, b);
-            v
-        };
-        let _ = lin;
         let r = 4.076_741_6621 * l3 - 3.307_711_5913 * m3 + 0.2309699292 * s3;
         let g = -1.268_438_0046 * l3 + 2.609_757_4011 * m3 - 0.3413193965 * s3;
         let b = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707_614_7010 * s3;
@@ -268,8 +266,15 @@ impl Color {
             let [l, a, b] = c.to_oklab();
             (l, (a * a + b * b).sqrt(), b.atan2(a))
         };
-        let (l1, c1, h1) = to_lch(*self);
-        let (l2, c2, h2) = to_lch(o);
+        let (l1, c1, mut h1) = to_lch(*self);
+        let (l2, c2, mut h2) = to_lch(o);
+        // A grey has no hue (`atan2` of rounding noise), so it takes the other end's
+        // hue, as CSS Color 4 does for powerless hues; otherwise white→blue passes green.
+        if c1 < ACHROMATIC_CHROMA {
+            h1 = h2;
+        } else if c2 < ACHROMATIC_CHROMA {
+            h2 = h1;
+        }
         let mut dh = h2 - h1;
         while dh > std::f32::consts::PI {
             dh -= 2.0 * std::f32::consts::PI;
@@ -278,7 +283,9 @@ impl Color {
             dh += 2.0 * std::f32::consts::PI;
         }
         let (l, c, h) = (l1 + (l2 - l1) * t, c1 + (c2 - c1) * t, h1 + dh * t);
-        let alpha = (self.a as f32 + (o.a as f32 - self.a as f32) * t) as u8;
+        let alpha = (self.a as f32 + (o.a as f32 - self.a as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8;
         Color::from_oklab([l, c * h.cos(), c * h.sin()], alpha)
     }
 
@@ -492,3 +499,39 @@ pub fn mix_u64(mut h: u64, v: u64) -> u64 {
 
 /// Stable node identity within a frame's structure (path + kind + text).
 pub type NodeId = u64;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oklch_lerp_from_grey_keeps_the_other_colours_hue() {
+        let white = Color::rgba(255, 255, 255, 255);
+        let blue = Color::rgba(0, 0, 255, 255);
+        let mid = white.lerp_oklch(blue, 0.5);
+        // Halfway from white to blue is a light blue, not the green the noise hue gave
+        assert!(
+            mid.b > mid.g && mid.b > mid.r,
+            "white→blue midpoint {mid:?}"
+        );
+        let mid = blue.lerp_oklch(white, 0.5);
+        assert!(
+            mid.b > mid.g && mid.b > mid.r,
+            "blue→white midpoint {mid:?}"
+        );
+        let red = Color::rgba(255, 0, 0, 255);
+        let mid = Color::rgba(128, 128, 128, 255).lerp_oklch(red, 0.5);
+        assert!(
+            mid.r > mid.g && mid.g.abs_diff(mid.b) < 24,
+            "grey→red midpoint {mid:?}"
+        );
+    }
+
+    #[test]
+    fn oklch_lerp_rounds_alpha_like_lerp() {
+        let red = Color::rgba(255, 0, 0, 255);
+        let clear = red.with_alpha(0);
+        assert_eq!(clear.lerp_oklch(red, 0.5).a, clear.lerp(red, 0.5).a);
+        assert_eq!(clear.lerp_oklch(red, 1.0), red);
+    }
+}
