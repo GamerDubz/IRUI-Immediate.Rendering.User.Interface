@@ -1612,10 +1612,11 @@ mod cpu_present_tests {
     #[test]
     fn preserves_undamaged_pixels_and_copies_fractional_coverage() {
         let mut target = [0x0000_00ff; 48];
-        let mut source = [0xff00_00ff; 48];
+        let source = [0x9aff_0012; 48];
+        let mut expected = target;
         for y in 1..3 {
             for x in 0..3 {
-                source[y * 8 + x] = 0x9aff_0012;
+                expected[y * 8 + x] = 0x00ff_0012;
             }
         }
         let rects = prepare_cpu_present(
@@ -1639,7 +1640,7 @@ mod cpu_present_tests {
             ),
             (0, 1, 3, 2)
         );
-        assert_eq!(target, source.map(|p| p & 0x00ff_ffff));
+        assert_eq!(target, expected);
     }
 
     #[test]
