@@ -1,10 +1,14 @@
 # IRUI (Immediate Rendering User Interface)
 
 > Immediate-mode Rust UI that sleeps when nothing changes and renders on
-> CPU or GPU from one scene. Dependency-free core: Elm `Program`, immediate `Ui`, reactive
+> CPU or GPU from one scene. Workspace (facade `irui` + `irui-core`/
+> `irui-layout`/`irui-frontends`/`irui-backend-gpu`/`irui-backend-cpu`/
+> `irui-backend-tui`/`irui-backend-web`/`irui-backend-os`):
+> dependency-free `#![no_std]`+alloc core — Elm `Program`, immediate `Ui`, reactive
 > `Signal`s, arena retained tree, structural-hash frame skipping,
 > own-hash damage diffing, CPU software renderer + optional wgpu/winit
-> backend, optional cosmic-text shaping. Pre-1.0 (0.1.x).
+> backend, optional cosmic-text shaping. Entry: `irui::run(model, title, size)`.
+> Pre-1.0 (0.1.x).
 > Not source-compatible with egui/Iced/Slint/Xilem/Floem/GPUI (shape
 > wrappers only). Measured edge: idle-frame cost + dependency-free core;
 > tick frames at parity with egui (see PERF.md).
@@ -22,10 +26,11 @@
 
 ## Build & test
 
-    cargo +stable-x86_64-pc-windows-msvc test
-    cargo +stable-x86_64-pc-windows-msvc test --features window
-    cargo +stable-x86_64-pc-windows-msvc test --features shaped-text
-    cargo +stable-x86_64-pc-windows-msvc clippy --all-targets --features window
+    cargo +stable-x86_64-pc-windows-msvc test --workspace
+    cargo +stable-x86_64-pc-windows-msvc test -p irui --features window
+    cargo +stable-x86_64-pc-windows-msvc test -p irui --features shaped-text
+    cargo +stable-x86_64-pc-windows-msvc clippy --workspace --all-targets --all-features -- -D warnings
+    cargo +stable-x86_64-pc-windows-msvc check -p irui-core --no-default-features --target wasm32-unknown-unknown
     cargo +stable-x86_64-pc-windows-msvc run --release --features window,shaped-text --example gpu_smoke
     cargo +stable-x86_64-pc-windows-msvc run --release --manifest-path compare-bench/Cargo.toml
 

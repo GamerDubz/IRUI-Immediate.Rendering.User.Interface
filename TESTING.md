@@ -6,10 +6,10 @@ explicit smoke runs at the bottom. Toolchain:
 
 ## Layers
 
-1. **Module unit tests** (`#[cfg(test)]` in each `src/` file): geometry,
-   arena reuse, interner dedup, signal versioning/wakeups, layout cache,
-   batching, CPU rasterizer pixels (alpha blend, rounded corners,
-   damage-clipped repaint leaves undamaged pixels untouched).
+1. **Module unit tests** (`#[cfg(test)]` in each crate's `src/` files):
+   geometry, arena reuse, interner dedup, signal versioning/wakeups,
+   layout cache, batching, CPU rasterizer pixels (alpha blend, rounded
+   corners, damage-clipped repaint leaves undamaged pixels untouched).
 2. **Integration tests** (`tests/integration.rs`): full frames through
    `App` with simulated `FrameInput`. The core pattern:
 
@@ -26,9 +26,19 @@ explicit smoke runs at the bottom. Toolchain:
    tests don't depend on node-id internals — except the identity tests,
    which deliberately capture ids by `Kind` to assert stability across
    text edits, sibling insertions (scoped/keyed), and capture.
+
+   **`TestHarness<P>`** (in `irui_frontends::ui`, re-exported as
+   `irui::TestHarness`) wraps the same `App` with the kittest-style
+   surface: `click_text`/`click_role`/`click_access`/`click_at`,
+   `drag(from, to)` (press → move → release), `hover(p)`,
+   `type_text`, `press(KeyAction)`, `find_access(role, label)`,
+   `find_all_access(role)`, `focused_access()`, plus `a11y_snapshot()`
+   and `layout_snapshot()` strings for snapshot assertions in
+   `cargo test`. It runs its first frame in `new`, and `harness.app`
+   is the raw `App` when a test needs rects/stats directly.
 3. **Feature tests**: `shaping.rs` cosmic tests (real system fonts
    required; skipped fonts would fail loudly, not silently), extend
-   adapters in `src/extend.rs`.
+   adapters in `crates/irui-frontends/src/extend.rs`.
 
 ## Text redraw parity at 1080p and 4K
 

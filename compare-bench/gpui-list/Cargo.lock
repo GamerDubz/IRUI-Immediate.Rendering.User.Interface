@@ -3771,7 +3771,51 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 name = "irui"
 version = "0.1.0"
 dependencies = [
- "cosmic-text",
+ "irui-backend-cpu",
+ "irui-backend-gpu",
+ "irui-backend-tui",
+ "irui-core",
+ "irui-frontends",
+ "irui-layout",
+]
+
+[[package]]
+name = "irui-backend-cpu"
+version = "0.1.0"
+dependencies = [
+ "irui-core",
+ "irui-frontends",
+ "irui-layout",
+]
+
+[[package]]
+name = "irui-backend-gpu"
+version = "0.1.0"
+dependencies = [
+ "irui-core",
+ "irui-frontends",
+ "irui-layout",
+]
+
+[[package]]
+name = "irui-backend-tui"
+version = "0.1.0"
+dependencies = [
+ "irui-core",
+ "irui-frontends",
+ "unicode-linebreak",
+]
+
+[[package]]
+name = "irui-core"
+version = "0.1.0"
+
+[[package]]
+name = "irui-frontends"
+version = "0.1.0"
+dependencies = [
+ "irui-core",
+ "irui-layout",
 ]
 
 [[package]]
@@ -3780,6 +3824,14 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "irui",
+]
+
+[[package]]
+name = "irui-layout"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "irui-core",
 ]
 
 [[package]]

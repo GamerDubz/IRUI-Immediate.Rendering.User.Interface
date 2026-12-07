@@ -1,0 +1,153 @@
+//! # irui-backend-os — IRUI Layer 4, native OS projector
+//!
+//! Diff arena snapshots onto live native widgets, changed
+//! properties only (ROADMAP P3.2, slice 1): the platform-neutral
+//! [`Projector`] drives a [`NativeHost`] from `backend-web` patch
+//! diffs; the Win32 host (feature `windows`) is the first concrete
+//! host. macOS (objc2/AppKit) and GTK4 hosts, the native event
+//! back-channel, IME and menus (muda) are later slices — all deps
+//! verified in-plan (see PLAN.md P3.2) before adoption.
+//!
+//! The projector is render-only in this slice: native → arena
+//! events (clicks, edits) are not yet fed back as `FrameInput`.
+
+use irui_core::core::NodeId;
+use irui_core::tree::NodeSnapshot;
+use std::collections::BTreeMap;
+
+/// A native widget surface the projector can mutate. Called ONLY
+/// for nodes the snapshot diff touched (changed properties only):
+/// `upsert` creates or fully updates one widget's text/rect/value,
+/// `remove` destroys it.
+pub trait NativeHost {
+    fn upsert(&mut self, node: &NodeSnapshot);
+    fn remove(&mut self, id: NodeId);
+}
+
+/// Snapshot-diffing projector over any [`NativeHost`]. Holds the
+/// consumer-side mirror state (same shape `backend-web::apply`
+/// maintains) and forwards only diffs to the host.
+pub struct Projector<H: NativeHost> {
+    host: H,
+    state: BTreeMap<NodeId, NodeSnapshot>,
+    viewport: (f32, f32),
+}
+
+impl<H: NativeHost> Projector<H> {
+    pub fn new(host: H, viewport: (f32, f32)) -> Self {
+        Self {
+            host,
+            state: BTreeMap::new(),
+            viewport,
+        }
+    }
+
+    pub fn host(&mut self) -> &mut H {
+        &mut self.host
+    }
+
+    pub fn state(&self) -> &BTreeMap<NodeId, NodeSnapshot> {
+        &self.state
+    }
+
+    /// Project a new arena snapshot onto the host. Damage from the
+    /// patch is ignored: native controls repaint themselves.
+    pub fn apply_snapshot(&mut self, snapshot: &[NodeSnapshot]) {
+        let old: Vec<NodeSnapshot> = self.state.values().cloned().collect();
+        let patch = irui_backend_web::diff(&old, snapshot, self.viewport);
+        for id in &patch.removes {
+            self.host.remove(*id);
+        }
+        let current: BTreeMap<_, _> = snapshot.iter().map(|node| (node.id, node)).collect();
+        let parent_origin = |parent: &NodeSnapshot| (parent.rect.x, parent.rect.y);
+        for node in snapshot {
+            let parent_moved = node.parent.is_some_and(|id| {
+                self.state.get(&id).map(parent_origin)
+                    != current.get(&id).map(|parent| parent_origin(parent))
+            });
+            if self.state.get(&node.id) != Some(node) || parent_moved {
+                self.host.upsert(node);
+            }
+        }
+        irui_backend_web::apply(&mut self.state, &patch);
+    }
+}
+
+#[cfg(all(feature = "windows", target_os = "windows"))]
+pub mod windows_host;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use irui_core::core::{Rect, Style};
+    use irui_core::tree::Kind;
+
+    #[derive(Default)]
+    struct RecordingHost {
+        calls: Vec<String>,
+    }
+    impl NativeHost for RecordingHost {
+        fn upsert(&mut self, node: &NodeSnapshot) {
+            self.calls.push(format!("upsert:{}:{}", node.id, node.text));
+        }
+        fn remove(&mut self, id: NodeId) {
+            self.calls.push(format!("remove:{id}"));
+        }
+    }
+
+    fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str) -> NodeSnapshot {
+        NodeSnapshot {
+            id,
+            parent,
+            sibling_index: 0,
+            kind,
+            text: text.to_owned(),
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            style: Style::default(),
+            value: 0.0,
+            checked: false,
+        }
+    }
+
+    #[test]
+    fn moving_a_parent_repositions_its_child_at_the_same_absolute_origin() {
+        let mut projector = Projector::new(RecordingHost::default(), (200.0, 100.0));
+        let mut nodes = [
+            snap(1, None, Kind::Container, ""),
+            snap(2, Some(1), Kind::Label, "child"),
+        ];
+        projector.apply_snapshot(&nodes);
+        projector.host().calls.clear();
+        nodes[0].rect.x = 4.0;
+        projector.apply_snapshot(&nodes);
+        assert_eq!(projector.host().calls, ["upsert:1:", "upsert:2:child"]);
+    }
+
+    #[test]
+    fn projector_only_forwards_diffs() {
+        let root = snap(1, None, Kind::Container, "");
+        let label = snap(2, Some(1), Kind::Label, "hello");
+        let btn = snap(3, Some(1), Kind::Button, "ok");
+        let mut p = Projector::new(RecordingHost::default(), (300.0, 100.0));
+        p.apply_snapshot(&[root.clone(), label.clone(), btn.clone()]);
+        assert_eq!(
+            p.host().calls.len(),
+            3,
+            "initial: create all: {:?}",
+            p.host().calls
+        );
+
+        // One text change -> exactly one upsert, nothing else.
+        let mut label2 = label.clone();
+        label2.text = "changed".to_owned();
+        p.host().calls.clear();
+        p.apply_snapshot(&[root.clone(), label2, btn.clone()]);
+        assert_eq!(p.host().calls, vec!["upsert:2:changed"]);
+
+        // Removal -> exactly one remove.
+        p.host().calls.clear();
+        p.apply_snapshot(&[root, btn]);
+        assert_eq!(p.host().calls, vec!["remove:2"]);
+        assert_eq!(p.state().len(), 2);
+    }
+}

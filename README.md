@@ -47,7 +47,7 @@ FrameInput ─► view() builds arena tree (sibling linked lists, interned strin
 ## Optimisations
 
 - **Slab arena + sibling linked lists** — nodes allocate nothing per frame after
-  warm-up; `Arena::reset()` keeps capacity (`src/core.rs`, `src/tree.rs`).
+  warm-up; `Arena::reset()` keeps capacity (`crates/irui-core/src/core.rs`, `tree.rs`).
 - **String interning** — every widget text is stored once; nodes hold a `u32`.
 - **Structural-hash layout cache** — unchanged subtrees reuse measured sizes
   (86% hit rate on the bench tree).
@@ -193,14 +193,16 @@ native preview with **Copy Rust snippets**. If the clipboard is unavailable,
 copy the snippets from the [example source](examples/gallery.rs). For a headless
 preview, run `cargo run --locked --example gallery` to write `target/gallery.ppm`.
 
-The gallery shows focusable inputs, a disabled-to-enabled Save action, and four
-editable rows from a 100,000-row virtual list. Tab into a row, type, then swap
-pairs: the note and keyboard focus follow the item because the input key is its
-stable ID, not its position. This is a fixed viewport demo, not a scroll-view API.
+The gallery shows focusable inputs, a disabled-to-enabled Save button, and a
+100,000-row list that builds only the four visible editors. Wheel over the rows
+to scroll in whole-row steps, or Tab to Earlier/Later and press Enter or Space.
+Edit a row, then swap pairs: the note and keyboard focus follow the item's stable
+ID while it stays visible. Scroll away and back to see the edit persist.
+This example doesn't add a general scroll-view API.
 
 The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/)
-without pulling egui into IRUI. A [separate benchmark](compare-bench/fastframe-list/)
-compares the existing virtual list with Fastframe's implementation.
+without pulling egui into IRUI. The standalone [Fastframe comparison](compare-bench/fastframe-list/)
+measures fixed-viewport updates without adding a core dependency.
 
 ## Examples & tests
 
@@ -222,7 +224,7 @@ actual framebuffer pixels.
 
 ## Going to a real window / GPU
 
-Behind the `window` feature (`src/gpu.rs`), IRUI ships a real backend:
+Behind the `window` feature (`crates/irui-backend-gpu/src/`), IRUI ships a real backend:
 
 - **Window**: `run_windowed::<P>(model, title, size)` — a winit event loop that
   feeds `FrameInput` (cursor, click edges, drags, text, backspace) into
@@ -252,7 +254,7 @@ implements `GpuDevice::draw(&mut self, batches, items, interner)`.
 ## Extending: Xilem, Floem, and the next framework
 
 IRUI is deliberately *not* fused shut. Three public seams absorb new
-toolkits without touching the core (`src/extend.rs`, `src/tree.rs`,
+toolkits without touching the core (`crates/irui-frontends/src/extend.rs`, `crates/irui-core/src/tree.rs`,
 `src/core.rs`):
 
 1. **App shape** — three adapters cover the shapes Rust GUIs converge to:
@@ -328,9 +330,10 @@ accident):
   (cosmic-text, HarfRust/Skrifa as in CPUI, DirectWrite) plugs in behind the
   `TextSystem` trait and a glyph-atlas texture; bidi/emoji/wrapping are not
   handled by the built-in path.
-- No scroll views, clipping stacks, or IME yet (virtual lists cover the
-  100k-row scrolling case; built-in widgets expose no accessibility tree yet,
-  custom widgets can via `accessibility()`). Text does not wrap: an over-long
+- No general scroll-view or clipping stack. The gallery scrolls fixed-height
+  rows in whole-row steps. Built-in controls have a basic accessibility tree,
+  with an optional native AccessKit bridge. Custom widgets can add semantics
+  via `accessibility()`. Text does not wrap: an over-long
   label overflows its rect instead of growing taller, which limits how
   growth-driven reflow shows up for text (height-driven reflow from padding/
   font-size/explicit heights does propagate through damage).
@@ -345,10 +348,10 @@ accident):
 | File | Contents |
 |------|----------|
 | `src/core.rs` | Geometry, colour, `Style`, arena, interner, text cache + `TextSystem`, `Signal` + tracking, `FastMap` |
-| `src/tree.rs` | Arena element tree, flex layout + cache, retained diff/damage, scene building, `CustomWidget` |
+| `crates/irui-core/src/tree.rs` | Arena element tree, flex layout + cache, retained diff/damage, scene building, `CustomWidget` |
 | `src/render.rs` | `DisplayItem` scene, batching, `GpuDevice` trait, CPU rasterizer + PPM writer |
-| `src/ui.rs` | Immediate `Ui` + widgets (incl. virtual list), Elm `Program` trait, `App` frame pipeline, stats |
-| `src/gpu.rs` | (feature `window`) wgpu renderer + winit runner over the batched scene |
+| `crates/irui-frontends/src/ui.rs` | Immediate `Ui` + widgets (incl. virtual list), Elm `Program` trait, `App` frame pipeline, stats |
+| `crates/irui-backend-gpu/src/gpu.rs` + `runner.rs` | (feature `window`) wgpu renderer + winit runner over the batched scene |
 | `src/extend.rs` | Adapters: `ImmediateApp` (egui/CPUI shape), `ViewProgram` (Xilem shape) |
 | `examples/` | `counter`, `dashboard`, `bench`, `gpu_smoke` (offscreen GPU proof), `windowed` (real window) |
 | `compare-bench/` | Same-program IRUI vs egui vs Iced frame-cost comparison |

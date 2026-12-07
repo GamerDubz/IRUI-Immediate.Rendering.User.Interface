@@ -1,6 +1,6 @@
 ---
 name: invariant-reviewer
-description: Read-only reviewer for changes to IRUI's core (src/tree.rs, src/ui.rs, src/core.rs, src/render.rs, src/extend.rs, Cargo.toml). Checks the change against the AGENTS.md architecture invariants and the regression-test rule. Use after changing identity, layout, diff/damage, scene build, signals, the Program ordering contract, or dependencies.
+description: Read-only reviewer for changes to IRUI's core (crates/irui-core/src/tree.rs, crates/irui-frontends/src/ui.rs, crates/irui-core/src/core.rs, crates/irui-core/src/render.rs, crates/irui-frontends/src/extend.rs, Cargo.toml, crates/*/Cargo.toml). Checks the change against the AGENTS.md architecture invariants and the regression-test rule. Use after changing identity, layout, diff/damage, scene build, signals, the Program ordering contract, or dependencies.
 tools: Read, Grep, Glob
 ---
 

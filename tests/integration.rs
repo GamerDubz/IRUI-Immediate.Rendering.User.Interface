@@ -1614,6 +1614,181 @@ fn resize_repaints_even_when_view_output_is_unchanged() {
     assert_eq!(app.renderer.fb, fresh.renderer.fb);
 }
 
+struct ProgressApp;
+struct ProgressModel {
+    frac: f64,
+}
+impl Program for ProgressApp {
+    type Model = ProgressModel;
+    type Msg = NoMsg;
+    fn update(_m: &mut ProgressModel, _msg: NoMsg) {}
+    fn view(m: &mut ProgressModel, ui: &mut Ui<'_, NoMsg>) {
+        ui.column(Style::default(), |ui| {
+            ui.progress(m.frac, Style::default().width(200.0));
+        });
+    }
+}
+
+#[test]
+fn progress_bar_paints_fill_and_damages_on_change() {
+    let mut app = App::<ProgressApp>::new(ProgressModel { frac: 0.25 }, Size::new(300.0, 100.0));
+    app.frame(&FrameInput::default());
+    let rect = app
+        .retained()
+        .order
+        .iter()
+        .rev()
+        .find_map(|id| {
+            let (kind, _) = *app.retained().info.get(id)?;
+            if kind == Kind::Progress {
+                app.rect_of(*id)
+            } else {
+                None
+            }
+        })
+        .expect("progress rect");
+    assert_eq!(rect.h, 12.0);
+    let px =
+        |app: &App<ProgressApp>, x: f32, y: f32| app.renderer.fb[(y as usize) * 300 + x as usize];
+    let cy = rect.y + rect.h / 2.0;
+    assert_eq!(
+        px(&app, rect.x + 4.0, cy),
+        Color::from_hex(0x2e8bff).to_argb(),
+        "fill colour at 25%"
+    );
+    assert_eq!(
+        px(&app, rect.x + rect.w - 4.0, cy),
+        Color::from_hex(0x3c3c48).to_argb(),
+        "track colour past the fill"
+    );
+    // Fraction change repaints (not skipped); unchanged frame skips.
+    let skipped = app.stats.skipped_frames;
+    app.model.frac = 1.0;
+    app.frame(&FrameInput::default());
+    assert_eq!(app.stats.skipped_frames, skipped, "change must not skip");
+    assert_eq!(
+        px(&app, rect.x + rect.w - 4.0, cy),
+        Color::from_hex(0x2e8bff).to_argb(),
+        "fill reaches the end at 100%"
+    );
+    app.frame(&FrameInput::default());
+    assert_eq!(app.stats.skipped_frames, skipped + 1);
+}
+
+#[test]
+fn harness_kittest_style_surface() {
+    let mut h = TestHarness::<WidgetApp>::new(
+        Widgets {
+            agree: false,
+            volume: 0.25,
+            name: String::new(),
+        },
+        Size::new(300.0, 240.0),
+    );
+    // Find-all by role: the checkbox surfaces as the only Button, the
+    // slider as the only Slider.
+    assert_eq!(h.find_all_access(AccessRole::Button).len(), 1);
+    assert_eq!(h.find_all_access(AccessRole::Slider).len(), 1);
+    assert!(h.find_access(AccessRole::Button, "agree").is_some());
+    assert!(!h.layout_snapshot().is_empty());
+    assert!(
+        h.layout_snapshot().contains("agree"),
+        "layout snapshot: {}",
+        h.layout_snapshot()
+    );
+
+    // Drag the slider thumb to ~75% (press → move → release).
+    let sr = h
+        .app
+        .retained()
+        .order
+        .iter()
+        .rev()
+        .find_map(|id| {
+            let (kind, _) = *h.app.retained().info.get(id)?;
+            if kind == Kind::Slider {
+                h.app.rect_of(*id)
+            } else {
+                None
+            }
+        })
+        .expect("slider rect");
+    let y = sr.y + sr.h / 2.0;
+    h.drag(
+        Point::new(sr.x + sr.w * 0.25, y),
+        Point::new(sr.x + sr.w * 0.75, y),
+    );
+    assert!(
+        (h.app.model.volume - 0.75).abs() < 0.02,
+        "dragged volume {}",
+        h.app.model.volume
+    );
+
+    // Click the text input: it takes focus (a11y query), then typing
+    // routes into it (focus-gated editing through the harness).
+    let tr = h
+        .app
+        .retained()
+        .order
+        .iter()
+        .rev()
+        .find_map(|id| {
+            let (kind, _) = *h.app.retained().info.get(id)?;
+            if kind == Kind::TextInput {
+                h.app.rect_of(*id)
+            } else {
+                None
+            }
+        })
+        .expect("text input rect");
+    h.click_at(Point::new(tr.x + 5.0, tr.y + 5.0));
+    let focused = h.focused_access().expect("a node holds focus after click");
+    assert_eq!(focused.role, AccessRole::TextInput);
+    h.type_text("ada");
+    assert_eq!(h.app.model.name, "ada");
+    assert!(h.a11y_snapshot().contains("[focused]"));
+}
+
+#[test]
+fn arena_snapshot_walks_the_retained_tree() {
+    let mut app = App::<WidgetApp>::new(
+        Widgets {
+            agree: false,
+            volume: 0.25,
+            name: String::new(),
+        },
+        Size::new(300.0, 240.0),
+    );
+    app.frame(&FrameInput::default());
+    let snap = app.arena_snapshot();
+    assert!(!snap.is_empty(), "snapshot after first frame");
+    let root = snap[0].clone();
+    assert_eq!(root.parent, None, "DFS root has no parent");
+    assert_eq!(root.kind, Kind::Container);
+    let agree = snap
+        .iter()
+        .find(|n| n.kind == Kind::Checkbox)
+        .expect("checkbox node in snapshot");
+    assert_eq!(agree.text, "agree");
+    // Parent-link integrity: every non-root parent is itself in the snapshot.
+    for n in &snap {
+        if let Some(p) = n.parent {
+            assert!(
+                snap.iter().any(|m| m.id == p),
+                "parent {p} of {} present",
+                n.id
+            );
+        }
+    }
+    assert!(snap.iter().any(|n| n.kind == Kind::Slider));
+    assert!(snap.iter().all(|n| n.rect.w >= 0.0 && n.rect.h >= 0.0));
+}
+
+#[test]
+fn terminal_device_remains_available_through_render_module() {
+    let _device = irui::render::TerminalDevice::new(Vec::<u8>::new(), 1, 1);
+}
+
 #[test]
 fn incremental_arrange_and_scene_patch_match_fresh_render() {
     struct DynModel {

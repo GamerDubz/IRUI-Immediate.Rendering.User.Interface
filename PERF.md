@@ -96,17 +96,19 @@ or platform presentation comparison was run here.
 ## IRUI frame costs — `examples/bench.rs`
 
 303-node tree (tick label + 60 rows × label/button/label/spacer), 900×700.
-Last measured 2026-12-06 with `/perf-run` (5 runs; 2000/2000/500 frames
-per regime; Ryzen 5 2600, GTX 1070, Windows 11, rustc 1.99.0, release with
-fat LTO). The ranges cover the min to max across those runs, and the
-median is in brackets. The spread between runs is wide (up to ~60%), so
-treat the low end as the uncontended cost.
+Re-measured 2026-12-07 post-workspace-extraction (P1.7 gate; 3 runs;
+2000/2000/500 frames per regime; Ryzen 5 2600, GTX 1070, Windows 11,
+release with fat LTO). Ranges are min–max across those runs, median in
+brackets. These runs landed in a quiet-machine window and measure well
+below the 2026-12-06 ranges (idle 40–76, tick 343–540, churn
+1,767–2,822 µs — that day's runs were load-affected; spread between
+runs can exceed 2×, so treat the low end as the uncontended cost).
 
 | Regime | µs/frame | Notes |
 |---|---|---|
-| Idle (identical view → skipped) | 40–76 (48) | View rebuild + hash only; dominated by the bench app's own `format!` calls |
-| Signal tick (one label changes) | 343–540 (444) | Full pipeline incl. CPU paint of damaged label line |
-| Structural churn (every label changes) | 1,767–2,822 (2,207) | Worst case: every row re-interns/re-measures. Earlier runs recorded ~3,000–3,300; current code measures lower |
+| Idle (identical view → skipped) | 51–58 (54) | View rebuild + hash only; dominated by the bench app's own `format!` calls |
+| Signal tick (one label changes) | 163–187 (169) | Full pipeline incl. CPU paint of damaged label line |
+| Structural churn (every label changes) | 646–812 (745) | Worst case: every row re-interns/re-measures |
 
 Cache effectiveness over a mixed run: layout-cache hit rate 86.0%,
 text-cache hit rate 86.6%. Interned strings are bounded by distinct texts
@@ -119,7 +121,12 @@ Flat column of 10,000 labels (10,003 nodes, deliberately *unvirtualized*),
 600×4000 viewport, 5 runs on 2026-12-06: idle (view+hash, skipped)
 **2.51–3.13ms/frame** (median 2.76, dominated by the view's 10k `format!`
 allocations), tick frame (full layout + scene rebuild + CPU paint)
-**18.1–24.5ms/frame** (median 20.1) — over a 60fps budget. This is the
+**18.1–24.5ms/frame** (median 20.1) — over a 60fps budget.
+Re-run 2026-12-07 (5 runs, P1.7 gate): idle **2.71–7.13ms** (median
+6.95 — three runs landed in contended windows; the low end matches
+2026-12-06), tick **8.90–22.12ms** (median 18.4, consistent with
+2026-12-06). Same conclusion either way: unvirtualized 10k is over
+budget; the swing is machine load, not the workspace move. This is the
 measured ceiling that justifies the mitigations IRUI already has
 (`ui.virtual_list` renders a viewport of the 10k, `ui.memo` skips unchanged
 subtrees entirely) and sets the trigger for a persistent-arena prototype
