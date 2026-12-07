@@ -6,13 +6,14 @@
 //!
 //! `FontSystem::new()` scans system fonts (up to ~1s) — create once, share.
 
-use crate::core::{GlyphImage, OutlineCmd, Size, TextSystem};
+use crate::core::{FastMap, GlyphImage, OutlineCmd, Size, TextSystem};
 use cosmic_text::{Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache, Wrap};
 use std::sync::Mutex;
 
 struct Inner {
     fs: FontSystem,
     cache: SwashCache,
+    glyph_keys: FastMap<(char, u32), Option<(CacheKey, f32)>>,
 }
 
 pub struct CosmicTextSystem {
@@ -25,8 +26,37 @@ impl CosmicTextSystem {
             inner: Mutex::new(Inner {
                 fs: FontSystem::new(),
                 cache: SwashCache::new(),
+                glyph_keys: FastMap::default(),
             }),
         }
+    }
+
+    // Swash caches pixels by its font/glyph key, but shaping each scalar
+    // to discover that key is costly when the same text is repainted.
+    fn glyph_key(inner: &mut Inner, ch: char, px: f32) -> Option<(CacheKey, f32)> {
+        let cache_id = (ch, px.to_bits());
+        if let Some(&mapped) = inner.glyph_keys.get(&cache_id) {
+            return mapped;
+        }
+        let mut text = [0; 4];
+        let buf = Self::shape(inner, ch.encode_utf8(&mut text), px);
+        let mapped = buf.layout_runs().next().and_then(|run| {
+            let g = run.glyphs.first()?;
+            let (key, _, _) = CacheKey::new(
+                g.font_id,
+                g.glyph_id,
+                px,
+                (0.0, 0.0),
+                g.font_weight,
+                g.cache_key_flags,
+            );
+            Some((key, g.w))
+        });
+        if inner.glyph_keys.len() == 4096 {
+            inner.glyph_keys.clear();
+        }
+        inner.glyph_keys.insert(cache_id, mapped);
+        mapped
     }
 
     fn shape(inner: &mut Inner, text: &str, font_size: f32) -> Buffer {
@@ -57,21 +87,9 @@ impl CosmicTextSystem {
     /// Callers translate by `(x, baseline)`.
     fn outline_for(&self, ch: char, px: f32) -> Option<(f32, Vec<OutlineCmd>)> {
         let mut inner = self.inner.lock().expect("cosmic-text lock poisoned");
-        let mut tmp = [0u8; 4];
-        let s = ch.encode_utf8(&mut tmp);
-        let buf = Self::shape(&mut inner, s, px);
-        let run = buf.layout_runs().next()?;
-        let g = run.glyphs.first()?;
-        let (key, _, _) = CacheKey::new(
-            g.font_id,
-            g.glyph_id,
-            px,
-            (0.0, 0.0),
-            g.font_weight,
-            g.cache_key_flags,
-        );
+        let (key, advance) = Self::glyph_key(&mut inner, ch, px)?;
         use cosmic_text::Command;
-        let Inner { fs, cache } = &mut *inner;
+        let Inner { fs, cache, .. } = &mut *inner;
         let cmds = cache.get_outline_commands(fs, key)?.to_owned();
         let out = cmds
             .iter()
@@ -85,7 +103,7 @@ impl CosmicTextSystem {
                 Command::Close => OutlineCmd::Close,
             })
             .collect();
-        Some((g.w, out))
+        Some((advance, out))
     }
 }
 
@@ -126,20 +144,8 @@ impl TextSystem for CosmicTextSystem {
 
     fn glyph(&self, ch: char, px: f32) -> Option<GlyphImage> {
         let mut inner = self.inner.lock().expect("cosmic-text lock poisoned");
-        let mut tmp = [0u8; 4];
-        let s = ch.encode_utf8(&mut tmp);
-        let buf = Self::shape(&mut inner, s, px);
-        let run = buf.layout_runs().next()?;
-        let g = run.glyphs.first()?;
-        let (key, _, _) = CacheKey::new(
-            g.font_id,
-            g.glyph_id,
-            px,
-            (0.0, 0.0),
-            g.font_weight,
-            g.cache_key_flags,
-        );
-        let Inner { fs, cache } = &mut *inner;
+        let (key, advance) = Self::glyph_key(&mut inner, ch, px)?;
+        let Inner { fs, cache, .. } = &mut *inner;
         let img = cache.get_image(fs, key).as_ref()?.clone();
         let (w, h) = (img.placement.width, img.placement.height);
         // Mask content is 1 byte/pixel coverage. Colour glyphs (emoji,
@@ -160,7 +166,7 @@ impl TextSystem for CosmicTextSystem {
             height: h,
             left: img.placement.left,
             top: img.placement.top,
-            advance: g.w,
+            advance,
             alpha,
         })
     }
@@ -169,6 +175,27 @@ impl TextSystem for CosmicTextSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyph_cache_preserves_pixels_and_distinguishes_sizes() {
+        let sys = CosmicTextSystem::new();
+        let cold = sys.glyph('É', 14.0).expect("small glyph");
+        let warm = sys.glyph('É', 14.0).expect("cached small glyph");
+        let larger = sys.glyph('É', 21.0).expect("large glyph");
+        assert_eq!(cold.alpha, warm.alpha);
+        assert_eq!(
+            (cold.advance, cold.left, cold.top),
+            (warm.advance, warm.left, warm.top)
+        );
+        assert!(larger.advance > cold.advance);
+        let mut inner = sys.inner.lock().unwrap();
+        assert_eq!(inner.glyph_keys.len(), 2);
+        for size in 0..4094 {
+            inner.glyph_keys.insert((' ', size), None);
+        }
+        CosmicTextSystem::glyph_key(&mut inner, 'W', 14.0).expect("glyph after eviction");
+        assert_eq!(inner.glyph_keys.len(), 1);
+    }
 
     #[test]
     fn cosmic_measures_and_rasterizes() {
