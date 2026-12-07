@@ -38,7 +38,7 @@ changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
   bridge in both runners), `parley-text`, `vello-cpu`, `vello` (GPU scene
   backend, shared wgpu-30 device), `tiny-skia` (damage-scoped CPU backend),
   `persistent-arena` (M10 prototype, opt-in), `mcp`
-  (`fusion` CLI + MCP stdio binary, std-only), `file-dialog` (rfd).
+  (`fusion` CLI + read-only MCP stdio binary), `file-dialog` (rfd).
 - Known remaining gaps (honest): GPUI never benchmarked on this machine
   (CPUI's published M4 numbers cited instead); bidi is implicit-level
   visual ordering only (no explicit embeddings/bracket mirroring/Arabic
@@ -173,11 +173,11 @@ build. Verdict: keep opt-in behind the feature; not adopted always-on.
 Mitigations remain virtual lists, ui.memo.
 
 ### 💡 M9+ — Deferred evaluations (trigger-based, see ARCHITECTURE.md)
-✅ CLI/MCP tooling shipped: `fusion` binary behind feature `mcp`
-(std-only, no deps) — `version`/`features`/`render` subcommands + MCP
-stdio server (`initialize`, `tools/list`, `tools/call`, `ping`) wrapping
-`VERSION`/`compiled_features()`/`App::scene_texts`/`App::write_ppm`/
-`App::stats`; integration-tested over real stdio (`tests/cli.rs`).
+✅ CLI/MCP tooling shipped: the `fusion` binary behind feature `mcp`.
+The CLI provides `version`, `features`, `inspect`, and `render` with
+structured JSON output. The read-only MCP server exposes demo inspection
+and runtime metadata; explicit local image export remains a CLI operation.
+Both are integration-tested by invoking the real binary.
 ✅ Flight-recorder tracing shipped (minimal): `App::flight_recorder()`
 keeps the last 256 frames' stats + duration in a ring buffer
 (`FlightRecord`, re-exported at the crate root), recorded at every

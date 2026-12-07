@@ -76,8 +76,7 @@ impl TinySkiaDevice {
                     }
                 }
                 DisplayItem::Text(t) => {
-                    let s = interner.resolve(t.text).to_owned();
-                    let visual = visual_order(&s);
+                    let visual = visual_order(interner.resolve(t.text));
                     let line_h = t.size * 1.25;
                     let row_h = line_h / 7.0;
                     let mut x = t.origin.x;
@@ -115,16 +114,20 @@ impl TinySkiaDevice {
     /// Repaint only `damage` regions: rasterize to scratch, copy damaged
     /// rows into the persistent pixmap.
     pub fn render_damage(&mut self, items: &[DisplayItem], interner: &Interner, damage: &[Rect]) {
+        if damage.iter().all(Rect::is_empty) {
+            self.frames += 1;
+            return;
+        }
         let mut scratch = Pixmap::new(self.width, self.height).expect("scratch pixmap");
         Self::paint_into(&mut scratch, items, interner);
         let w = self.width as usize;
-        let src = scratch.pixels().to_vec();
+        let src = scratch.pixels();
         let dst = self.pixmap.pixels_mut();
-        for r in damage {
+        for r in damage.iter().filter(|r| !r.is_empty()) {
             let y0 = (r.y.max(0.0) as u32).min(self.height);
-            let y1 = (r.bottom().max(0.0) as u32).min(self.height);
+            let y1 = (r.bottom().ceil() as u32).min(self.height);
             let x0 = (r.x.max(0.0) as u32).min(self.width) as usize;
-            let x1 = (r.right().max(0.0) as u32).min(self.width) as usize;
+            let x1 = (r.right().ceil() as u32).min(self.width) as usize;
             for y in y0..y1 {
                 let start = y as usize * w + x0;
                 let end = y as usize * w + x1;
@@ -189,5 +192,28 @@ mod tests {
             Color::from_hex(0x14141a).to_argb(),
             "undamaged region preserved (clear bg)"
         );
+    }
+
+    #[test]
+    fn fractional_damage_copies_trailing_pixels_and_ignores_empty_rects() {
+        let mut dev = TinySkiaDevice::new(8, 8);
+        let inr = Interner::new();
+        dev.draw(&[], &[], &inr);
+        let rect = Rect::new(2.25, 3.25, 2.5, 2.5);
+        let items = [DisplayItem::Rect {
+            rect,
+            color: Color::WHITE,
+            radius: 0.0,
+            border: None,
+        }];
+        let mut expected = TinySkiaDevice::new(8, 8);
+        expected.draw(&[], &items, &inr);
+        // The right/bottom fractional extents touch column 4 and row 5.
+        assert_ne!(
+            dev.pixmap.pixels()[5 * 8 + 4],
+            expected.pixmap.pixels()[5 * 8 + 4]
+        );
+        dev.render_damage(&items, &inr, &[Rect::new(6.0, 3.0, -2.0, 3.0), rect]);
+        assert_eq!(dev.pixmap.pixels(), expected.pixmap.pixels());
     }
 }

@@ -54,9 +54,10 @@ or IME systems, and no such claim should be made for them.
    (`run_windowed` on winit included).
 
 Tooling (CLI/MCP, PLAN M9) is built as the `fusion` binary behind the
-`mcp` feature (std-only): it wraps `VERSION`, `compiled_features()`,
-`App::stats`, `FrameStats`, `write_ppm`, `scene_texts` with no new core
-surface — subcommands plus an MCP stdio server (tools/list, tools/call).
+`mcp` feature; JSON handling is an optional dependency, not part of the
+default library. CLI and MCP share the same headless demo and diagnostics.
+The stdio server is read-only; only the explicit CLI render command exports
+a PPM to disk. Neither path adds a new library API.
 
 ## Ecosystem mapping (adopted / compatible / deferred / rejected)
 

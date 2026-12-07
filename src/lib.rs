@@ -63,6 +63,9 @@ pub fn compiled_features() -> Vec<&'static str> {
     if cfg!(feature = "accesskit") {
         v.push("accesskit");
     }
+    if cfg!(feature = "accesskit-winit") {
+        v.push("accesskit-winit");
+    }
     if cfg!(feature = "rope") {
         v.push("rope");
     }

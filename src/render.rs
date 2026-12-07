@@ -400,6 +400,19 @@ impl CpuRenderer {
         let y0 = r.y.max(0.0) as i32;
         let x1 = (r.right().ceil() as i32).min(self.w as i32);
         let y1 = (r.bottom().ceil() as i32).min(self.h as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        if radius <= 0.0 && border.is_none() && color.a == 255 {
+            let value = color.to_argb();
+            let stride = self.w as usize;
+            for y in y0 as usize..y1 as usize {
+                let row = y * stride;
+                self.fb[row + x0 as usize..row + x1 as usize].fill(value);
+            }
+            self.pixels_written += (x1 - x0) as u64 * (y1 - y0) as u64;
+            return;
+        }
         for y in y0..y1 {
             for x in x0..x1 {
                 if radius > 0.0 && !rounded_contains(rect, radius, x as f32 + 0.5, y as f32 + 0.5) {
@@ -485,11 +498,21 @@ impl CpuRenderer {
         // With a shaping backend installed, glyphs are real rasterized coverage
         // (cosmic-text/swash). Otherwise the built-in 5x7 bitmap font is used;
         // non-ASCII falls back to a hollow block.
+        let line_h = t.size * 1.25;
+        let row_h = line_h / 7.0;
+        if sys.is_none() && line_h.is_finite() && line_h > 0.0 && t.origin.y.is_finite() {
+            // Use the exact last bitmap row and fallback-block extents, not
+            // DisplayItem::bounds(), which has an approximate text width.
+            // Shaped glyphs can have arbitrary overhangs and stay unculled.
+            let bitmap_bottom = (t.origin.y + 6.0 * row_h) + row_h * 0.85;
+            let fallback_bottom = (t.origin.y + row_h) + (line_h - 2.0 * row_h);
+            if t.origin.y >= clip.bottom() || bitmap_bottom.max(fallback_bottom) <= clip.y {
+                return;
+            }
+        }
         let s = interner.resolve(t.text);
         let visual = visual_order(s);
         let mut x = t.origin.x;
-        let line_h = t.size * 1.25;
-        let row_h = line_h / 7.0;
         let baseline = t.origin.y + t.size * 0.9;
         for ch in visual.chars() {
             if let Some(sys) = sys {
@@ -809,8 +832,15 @@ fn rounded_contains(rect: Rect, radius: f32, px: f32, py: f32) -> bool {
     if r <= 0.0 {
         return true;
     }
-    let cx = px.clamp(rect.x + r, rect.right() - r);
-    let cy = py.clamp(rect.y + r, rect.bottom() - r);
+    // When the radius saturates a fractional dimension, rounding can put
+    // its two center bounds a float apart in the wrong order. Treat them as
+    // one center instead of passing a reversed interval to f32::clamp.
+    let nearest = |p: f32, start: f32, end: f32| {
+        let lo = start + r;
+        p.max(lo).min((end - r).max(lo))
+    };
+    let cx = nearest(px, rect.x, rect.right());
+    let cy = nearest(py, rect.y, rect.bottom());
     let dx = px - cx;
     let dy = py - cy;
     dx * dx + dy * dy <= r * r
@@ -960,5 +990,70 @@ mod tests {
         );
         assert_eq!(r.pixel(15, 5), Color::rgb(0, 255, 0));
         let _ = &mut inr;
+    }
+
+    #[test]
+    fn solid_fill_preserves_fractional_clip_coverage_and_write_count() {
+        let mut r = CpuRenderer::new(8, 5, Color::BLACK);
+        let rect = Rect::new(-2.0, 0.25, 13.0, 4.0);
+        r.fill(
+            rect,
+            Color::WHITE,
+            0.0,
+            None,
+            Rect::new(2.25, 1.25, 9.0, 1.5),
+        );
+        for y in 0..5 {
+            for x in 0..8 {
+                assert_eq!(
+                    r.pixel(x, y),
+                    if (2..8).contains(&x) && (1..3).contains(&y) {
+                        Color::WHITE
+                    } else {
+                        Color::BLACK
+                    }
+                );
+            }
+        }
+        assert_eq!(r.pixels_written, 12);
+    }
+
+    #[test]
+    fn radius_saturating_fractional_width_does_not_invert_center_bounds() {
+        let mut r = CpuRenderer::new(100, 40, Color::BLACK);
+        r.fill(
+            Rect::new(51.75, 1.0, 24.6, 30.0),
+            Color::WHITE,
+            15.0,
+            None,
+            Rect::new(0.0, 0.0, 100.0, 40.0),
+        );
+        assert_eq!(r.pixel(64, 15), Color::WHITE);
+        assert_eq!(r.pixel(52, 1), Color::BLACK);
+    }
+
+    #[test]
+    fn bitmap_text_damage_keeps_last_row_and_unbounded_width() {
+        let mut inr = Interner::new();
+        let text = inr.get_or_intern(&format!("{}g", " ".repeat(70)));
+        let text = TextItem {
+            origin: Point::new(3.25, 7.25),
+            text,
+            size: 14.0,
+            color: Color::WHITE,
+        };
+        let mut full = CpuRenderer::new(650, 35, Color::BLACK);
+        full.draw_text(&text, &inr, Rect::new(0.0, 0.0, 650.0, 35.0), None);
+        let mut clipped = CpuRenderer::new(650, 35, Color::BLACK);
+        clipped.draw_text(&text, &inr, Rect::new(585.0, 22.0, 20.0, 2.0), None);
+        assert!(clipped.pixels_written > 0);
+        for y in 22..24 {
+            for x in 585..605 {
+                assert_eq!(clipped.pixel(x, y), full.pixel(x, y));
+            }
+        }
+        let n = clipped.pixels_written;
+        clipped.draw_text(&text, &inr, Rect::new(585.0, 25.0, 20.0, 2.0), None);
+        assert_eq!(clipped.pixels_written, n);
     }
 }

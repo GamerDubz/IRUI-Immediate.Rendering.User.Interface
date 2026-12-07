@@ -1,9 +1,54 @@
 # PERF.md — measured performance
 
-All Fusion numbers below were measured on the development machine
+Except where stated, Fusion numbers below were measured on the development machine
 (Windows, MSVC release+LTO, GTX 1070 for GPU paths) in this session.
 Ranges are across repetitions of the same run. Another project's numbers
 are cited as theirs and never mixed into Fusion rows.
+
+## Linux before/after: clipped CPU painting
+
+On one x86-64 Xeon Platinum 8573C cloud host, compare baseline
+`963845f` with the renderer and frame-loop changes using release
+opt-level 3, fat LTO, one codegen unit, Rust 1.100.1, and default features.
+Five alternating pairs per workload pinned to the same logical CPU.
+Numbers show median (min–max) across per-run means. Cloud load varied.
+
+| Workload | Before | After | Median speed-up |
+|---|---:|---:|---:|
+| 303 nodes, idle | 75.2–96.3 µs¹ | 64.9–105.6 µs | Not established |
+| 303 nodes, signal tick | 507.5 µs (387.5–711.4) | 163.6 µs (151.5–168.3) | 3.10× |
+| 303 nodes, structural churn | 7.759 ms (6.964–8.112) | 1.343 ms (1.222–1.841) | 5.78× |
+| 10,003 nodes, changing frame | 17.569 ms (16.730–18.727) | 8.222 ms (6.387–11.606) | 2.14× |
+
+¹ Small and large idle ranges overlap; there is no established idle gain.
+Large idle ranges were 3.605–4.827 ms before and 3.435–5.193 ms after.
+Reproduce with `cargo run --release --example bench` and
+`cargo run --release --example bench_large` on each revision and alternate
+the resulting binaries. Work counts matched. A separate deterministic
+600-frame CPU raster comparison matched framebuffer bytes and paint
+counters where both implementations were defined. These numbers do not
+measure shaped text, actual display present, or a physical GPU.
+
+## Linux comparison: headless 60-row workload
+
+Three pinned release process runs of `compare-bench` on the same type of
+cloud host, 900×700. Each value is the range of process medians.
+The benchmark checks that Slint really paints nonempty damage on every tick.
+
+| Framework and timed scope | µs/frame |
+|---|---:|
+| Fusion: view, layout, damage and CPU paint | 98.4–103.0 |
+| Fusion: unchanged view, skipping layout and paint | 46.0–54.4 |
+| egui 0.38: layout, shapes and tessellation; no GPU draw | 234.7–262.3 |
+| Slint 1.19: software paint to a buffer; no presentation | 202.4–205.1 |
+| Iced 0.14: view construction only; no layout or paint | 15.9–16.8 |
+| Iced 0.14: hand-driven software-frame approximation | 36,994–57,841 |
+
+Fusion was faster than these egui and Slint timings for this workload.
+They do not represent identical rendering work or all workloads. The Iced
+manual driver is not an Iced application runtime and its whole-frame
+number must not be used for a speed-up claim. No GPUI, CPUI, physical GPU,
+or platform presentation comparison was run here.
 
 ## Fusion frame costs — `examples/bench.rs`
 

@@ -101,6 +101,19 @@ And with Slint-style reactivity: keep state in a `Signal<i32>`, read it with
 `.get()` in the view — `signal.set(2)` marks dependent frames dirty
 automatically (equal-value `set` is a no-op).
 
+## CLI and agent tooling
+
+Build the optional CLI with `cargo build --release --features mcp --bin fusion`.
+Use `fusion --help` for command details. `fusion inspect --json` returns
+the built-in counter's viewport, text, and frame counters without writing
+a file; `fusion render preview.ppm` explicitly exports an image locally.
+
+For MCP, point your client's stdio command at the built `fusion` executable
+and pass `["mcp"]` as its arguments. The server exposes only version,
+features, and built-in scene inspection. It cannot export files or control
+another application. It negotiates MCP revisions 2024-11-05 through
+2025-11-25 (2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25).
+
 ## Measured performance
 
 `cargo run --release --example bench` — 303-node tree, 900×700, Windows/MSVC,

@@ -148,18 +148,20 @@ enum IcedMsg {
     None,
 }
 
-fn iced_view(tick: u64) -> iced::Element<'static, IcedMsg> {
-    use iced::widget::{button, row, text, Column, Space};
+type IcedElement<'a> = iced_core::Element<'a, IcedMsg, iced_core::Theme, iced_tiny_skia::Renderer>;
+
+fn iced_view(tick: u64) -> IcedElement<'static> {
+    use iced_widget::{button, row, text, Column, Space};
     let mut col = Column::new()
         .push(text(format!("frame tick {tick}")))
         .spacing(4)
         .padding(10);
     for i in 0..60 {
-        let r: iced::Element<'_, IcedMsg> = row![
+        let r: IcedElement<'_> = row![
             text(format!("row {i}")),
             button("open"),
             text("ready"),
-            Space::new().width(iced::Length::Fill),
+            Space::new().width(iced_core::Length::Fill),
         ]
         .into();
         col = col.push(r);
@@ -283,10 +285,14 @@ impl SlintBench {
         slint::platform::WindowAdapter::request_redraw(w);
         let buf = &mut self.buffer;
         let rendered = self.window.draw_if_needed(|renderer| {
-            let _region = renderer.render(buf.as_mut_slice(), 900);
+            let bounds = renderer.render(buf.as_mut_slice(), 900).bounding_box_size();
+            assert!(
+                bounds.width > 0 && bounds.height > 0,
+                "Slint returned an empty frame at tick {tick}"
+            );
         });
         self.frames_seen += 1;
-        let _ = rendered;
+        assert!(rendered, "Slint skipped frame at tick {tick}");
     }
 }
 
