@@ -491,16 +491,29 @@ mod tests {
             radius: 0.0,
             border: None,
         }];
+        eprintln!("shared GPU test: creating quad renderer");
         let quad = crate::gpu::WgpuRenderer::new_offscreen(40, 20).expect("quad renderer");
+        eprintln!(
+            "shared GPU test: creating Vello on {:?}",
+            quad.device().adapter_info()
+        );
         let mut dev = VelloDevice::new_with(quad.device().clone(), quad.queue().clone(), 40, 20)
             .expect("vello on shared device");
+        eprintln!("shared GPU test: submitting draw");
         dev.draw(&[], &items, &inr);
+        eprintln!("shared GPU test: reading pixels");
         let px = dev.read_rgba8().expect("readback");
         assert_eq!(
             &px[0..4],
             &[30, 30, 200, 255],
             "rect pixel on shared device"
         );
+        drop(px);
+        eprintln!("shared GPU test: dropping Vello");
+        drop(dev);
+        eprintln!("shared GPU test: dropping quad renderer");
+        drop(quad);
+        eprintln!("shared GPU test: cleanup finished");
     }
 
     #[test]
