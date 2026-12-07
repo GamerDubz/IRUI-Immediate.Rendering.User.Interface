@@ -6,32 +6,37 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-### ✅ P1.5 — `irui-backend-cpu` + GPU→CPU fallback (complete 2026-12-07)
+### ✅ P1.6 — Front-end happy path: `irui::run(...)` + 12 core widgets (complete 2026-12-07)
 
-All CPU devices behind `IRUIBackend`, delegating to `GpuDevice::draw`
-(`CpuRenderer` to its inherent damage-scoped `render`, empty damage =
-whole frame): `CpuRenderer` (core, `Input = ()`, `Error = Infallible`),
-`TinySkiaDevice` and `VelloCpuDevice` (backend-cpu, `FrameInput`),
-each with a pixel-asserting trait test. Automatic fallback in the
-facade (`src/fallback.rs`):
-- `FallbackDevice` (window+tiny-skia): GPU offscreen first, CPU on
-  failure; `from_gpu_result` split makes the fallback branch testable
-  (forced-failure test renders through the CPU variant).
-- `run_windowed_auto` (window+softbuffer): probes with a 1×1 offscreen
-  `WgpuRenderer`, then dispatches to the wgpu or softbuffer runner —
-  runtime choice in one binary. Documented limit: surface failure
-  after a successful probe still takes the wgpu runner's error path
-  (the runner swallows init failure as loop exit with model consumed,
-  which is why the probe exists).
+Example-first, as specified: `examples/happy_path.rs` was written
+against the intended API (counter in ~15 lines, `main` is one
+`irui::run` call), then the API was made to match. `irui::run(model,
+title, size)` (facade, `window`): with `softbuffer` it dispatches
+through `run_windowed_auto` (GPU probe + CPU fallback), without it
+the wgpu runner directly. Smoke-verified live:
+`IRUI_SMOKE_SECONDS=2 --features window,softbuffer` → GTX 1070 window,
+clean self-termination, exit 0.
+
+Widget audit: 11 existed (label, button, checkbox, slider, text_input,
+text_area, text_editor, image, spacer, virtual_list, custom); the
+"12 widgets" claim existed only in ROADMAP.md. Filled the one real
+gap: `ui.progress(fraction, style)` — new `Kind::Progress` (measure
+200×12 default, track+fill paint, fraction in node value so changes
+damage correctly), `AccessRole::ProgressBar` mapped to accesskit
+`Role::ProgressIndicator`, integration test asserts fill/track pixels
+and skip behaviour. GUIDE §4 now enumerates the 12 core widgets;
+§6 documents `run()`.
 
 Verified (2026-12-07): `--workspace` default, `-p irui` window +
-shaped-text, `--workspace --all-features` (every block `ok`, exit 0),
-clippy `-D warnings` (enum variants boxed for size), `fmt --check`,
-hook self-check, `counter`/`dashboard`/`gpu_smoke` run, wasm core
-check still clean.
+shaped-text, `--workspace --all-features` (every block `ok`, exit 0;
+progress test passes under built-in and taffy), clippy `-D warnings`,
+`fmt --check`, hook self-check, `counter`/`dashboard`/`gpu_smoke`
+run, `happy_path` smoke run above. (First default-build attempt
+caught the example missing its `#[cfg(feature = "window")]` gate —
+fixed to the `windowed.rs` pattern.)
 
-Next: ⏭ **P1.6** (front-end happy path: `irui::run(...)` + 12 core
-widgets audit) in ROADMAP.md — plan written there when picked up.
+Next: ⏭ **P1.7** (v1 release gate) in ROADMAP.md — plan written
+there when picked up. It is the last Phase-1 item.
 
 ### Handoff snapshot (for a fresh session)
 

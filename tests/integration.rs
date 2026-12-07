@@ -1595,3 +1595,64 @@ fn resize_repaints_even_when_view_output_is_unchanged() {
     fresh.frame(&input);
     assert_eq!(app.renderer.fb, fresh.renderer.fb);
 }
+
+struct ProgressApp;
+struct ProgressModel {
+    frac: f64,
+}
+impl Program for ProgressApp {
+    type Model = ProgressModel;
+    type Msg = NoMsg;
+    fn update(_m: &mut ProgressModel, _msg: NoMsg) {}
+    fn view(m: &mut ProgressModel, ui: &mut Ui<'_, NoMsg>) {
+        ui.column(Style::default(), |ui| {
+            ui.progress(m.frac, Style::default().width(200.0));
+        });
+    }
+}
+
+#[test]
+fn progress_bar_paints_fill_and_damages_on_change() {
+    let mut app = App::<ProgressApp>::new(ProgressModel { frac: 0.25 }, Size::new(300.0, 100.0));
+    app.frame(&FrameInput::default());
+    let rect = app
+        .retained()
+        .order
+        .iter()
+        .rev()
+        .find_map(|id| {
+            let (kind, _) = *app.retained().info.get(id)?;
+            if kind == Kind::Progress {
+                app.rect_of(*id)
+            } else {
+                None
+            }
+        })
+        .expect("progress rect");
+    assert_eq!(rect.h, 12.0);
+    let px =
+        |app: &App<ProgressApp>, x: f32, y: f32| app.renderer.fb[(y as usize) * 300 + x as usize];
+    let cy = rect.y + rect.h / 2.0;
+    assert_eq!(
+        px(&app, rect.x + 4.0, cy),
+        Color::from_hex(0x2e8bff).to_argb(),
+        "fill colour at 25%"
+    );
+    assert_eq!(
+        px(&app, rect.x + rect.w - 4.0, cy),
+        Color::from_hex(0x3c3c48).to_argb(),
+        "track colour past the fill"
+    );
+    // Fraction change repaints (not skipped); unchanged frame skips.
+    let skipped = app.stats.skipped_frames;
+    app.model.frac = 1.0;
+    app.frame(&FrameInput::default());
+    assert_eq!(app.stats.skipped_frames, skipped, "change must not skip");
+    assert_eq!(
+        px(&app, rect.x + rect.w - 4.0, cy),
+        Color::from_hex(0x2e8bff).to_argb(),
+        "fill reaches the end at 100%"
+    );
+    app.frame(&FrameInput::default());
+    assert_eq!(app.stats.skipped_frames, skipped + 1);
+}

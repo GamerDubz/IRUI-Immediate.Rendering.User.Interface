@@ -589,6 +589,12 @@ impl<'a, M> Ui<'a, M> {
         changed
     }
 
+    /// Determinate progress bar: `fraction` is clamped to 0..1 and fed
+    /// through the node value, so changes damage exactly the bar.
+    pub fn progress(&mut self, fraction: f64, style: Style) {
+        self.push_node(Kind::Progress, "", style, fraction.clamp(0.0, 1.0), false);
+    }
+
     fn apply_edit(&self, buf: &mut String) -> bool {
         let mut changed = false;
         if self.input.backspace && buf.pop().is_some() {
@@ -1591,6 +1597,10 @@ impl<P: Program> App<P> {
                         Kind::Slider => Some((
                             AccessRole::Slider,
                             app.interner.resolve(node.text).to_owned(),
+                        )),
+                        Kind::Progress => Some((
+                            AccessRole::ProgressBar,
+                            format!("{:.0}%", (node.value.clamp(0.0, 1.0) * 100.0)),
                         )),
                         Kind::TextInput => Some((
                             AccessRole::TextInput,

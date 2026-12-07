@@ -83,8 +83,13 @@ structural hash of the view output — never by signal deps alone.
 
 Labels, buttons, checkboxes, sliders (`ui.slider(v, style) -> (changed,
 value)`), text inputs, images (placeholders until a texture backend fills
-them), spacers, and `ui.virtual_list(total, row_h, scroll, viewport_h,
+them), spacers, progress bars (`ui.progress(fraction, style)`), custom
+widgets (§5), and `ui.virtual_list(total, row_h, scroll, viewport_h,
 render_row)` for 100k-row lists that only build a viewport of nodes.
+
+The 12 core widgets: label, button, checkbox, slider, text_input,
+text_area, text_editor, progress, image, spacer, virtual_list, custom —
+plus column/row/grid containers.
 
 ## 5. Custom widget (Floem/Xilem shape)
 
@@ -110,7 +115,13 @@ arrive even outside its rect until `ev.released`.
 
 ## 6. Real window + GPU — `examples/windowed.rs`
 
+The minimal entry point is `irui::run(model, title, size)` (see
+`examples/happy_path.rs`): with `softbuffer` also enabled it probes
+for a GPU at startup and falls back to the CPU runner automatically;
+with only `window`, it runs the wgpu runner directly.
+
 ```sh
+cargo run --release --features window,softbuffer --example happy_path
 cargo run --release --features window --example windowed
 IRUI_SMOKE_SECONDS=8 cargo run --release --features window --example windowed  # self-terminating smoke run
 ```

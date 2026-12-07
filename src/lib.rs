@@ -143,6 +143,8 @@ pub use irui_backend_gpu::vello_gpu_backend;
 /// the runtime-choice windowed runner. Items are individually gated.
 #[cfg(feature = "window")]
 pub mod fallback;
+#[cfg(feature = "window")]
+pub use fallback::run;
 #[cfg(all(feature = "window", feature = "softbuffer"))]
 pub use fallback::run_windowed_auto;
 #[cfg(all(feature = "window", feature = "tiny-skia"))]

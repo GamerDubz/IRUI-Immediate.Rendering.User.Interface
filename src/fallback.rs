@@ -86,6 +86,26 @@ impl IRUIBackend for FallbackDevice {
     }
 }
 
+/// The minimal entry point (P1.6 happy path): run a `Program` in a
+/// window. With `softbuffer` compiled in this dispatches through
+/// [`run_windowed_auto`] (GPU probed at startup, CPU fallback);
+/// without it, the wgpu runner directly.
+#[cfg(feature = "window")]
+pub fn run<P: irui_frontends::ui::Program>(
+    model: P::Model,
+    title: &str,
+    size: Size,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "softbuffer")]
+    {
+        run_windowed_auto::<P>(model, title, size)
+    }
+    #[cfg(not(feature = "softbuffer"))]
+    {
+        irui_backend_gpu::runner::run_windowed::<P>(model, title, size)
+    }
+}
+
 /// Run the windowed app, choosing GPU or CPU at runtime: probe with a
 /// 1×1 offscreen wgpu renderer; if that fails (no adapter/device),
 /// run the softbuffer CPU runner instead. Same binary, same features.

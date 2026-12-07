@@ -57,6 +57,10 @@ the trait seam, and the 3-phase order are the commitment.
 | 3. Layout & text engines (swappable solver plugins) | Flexbox/Grid (`taffy`); linear constraints (`kasuari`/Cassowary, Phase 3); rich text & buffers (`parley` + `fontique`, `ropey`, `unicode-bidi`) |
 | 4. Target backends (8 archetypes) | Desktop/mobile; native OS projector; pure-Rust browser; shader/SDF/XR; CAD/audio-plugin; bare-metal MCU; terminal/pixel TUI; server LiveView/WASM |
 
+`unicode-segmentation` is a candidate for grapheme-aware Left/Right,
+Backspace, and Delete in `TextEditor` and `RopeEditor`. Keep its integration
+above `irui-core` so the core remains dependency-free.
+
 ### One frame loop (all archetypes)
 
 1. **Input normalisation** (`ui-events`): winit / baseview / crossterm /
@@ -117,7 +121,7 @@ members = [
     "crates/irui-backend-gpu",   # Archetypes 1,3,4,5: wgpu, vello, glyphon, lyon, vger-rs
     "crates/irui-backend-cpu",   # Archetypes 1,7: vello_cpu, tiny-skia, softbuffer, fontdue
     "crates/irui-backend-os",    # Archetype 2: objc2, windows-rs, gtk4-rs, rfd, muda, arboard
-    "crates/irui-backend-tui",   # Archetype 7: crossterm + unicode-linebreak
+    "crates/irui-backend-tui",   # Archetype 7: crossterm + unicode-linebreak + unicode-width
     "crates/irui-backend-mcu",   # Archetype 6: embedded-graphics + fontdue (no_std)
     "crates/irui-backend-web",   # Archetype 8: WASM DOM + WebSocket binary patcher
     "crates/irui",               # Public facade crate, features select backends
@@ -152,7 +156,7 @@ Members are added when their phase item starts — no stub crates.
 | 4 | Shader/SDF/XR creative engine (wgpu+naga+lyon+vger-rs, palette OKLCH, velvet springs, rstar, subsecond hot-patch) | 3 | partial: wgpu SDF quads + own springs/spatial index exist; no lyon/vger/hot-reload — P3.6 |
 | 5 | Constraint CAD/inspector/docking (kasuari, glyphon+etagere, ropey, arboard, baseview) | 3 | partial: ropey shipped, built-in solver only; no kasuari/baseview — P3.5 |
 | 6 | Bare-metal MCU GUI (embedded-graphics + fontdue, zero-alloc) | 3 | not built; needs core fixed-buffer mode — P3.3 |
-| 7 | Terminal & pixel TUI (crossterm, taffy, unicode-linebreak, softbuffer, fontdue) | 2 | partial: ANSI `TerminalDevice` + softbuffer shipped; crossterm = P2.2 |
+| 7 | Terminal & pixel TUI (crossterm, taffy, unicode-linebreak, unicode-width, softbuffer, fontdue) | 2 | partial: ANSI `TerminalDevice` + softbuffer shipped; crossterm = P2.2 |
 | 8 | Server LiveView / WASM (binary arena patches over WebSocket → DOM/`WebUI`) | 2–3 | not built; wasm proof first — P2.3 |
 
 ## Decisions this supersedes (resolved by ADR 0006)
@@ -238,7 +242,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   behind `IRUIBackend`, plus automatic fallback: GPU unavailable →
   CPU path, same binary, no feature rebuild. Depends on P1.4.
 
-### ⏭ P1.6 — Front-end happy path: `irui::run(...)` + 12 core widgets
+### ✅ P1.6 — Front-end happy path: `irui::run(...)` + 12 core widgets (done 2026-12-07)
 
 - **Goal:** `irui-frontends` immediate/Elm API (today's `Ui`/`Program`/
   adapters) with the documented minimal entry point — write the
@@ -246,7 +250,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   and audit the core widget set against the "12 widgets" claim, filling
   only real gaps. Depends on P1.1.
 
-### P1.7 — v1 release gate
+### ⏭ P1.7 — v1 release gate
 
 - **Goal:** Phase-1 workspace is the shipped product: full gates
   (`AGENTS.md`), examples (`counter`, `dashboard`, `bench`, `gpu_smoke`)
@@ -268,7 +272,8 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
 
 - **Goal:** crossterm input/ANSI output behind `IRUIBackend`
   (today's `TerminalDevice` moves here), `unicode-linebreak` wrapping,
-  and softbuffer + `fontdue` (candidate, verified in-plan) pixel mode
+  `unicode-width` display-cell positioning and clipping, plus softbuffer +
+  `fontdue` (candidate, verified in-plan) pixel mode
   sharing the same layout tree and keyboard navigation. Depends on P1.7.
 
 ### P2.3 — `irui-backend-web` first slice (wasm proof + patch protocol)

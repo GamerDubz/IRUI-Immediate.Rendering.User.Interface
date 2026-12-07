@@ -30,6 +30,7 @@ pub fn to_accesskit_node(info: &irui_core::tree::AccessInfo) -> accesskit::Node 
     node.set_role(match info.role {
         AccessRole::Button => accesskit::Role::Button,
         AccessRole::Slider => accesskit::Role::Slider,
+        AccessRole::ProgressBar => accesskit::Role::ProgressIndicator,
         AccessRole::TextInput => accesskit::Role::TextInput,
         AccessRole::Text => accesskit::Role::Label,
         AccessRole::Generic => accesskit::Role::GenericContainer,

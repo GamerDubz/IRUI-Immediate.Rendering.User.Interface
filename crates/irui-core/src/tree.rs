@@ -18,6 +18,7 @@ pub enum Kind {
     TextInput,
     Checkbox,
     Slider,
+    Progress,
     Image,
     /// User widget supplied through the `CustomWidget` trait (see `extend`).
     Custom,
@@ -67,6 +68,7 @@ pub enum AccessRole {
     Button,
     Slider,
     TextInput,
+    ProgressBar,
     Text,
     Generic,
 }
@@ -267,6 +269,10 @@ fn leaf_size(
             (18.0f32).max(text_size.h) + pad.vertical(),
         ),
         Kind::Slider => Size::new(node.style.width.unwrap_or(160.0), 24.0),
+        Kind::Progress => Size::new(
+            node.style.width.unwrap_or(200.0),
+            node.style.height.unwrap_or(12.0),
+        ),
         Kind::Image => Size::new(
             node.style.width.unwrap_or(48.0),
             node.style.height.unwrap_or(48.0),
@@ -991,6 +997,23 @@ fn build_scene_inner(
                 size: st.font_size,
                 color: st.fg,
             }));
+        }
+        Kind::Progress => {
+            items.push(DisplayItem::Rect {
+                rect,
+                color: Color::from_hex(0x3c3c48),
+                radius: 2.0,
+                border: None,
+            });
+            let frac = node.value.clamp(0.0, 1.0) as f32;
+            if frac > 0.0 {
+                items.push(DisplayItem::Rect {
+                    rect: Rect::new(rect.x, rect.y, rect.w * frac, rect.h),
+                    color: st.bg.unwrap_or(Color::from_hex(0x2e8bff)),
+                    radius: 2.0,
+                    border: None,
+                });
+            }
         }
         Kind::Slider => {
             let track_h = 4.0;
