@@ -2,8 +2,7 @@
 //!
 //! Diff arena snapshots onto live native widgets, changed
 //! properties only (ROADMAP P3.2, slice 1): the platform-neutral
-//! [`Projector`] drives a [`NativeHost`] from `backend-web` patch
-//! diffs; the Win32 host (feature `windows`) is the first concrete
+//! [`Projector`] drives a [`NativeHost`] by comparing arena snapshots; the Win32 host (feature `windows`) is the first concrete
 //! host. macOS (objc2/AppKit) and GTK4 hosts, the native event
 //! back-channel, IME and menus (muda) are later slices — all deps
 //! verified in-plan (see PLAN.md P3.2) before adoption.
@@ -25,20 +24,17 @@ pub trait NativeHost {
 }
 
 /// Snapshot-diffing projector over any [`NativeHost`]. Holds the
-/// consumer-side mirror state (same shape `backend-web::apply`
-/// maintains) and forwards only diffs to the host.
+/// consumer-side mirror state and forwards only diffs to the host.
 pub struct Projector<H: NativeHost> {
     host: H,
     state: BTreeMap<NodeId, NodeSnapshot>,
-    viewport: (f32, f32),
 }
 
 impl<H: NativeHost> Projector<H> {
-    pub fn new(host: H, viewport: (f32, f32)) -> Self {
+    pub fn new(host: H, _viewport: (f32, f32)) -> Self {
         Self {
             host,
             state: BTreeMap::new(),
-            viewport,
         }
     }
 
@@ -50,26 +46,40 @@ impl<H: NativeHost> Projector<H> {
         &self.state
     }
 
-    /// Project a new arena snapshot onto the host. Damage from the
-    /// patch is ignored: native controls repaint themselves.
+    /// Project a new arena snapshot onto the host. Native controls repaint
+    /// themselves, so there is no need to build a damage list.
     pub fn apply_snapshot(&mut self, snapshot: &[NodeSnapshot]) {
-        let old: Vec<NodeSnapshot> = self.state.values().cloned().collect();
-        let patch = irui_backend_web::diff(&old, snapshot, self.viewport);
-        for id in &patch.removes {
+        let current: BTreeMap<_, _> = snapshot.iter().map(|node| (node.id, node)).collect();
+        let removals: Vec<_> = self
+            .state
+            .keys()
+            .copied()
+            .filter(|id| !current.contains_key(id))
+            .collect();
+        for id in &removals {
             self.host.remove(*id);
         }
-        let current: BTreeMap<_, _> = snapshot.iter().map(|node| (node.id, node)).collect();
         let parent_origin = |parent: &NodeSnapshot| (parent.rect.x, parent.rect.y);
+        let mut changed = Vec::new();
         for node in snapshot {
+            let node_changed = self.state.get(&node.id) != Some(node);
             let parent_moved = node.parent.is_some_and(|id| {
                 self.state.get(&id).map(parent_origin)
                     != current.get(&id).map(|parent| parent_origin(parent))
             });
-            if self.state.get(&node.id) != Some(node) || parent_moved {
+            if node_changed || parent_moved {
                 self.host.upsert(node);
             }
+            if node_changed {
+                changed.push(node);
+            }
         }
-        irui_backend_web::apply(&mut self.state, &patch);
+        for id in removals {
+            self.state.remove(&id);
+        }
+        for node in changed {
+            self.state.insert(node.id, node.clone());
+        }
     }
 }
 
@@ -136,6 +146,10 @@ mod tests {
             "initial: create all: {:?}",
             p.host().calls
         );
+
+        p.host().calls.clear();
+        p.apply_snapshot(&[root.clone(), label.clone(), btn.clone()]);
+        assert!(p.host().calls.is_empty());
 
         // One text change -> exactly one upsert, nothing else.
         let mut label2 = label.clone();
