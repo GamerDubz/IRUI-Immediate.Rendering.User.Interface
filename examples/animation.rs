@@ -1,7 +1,7 @@
 //! Spring animation driven headlessly: a critically-damped spring moves a
 //! spacer; in a windowed app the same loop is `App::wake_in(16ms)` per frame.
 //! Run: cargo run --release --example animation
-use fusion_ui::*;
+use irui::*;
 
 struct Model {
     pos: Signal<f64>,

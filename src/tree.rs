@@ -19,7 +19,7 @@ pub enum Kind {
 }
 
 /// A widget from another toolkit (Floem/Xilem-style custom view) hosted inside
-/// Fusion's tree: it measures itself, paints into the shared scene, and
+/// IRUI's tree: it measures itself, paints into the shared scene, and
 /// receives pointer events. Implementations are recreated by the view each
 /// frame (immediate mode) and registered by node id for layout/paint.
 pub trait CustomWidget: 'static {

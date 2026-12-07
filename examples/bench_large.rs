@@ -2,7 +2,7 @@
 //! a flat column of 10,000 labels (no virtualization) — what do idle
 //! (hash-only) and tick (full layout + damage paint) frames cost?
 //! Run: cargo run --release --example bench_large
-use fusion_ui::*;
+use irui::*;
 use std::time::Instant;
 
 struct Model {

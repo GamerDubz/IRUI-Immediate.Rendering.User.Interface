@@ -2,7 +2,7 @@
 //! a tick label plus 60 rows of (label, button, label, spacer). Every frame
 //! the tick changes, so no framework can reuse the previous frame's output
 //! wholesale. What is timed differs in kind and is labelled as such:
-//!   fusion — full pipeline: view + hash + layout + diff + scene + CPU paint
+//!   irui — full pipeline: view + hash + layout + diff + scene + CPU paint
 //!   egui   — begin_pass/end_pass layout + shape generation + tessellation to
 //!            triangle meshes (excludes GPU upload/draw)
 //!   iced   — view-tree construction only (layout/paint happen in its shell;
@@ -42,10 +42,10 @@ fn bench_n<F: FnMut()>(name: &str, warmup: u32, iters: u32, nruns: usize, mut f:
     m
 }
 
-// --------------------------------------------------------------- Fusion
+// --------------------------------------------------------------- IRUI
 
-mod fusion_bench {
-    use fusion_ui::*;
+mod irui_bench {
+    use irui::*;
 
     pub struct Model {
         pub tick: Signal<u64>,
@@ -300,11 +300,11 @@ fn main() {
     println!("same program (tick + 60 rows), 900x700, release, this machine");
     println!("median of 5 runs x 500 frames\n");
 
-    let mut fus = fusion_bench::Bench::new();
-    let f_tick = bench("fusion  tick frame (full pipeline + CPU paint)", || {
+    let mut fus = irui_bench::Bench::new();
+    let f_tick = bench("irui  tick frame (full pipeline + CPU paint)", || {
         fus.tick_frame()
     });
-    let f_idle = bench("fusion  idle frame (identical -> skipped)", || {
+    let f_idle = bench("irui  idle frame (identical -> skipped)", || {
         fus.idle_frame()
     });
 
@@ -336,13 +336,13 @@ fn main() {
         slint_bench.frame(it);
     });
 
-    println!("\nratios vs fusion tick frame ({f_tick:.0} us):");
-    println!("  egui tick / fusion tick : {:.2}x", e_tick / f_tick);
+    println!("\nratios vs irui tick frame ({f_tick:.0} us):");
+    println!("  egui tick / irui tick : {:.2}x", e_tick / f_tick);
     println!(
-        "  iced view-build / fusion: {:.2}x (iced excludes layout+paint)",
+        "  iced view-build / irui: {:.2}x (iced excludes layout+paint)",
         i_view / f_tick
     );
-    println!("  iced whole frame / fusion: {:.2}x", i_whole / f_tick);
-    println!("  slint software / fusion   : {:.2}x", s_tick / f_tick);
-    println!("  fusion idle / fusion tick: {:.3}x", f_idle / f_tick);
+    println!("  iced whole frame / irui: {:.2}x", i_whole / f_tick);
+    println!("  slint software / irui   : {:.2}x", s_tick / f_tick);
+    println!("  irui idle / irui tick: {:.3}x", f_idle / f_tick);
 }

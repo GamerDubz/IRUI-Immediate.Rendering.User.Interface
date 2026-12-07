@@ -3,12 +3,12 @@
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf, process::Command, time::SystemTime};
 
-fn fusion() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_fusion"))
+fn irui() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_irui"))
 }
 
 fn stdout_json(args: &[&str]) -> Value {
-    let out = fusion().args(args).output().expect("run fusion");
+    let out = irui().args(args).output().expect("run irui");
     assert!(out.status.success(), "{out:?}");
     assert!(out.stderr.is_empty(), "{out:?}");
     serde_json::from_slice(&out.stdout).expect("single JSON document on stdout")
@@ -16,16 +16,16 @@ fn stdout_json(args: &[&str]) -> Value {
 
 #[test]
 fn help_and_version_are_discoverable() {
-    let out = fusion().arg("--help").output().unwrap();
+    let out = irui().arg("--help").output().unwrap();
     assert!(out.status.success());
     assert!(out.stderr.is_empty());
     assert!(String::from_utf8(out.stdout).unwrap().contains("inspect"));
 
-    let out = fusion().arg("--version").output().unwrap();
+    let out = irui().arg("--version").output().unwrap();
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8(out.stdout).unwrap().trim(),
-        format!("fusion-ui {}", fusion_ui::VERSION)
+        format!("irui {}", irui::VERSION)
     );
 }
 
@@ -33,11 +33,11 @@ fn help_and_version_are_discoverable() {
 fn metadata_and_scene_have_typed_json_fields() {
     assert_eq!(
         stdout_json(&["version", "--json"]),
-        json!({"name": "fusion-ui", "version": fusion_ui::VERSION})
+        json!({"name": "irui", "version": irui::VERSION})
     );
     assert_eq!(
         stdout_json(&["features", "--json"]),
-        json!({"features": fusion_ui::compiled_features()})
+        json!({"features": irui::compiled_features()})
     );
     let scene = stdout_json(&["inspect", "--json"]);
     assert_eq!(scene["scene"], "counter");
@@ -57,7 +57,7 @@ impl TempDir {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("fusion-cli-{}-{stamp}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("irui-cli-{}-{stamp}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -73,11 +73,11 @@ impl Drop for TempDir {
 fn render_writes_valid_ppm_and_returns_structured_stats() {
     let dir = TempDir::new();
     let path = "--preview é.ppm";
-    let out = fusion()
+    let out = irui()
         .current_dir(&dir.0)
         .args(["render", "--json", "--", path])
         .output()
-        .expect("run fusion render");
+        .expect("run irui render");
     assert!(out.status.success(), "{out:?}");
     assert!(out.stderr.is_empty(), "{out:?}");
     let rendered: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -101,14 +101,14 @@ fn invalid_args_do_not_write_or_serve_and_io_errors_stay_off_stdout() {
         &["render", "--unknown"],
         &["mcp", "extra"],
     ] {
-        let out = fusion().current_dir(&dir.0).args(args).output().unwrap();
+        let out = irui().current_dir(&dir.0).args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         assert!(out.stdout.is_empty());
         assert!(!out.stderr.is_empty());
     }
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 
-    let out = fusion()
+    let out = irui()
         .current_dir(&dir.0)
         .args(["render", "--json", "missing/preview.ppm"])
         .output()
@@ -121,11 +121,7 @@ fn invalid_args_do_not_write_or_serve_and_io_errors_stay_off_stdout() {
 #[test]
 fn inspect_leaves_the_working_directory_untouched() {
     let dir = TempDir::new();
-    let out = fusion()
-        .current_dir(&dir.0)
-        .arg("inspect")
-        .output()
-        .unwrap();
+    let out = irui().current_dir(&dir.0).arg("inspect").output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("count: 0"));
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
@@ -137,7 +133,7 @@ fn non_utf8_render_path_fails_without_panicking() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
     let dir = TempDir::new();
-    let out = fusion()
+    let out = irui()
         .current_dir(&dir.0)
         .arg("render")
         .arg(OsStr::from_bytes(b"frame-\xff.ppm"))

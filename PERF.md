@@ -1,13 +1,13 @@
 # PERF.md — measured performance
 
-Except where stated, Fusion numbers below were measured on the development machine
+Except where stated, IRUI numbers below were measured on the development machine
 (Windows, MSVC release+LTO, GTX 1070 for GPU paths) in this session.
 Ranges are across repetitions of the same run. Another project's numbers
-are cited as theirs and never mixed into Fusion rows.
+are cited as theirs and never mixed into IRUI rows.
 
 ## Linux native presentation: damage-only surface copy
 
-Six rotated trials each of stock Fusion (`4cfce66`), the damage-only
+Six rotated trials each of stock IRUI (`4cfce66`), the damage-only
 copy candidate, and standalone Iced. Same 900×700, 60-row changing-tick
 window, 300 warm-up and 600 measured frames per run. Standalone Rust
 1.100.1 release binaries, same software X11 virtual display over
@@ -17,15 +17,15 @@ cadence, not monitor latency.
 
 | App | p50 interval, ms | p95 interval, ms | Peak app RSS, MiB |
 |---|---:|---:|---:|
-| Fusion stock | 1.731 (1.707–1.761) | 2.117 (2.075–2.436) | 10.53 (10.39–10.56) |
-| Fusion damage-only copy | 1.413 (1.233–1.444) | 1.849 (1.805–2.055) | 10.62 (10.60–10.72) |
+| IRUI stock | 1.731 (1.707–1.761) | 2.117 (2.075–2.436) | 10.53 (10.39–10.56) |
+| IRUI damage-only copy | 1.413 (1.233–1.444) | 1.849 (1.805–2.055) | 10.62 (10.60–10.72) |
 | Iced 0.14 tiny-skia | 1.536 (1.495–1.593) | 2.015 (1.939–2.128) | 11.04 (10.99–11.10) |
 
 The candidate was faster than both baselines on p50 in all six rotations.
 Median present-call elapsed time fell from 1.428 ms (1.395–1.449) to
 1.099 ms (0.918–1.140); median render time stayed at 0.267 ms
 (stock 0.266–0.272, candidate 0.265–0.270). An untimed X11 capture of the same final
-frame matched byte for byte; all measured Fusion redraws presented.
+frame matched byte for byte; all measured IRUI redraws presented.
 Only age-one buffers reuse undamaged pixels. Unknown/older buffers still
 receive a full copy, and resizing or failed submission forces full
 presentation. Failed presentations schedule a delayed retry even when the window is idle.
@@ -37,13 +37,13 @@ an all-workload, all-platform, or physical-GPU claim.
 The same window now alternated the background of the dashboard every
 frame. Consecutive captures differed across 91.3% of window pixels.
 Six paired runs alternated launch order, with the same display, build
-settings and frame counts as above. This is Fusion versus Fusion;
+settings and frame counts as above. This is IRUI versus IRUI;
 the Iced numbers above are for the small-update workload only.
 
 | App | p50 interval, ms | p95 interval, ms | Peak app RSS, MiB |
 |---|---:|---:|---:|
-| Fusion stock | 2.174 (2.166–2.205) | 2.590 (2.557–2.975) | 10.69 (10.55–10.77) |
-| Fusion damage-only copy | 2.172 (2.151–2.183) | 2.664 (2.591–3.243) | 10.62 (10.57–10.67) |
+| IRUI stock | 2.174 (2.166–2.205) | 2.590 (2.557–2.975) | 10.69 (10.55–10.77) |
+| IRUI damage-only copy | 2.172 (2.151–2.183) | 2.664 (2.591–3.243) | 10.62 (10.57–10.67) |
 
 Each of the two alternating frames matched stock pixel for pixel in
 separate X11 captures. Both builds presented all 900 frames in every run.
@@ -80,20 +80,20 @@ The benchmark checks that Slint really paints nonempty damage on every tick.
 
 | Framework and timed scope | µs/frame |
 |---|---:|
-| Fusion: view, layout, damage and CPU paint | 98.4–103.0 |
-| Fusion: unchanged view, skipping layout and paint | 46.0–54.4 |
+| IRUI: view, layout, damage and CPU paint | 98.4–103.0 |
+| IRUI: unchanged view, skipping layout and paint | 46.0–54.4 |
 | egui 0.38: layout, shapes and tessellation; no GPU draw | 234.7–262.3 |
 | Slint 1.19: software paint to a buffer; no presentation | 202.4–205.1 |
 | Iced 0.14: view construction only; no layout or paint | 15.9–16.8 |
 | Iced 0.14: hand-driven software-frame approximation | 36,994–57,841 |
 
-Fusion was faster than these egui and Slint timings for this workload.
+IRUI was faster than these egui and Slint timings for this workload.
 They do not represent identical rendering work or all workloads. The Iced
 manual driver is not an Iced application runtime and its whole-frame
 number must not be used for a speed-up claim. No GPUI, CPUI, physical GPU,
 or platform presentation comparison was run here.
 
-## Fusion frame costs — `examples/bench.rs`
+## IRUI frame costs — `examples/bench.rs`
 
 303-node tree (tick label + 60 rows × label/button/label/spacer), 900×700.
 Last measured 2026-12-06 with `/perf-run` (5 runs; 2000/2000/500 frames
@@ -120,7 +120,7 @@ Flat column of 10,000 labels (10,003 nodes, deliberately *unvirtualized*),
 **2.51–3.13ms/frame** (median 2.76, dominated by the view's 10k `format!`
 allocations), tick frame (full layout + scene rebuild + CPU paint)
 **18.1–24.5ms/frame** (median 20.1) — over a 60fps budget. This is the
-measured ceiling that justifies the mitigations Fusion already has
+measured ceiling that justifies the mitigations IRUI already has
 (`ui.virtual_list` renders a viewport of the 10k, `ui.memo` skips unchanged
 subtrees entirely) and sets the trigger for a persistent-arena prototype
 (PLAN M10): unvirtualized trees beyond ~10k live nodes.
@@ -166,17 +166,17 @@ What each timing includes differs — read the middle column:
 
 | Framework | Includes | µs/frame (range) |
 |---|---|---|
-| **Fusion** | view + hash + layout + diff + scene + CPU paint | 269–329 |
-| **Fusion (idle)** | view + hash (layout/paint skipped) | 26–39 |
+| **IRUI** | view + hash + layout + diff + scene + CPU paint | 269–329 |
+| **IRUI (idle)** | view + hash (layout/paint skipped) | 26–39 |
 | egui 0.38 | layout + shapes + tessellation (excl. GPU upload/draw) | 271–359 |
 | Iced 0.14 | view-tree construction only (lower bound; layout/paint excl.) | 38–48 |
 | Iced 0.14 | whole frame, hand-driven runtime sequence (diff+layout+draw+tiny-skia paint to pixmap, fresh element tree/frame, 30 frames × 3 runs) | 108,245–144,294 µs/frame — **upper-bound drive method, not representative**: it bypasses persistent widget-state/paragraph caching of a real Iced runtime (CPUI's published persistent-runtime whole frame on M4 Pro: 1.07–1.68 ms). Use the published figure for cross-framework claims |
 | Slint 1.19 | software-renderer whole frame (MinimalSoftwareWindow @900×700, excl. present; tick property changes every frame) | 215–416 (latest clean runs ~224) |
 
-Honest reading: on constantly-changing frames Fusion is at parity with
+Honest reading: on constantly-changing frames IRUI is at parity with
 egui+tessellation while doing strictly more work (CPU painting vs
 tessellation only), and somewhat behind Slint's software renderer on
-this program; on idle frames Fusion is ~10× cheaper because its
+this program; on idle frames IRUI is ~10× cheaper because its
 structural-hash skip avoids the rebuild egui always performs. The
 "miles better on every frame" claim is **not** made from this data.
 
@@ -211,7 +211,7 @@ fields differed) and converting the quad pipeline to instanced drawing:
   3.02ms, tick 20.5ms — all inside the 2026-12-06 ranges above. (CPU
   paths don't touch wgpu, so this is a regression check on the
   instancing/harness changes, not a 30-vs-31 comparison.)
-- Live window runs (6s `FUSION_SMOKE_SECONDS` self-exit, exit 0):
+- Live window runs (6s `IRUI_SMOKE_SECONDS` self-exit, exit 0):
   quad pipeline `windowed` on wgpu 30, and the new vello surface path
   (`examples/vello_windowed.rs`: `render_to_texture` into intermediate
   texture + `TextureBlitter` to surface). Both screenshot-verified
@@ -223,7 +223,7 @@ fields differed) and converting the quad pipeline to instanced drawing:
   GTX 1070); zero-GPU softbuffer window likewise screenshot-verified.
 - Build robustness (this machine): fresh-target `cargo test
   --all-features` at `-j 8` **failed** after 227s with corrupt/missing
-  rlib errors (`can't find crate for fusion_ui`, `crate ash/naga/winit
+  rlib errors (`can't find crate for irui`, `crate ash/naga/winit
   required in rlib format`) — the paging-file failure family. The same
   fresh-target build under the repo's jobs=2 cap (`.cargo/config.toml`)
   **passed** (62/62) in 388s. The cap trades wall time for not corrupting

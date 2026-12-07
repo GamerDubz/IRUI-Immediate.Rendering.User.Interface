@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn cosmic_measures_and_rasterizes() {
         let sys = CosmicTextSystem::new();
-        let size = sys.measure("Hello, Fusion!", 16.0);
+        let size = sys.measure("Hello, IRUI!", 16.0);
         assert!(size.w > 40.0, "shaped width should be real, got {}", size.w);
         assert!(size.h >= 20.0);
         // Proportional font: "iiii" is much narrower than "WWWW" at same size —

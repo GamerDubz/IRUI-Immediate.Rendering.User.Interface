@@ -1,6 +1,6 @@
 ---
 name: perf-run
-description: Measure Fusion UI benchmarks on this machine with repetitions and propose PERF.md updates as ranges, with methodology. Never edits PERF.md without approval.
+description: Measure IRUI benchmarks on this machine with repetitions and propose PERF.md updates as ranges, with methodology. Never edits PERF.md without approval.
 disable-model-invocation: true
 argument-hint: "[runs, default 5] [bench|bench_large|all, default all]"
 ---

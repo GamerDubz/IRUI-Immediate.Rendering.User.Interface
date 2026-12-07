@@ -437,7 +437,7 @@ pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec
 }
 
 /// Pluggable text shaping/measuring backend (cosmic-text, HarfRust+Skrifa as
-/// in CPUI, DirectWrite, ...). Fusion's built-in `DefaultTextSystem` uses the
+/// in CPUI, DirectWrite, ...). IRUI's built-in `DefaultTextSystem` uses the
 /// monospace-ish advance model; swap this to change measurement without
 /// touching layout. Note: one `TextCache` should serve one system.
 pub trait TextSystem {

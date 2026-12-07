@@ -1,4 +1,4 @@
-# GUIDE.md — Fusion UI tutorial
+# GUIDE.md — IRUI tutorial
 
 Task-oriented walkthrough. Every snippet mirrors a runnable example in
 `examples/` (paths noted). Build commands use the MSVC toolchain on this
@@ -7,7 +7,7 @@ machine: `cargo +stable-x86_64-pc-windows-msvc …` (see `CONTRIBUTING.md`).
 ## 1. Elm counter (Iced shape) — `examples/counter.rs`
 
 ```rust
-use fusion_ui::*;
+use irui::*;
 
 struct Model { count: i32 }
 #[derive(Clone)]
@@ -55,10 +55,10 @@ fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
 }
 ```
 
-Or write the app in egui/CPUI *style* directly against Fusion's `Ui` via the
+Or write the app in egui/CPUI *style* directly against IRUI's `Ui` via the
 `ImmediateApp` adapter (`fn ui(&mut self, ui: &mut Ui<'_, NoMsg>)`, run as
 `App::<Immediate<MyApp>>`, `src/extend.rs`). Note: this is a shape wrapper
-for Fusion's own widgets — Fusion is not source-compatible with egui/CPUI,
+for IRUI's own widgets — IRUI is not source-compatible with egui/CPUI,
 and no egui/CPUI code runs unmodified.
 
 ## 3. Reactive signals (Slint/Floem shape)
@@ -112,7 +112,7 @@ arrive even outside its rect until `ev.released`.
 
 ```sh
 cargo run --release --features window --example windowed
-FUSION_SMOKE_SECONDS=8 cargo run --release --features window --example windowed  # self-terminating smoke run
+IRUI_SMOKE_SECONDS=8 cargo run --release --features window --example windowed  # self-terminating smoke run
 ```
 
 `run_windowed::<P>(model, title, size)` drives `App::frame_with` from winit
@@ -175,4 +175,4 @@ ui.key(42); ui.button("target");   // next widget only
 - `TESTING.md` — headless testing patterns (simulated input, pixel asserts).
 - `ARCHITECTURE.md` — seams, ecosystem mapping, invariants.
 - `PERF.md` — measured frame costs and comparisons.
-- Tooling (CLI/MCP) is planned for later (PLAN.md M9); the public entry APIs (`VERSION`, `compiled_features()`, `App::stats`) are already in place for it.
+- The optional `mcp` feature builds the `irui` CLI and its read-only stdio MCP server. Use `irui inspect --json` for demo diagnostics or `irui render PATH` for a local PPM.

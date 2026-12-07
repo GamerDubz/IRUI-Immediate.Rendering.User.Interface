@@ -1,5 +1,5 @@
 //! Pure geometry, colour and style types (no_std-ready: core-only dependencies).
-//! Extracted from core.rs as the first step of the fusion-core split (ADR 0005).
+//! Extracted from core.rs as the first step of the irui-core split (ADR 0005).
 
 // ---------------------------------------------------------------- geometry
 

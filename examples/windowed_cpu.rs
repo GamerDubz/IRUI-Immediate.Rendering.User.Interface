@@ -2,7 +2,7 @@
 //! Run: cargo run --release --features window,softbuffer --example windowed_cpu
 #[cfg(all(feature = "window", feature = "softbuffer"))]
 fn main() {
-    use fusion_ui::*;
+    use irui::*;
 
     struct Model {
         count: i32,
@@ -36,7 +36,7 @@ fn main() {
 
     run_windowed_cpu::<CounterApp>(
         Model { count: 0 },
-        "Fusion UI — CPU window (softbuffer)",
+        "IRUI — CPU window (softbuffer)",
         Size::new(460.0, 280.0),
     )
     .expect("cpu windowed run");

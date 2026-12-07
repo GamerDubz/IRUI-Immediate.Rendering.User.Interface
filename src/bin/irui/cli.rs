@@ -4,12 +4,12 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: fusion <command>
+const USAGE: &str = "usage: irui <command>
 
-  version [--json]            Print the Fusion UI version
+  version [--json]            Print the IRUI version
   features [--json]           List the compiled features
   inspect [--json]            Inspect the built-in counter scene without writing a file
-  render [--json] [--] [path]  Write the counter scene to a PPM (default: fusion.ppm)
+  render [--json] [--] [path]  Write the counter scene to a PPM (default: irui.ppm)
   mcp                         Run the read-only MCP server over stdio
   -h, --help                  Show this help
   -V, --version               Alias for version";
@@ -42,7 +42,7 @@ fn render_options(args: &[OsString]) -> Result<(bool, &str), String> {
             }
         }
     }
-    Ok((json, path.unwrap_or("fusion.ppm")))
+    Ok((json, path.unwrap_or("irui.ppm")))
 }
 
 fn output(message: impl std::fmt::Display) -> Result<(), (u8, String)> {
@@ -107,7 +107,7 @@ pub(super) fn run() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err((code, message)) => {
             let mut err = io::stderr().lock();
-            let _ = writeln!(err, "fusion: {message}");
+            let _ = writeln!(err, "irui: {message}");
             if code == 2 {
                 let _ = writeln!(err, "{USAGE}");
             }

@@ -94,7 +94,7 @@ impl Server {
                 return Some(rpc_error(id, -32600, "Server already initialized"))
             }
             "initialize" => {
-                // Accept the previous Fusion client's empty initialize as the
+                // Accept the previous IRUI client's empty initialize as the
                 // legacy version; otherwise negotiate only known revisions.
                 let requested = match params.and_then(|p| p.get("protocolVersion")) {
                     None => "2024-11-05",
@@ -110,7 +110,7 @@ impl Server {
                 json!({
                     "protocolVersion": self.protocol,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "fusion", "version": fusion_ui::VERSION}
+                    "serverInfo": {"name": "irui", "version": irui::VERSION}
                 })
             }
             "ping" => json!({}),
@@ -138,23 +138,23 @@ impl Server {
             Some(Value::Object(args)) => Some(args),
             _ => return Err("Expected an object in arguments"),
         };
-        if name == "fusion_render" {
-            return Err("MCP is read-only; use fusion render PATH for an explicit local export");
+        if matches!(name, "irui_render" | "fusion_render") {
+            return Err("MCP is read-only; use irui render PATH for an explicit local export");
         }
         if args.is_some_and(|args| !args.is_empty()) {
             return Err("This tool takes no arguments");
         }
         let (text, structured) = match name {
-            "fusion_version" => (version(), version_json()),
-            "fusion_features" => (features(), features_json()),
-            "fusion_scene_texts" | "fusion_inspect" => {
+            "irui_version" | "fusion_version" => (version(), version_json()),
+            "irui_features" | "fusion_features" => (features(), features_json()),
+            "irui_scene_texts" | "irui_inspect" | "fusion_scene_texts" | "fusion_inspect" => {
                 // The demo has no inputs or external state. Build it once
                 // and serve snapshots without rerunning layout or paint.
                 let (legacy_text, summary) = self.demo.get_or_insert_with(|| {
                     let app = demo_app();
                     (scene_texts(&app), inspect_json(&app))
                 });
-                let text = if name == "fusion_scene_texts" {
+                let text = if matches!(name, "irui_scene_texts" | "fusion_scene_texts") {
                     legacy_text.clone()
                 } else {
                     summary.to_string()
@@ -181,14 +181,14 @@ fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
 
 fn tools() -> Value {
     const TOOLS: [(&str, &str); 4] = [
-        ("fusion_version", "Report the Fusion UI version."),
-        ("fusion_features", "List enabled Cargo features."),
+        ("irui_version", "Report the IRUI version."),
+        ("irui_features", "List enabled Cargo features."),
         (
-            "fusion_scene_texts",
+            "irui_scene_texts",
             "Read the built-in counter demo texts and frame counts.",
         ),
         (
-            "fusion_inspect",
+            "irui_inspect",
             "Inspect the built-in counter demo: viewport, texts and frame counts.",
         ),
     ];

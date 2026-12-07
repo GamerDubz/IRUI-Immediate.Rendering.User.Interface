@@ -2,7 +2,7 @@
 //! text input — one scene, CPU-rasterized (and batchable to wgpu unchanged).
 //! Run: cargo run --release --example dashboard  ->  target/dashboard.ppm
 //! Interactive: cargo run --features softbuffer --example dashboard -- --window
-use fusion_ui::*;
+use irui::*;
 
 struct Model {
     volume: f64,
@@ -76,7 +76,7 @@ impl Program for Dash {
                     .width(150.0),
                 |ui| {
                     ui.label_styled(
-                        "FUSION",
+                        "IRUI",
                         Style::default().fg(Color::WHITE).font_size(17.0 * scale),
                     );
                     for (i, name) in ["Overview", "Settings", "About"].iter().enumerate() {
@@ -183,7 +183,7 @@ fn main() {
     if std::env::args().any(|arg| arg == "--window") {
         #[cfg(feature = "softbuffer")]
         {
-            run_windowed_cpu::<Dash>(model(), "Fusion dashboard", size).expect("dashboard window");
+            run_windowed_cpu::<Dash>(model(), "IRUI dashboard", size).expect("dashboard window");
             return;
         }
         #[cfg(not(feature = "softbuffer"))]

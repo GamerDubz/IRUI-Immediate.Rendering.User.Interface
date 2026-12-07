@@ -1,5 +1,5 @@
 [package]
-name = "fusion-ui"
+name = "irui"
 version = "0.1.0"
 edition = "2021"
 description = "Immediate-mode Rust UI that sleeps when nothing changes and renders on CPU or GPU from one scene, with damage-tracked repaint and a dependency-free core."
@@ -8,13 +8,13 @@ keywords = ["gui", "ui", "immediate-mode", "gpu", "reactive"]
 categories = ["gui"]
 
 [lib]
-name = "fusion_ui"
+name = "irui"
 path = "src/lib.rs"
 
 # Optional CLI + MCP stdio server (PLAN M9), kept out of default builds.
 [[bin]]
-name = "fusion"
-path = "src/bin/fusion.rs"
+name = "irui"
+path = "src/bin/irui.rs"
 required-features = ["mcp"]
 
 [features]

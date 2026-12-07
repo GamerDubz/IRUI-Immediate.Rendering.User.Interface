@@ -1,6 +1,6 @@
 ---
 name: gates
-description: Run Fusion UI's full gate sequence (fmt, clippy at zero warnings, tests across feature sets, hook self-check) and stop at the first failure.
+description: Run IRUI's full gate sequence (fmt, clippy at zero warnings, tests across feature sets, hook self-check) and stop at the first failure.
 disable-model-invocation: true
 ---
 

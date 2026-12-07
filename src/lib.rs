@@ -1,9 +1,9 @@
-//! # Fusion UI — immediate-mode UI that sleeps when nothing changes
+//! # IRUI — immediate-mode UI that sleeps when nothing changes
 //!
-//! Fusion renders on CPU or GPU from one scene. It takes one defining idea from
+//! IRUI renders on CPU or GPU from one scene. It takes one defining idea from
 //! each of five Rust GUI frameworks (it does not run apps written for them):
 //!
-//! | From | What Fusion takes |
+//! | From | What IRUI takes |
 //! |------|-------------------|
 //! | **GPUI** (Zed) | Retained arena tree, elements → batched scene, GPU-ready draw batches, damage-tracked repaint, hybrid immediate+retained model |
 //! | **egui** | Immediate-mode `Ui` (`ui.button(...)`, `ui.checkbox(...)`), painter-style scene building, hover/press handled in the view |
@@ -17,7 +17,7 @@
 //! skipping, and sub-rectangle damage repaint on both renderers.
 //!
 //! ```rust,no_run
-//! use fusion_ui::*;
+//! use irui::*;
 //!
 //! struct Counter { count: i32 }
 //! #[derive(Clone)]
@@ -151,7 +151,10 @@ pub use file_dialog::RfdFileDialog;
 #[cfg(feature = "softbuffer")]
 pub use gpu::run_windowed_cpu;
 #[cfg(feature = "window")]
-pub use gpu::{run_windowed, FusionWake, WgpuRenderer};
+#[allow(deprecated)]
+pub use gpu::FusionWake;
+#[cfg(feature = "window")]
+pub use gpu::{run_windowed, IruiWake, WgpuRenderer};
 #[cfg(feature = "ui-events")]
 pub use input::UiEventsInput;
 #[cfg(feature = "parley-text")]

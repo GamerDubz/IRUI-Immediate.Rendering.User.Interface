@@ -1,4 +1,4 @@
-use fusion_ui::{App, FrameInput, Program, Size, Style, Ui};
+use irui::{App, FrameInput, Program, Size, Style, Ui};
 use serde_json::{json, Value};
 
 #[derive(Clone)]
@@ -31,19 +31,19 @@ pub(super) fn demo_app() -> App<CounterApp> {
 }
 
 pub(super) fn version() -> String {
-    format!("fusion-ui {}", fusion_ui::VERSION)
+    format!("irui {}", irui::VERSION)
 }
 
 pub(super) fn features() -> String {
-    fusion_ui::compiled_features().join(", ")
+    irui::compiled_features().join(", ")
 }
 
 pub(super) fn version_json() -> Value {
-    json!({"name": "fusion-ui", "version": fusion_ui::VERSION})
+    json!({"name": "irui", "version": irui::VERSION})
 }
 
 pub(super) fn features_json() -> Value {
-    json!({"features": fusion_ui::compiled_features()})
+    json!({"features": irui::compiled_features()})
 }
 
 pub(super) fn scene_texts(app: &App<CounterApp>) -> String {
