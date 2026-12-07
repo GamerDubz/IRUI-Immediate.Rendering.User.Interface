@@ -51,6 +51,9 @@ fn sample(steps: usize, mut draw: impl FnMut(usize, bool)) -> (f64, f64) {
 
 fn main() {
     let mut app = irui::App::<List>::new(Model::default(), irui::Size::new(WIDTH, VIEW_H));
+    // App paints a CPU framebuffer even when GPU draw is a no-op.
+    // Disable only raster output, not the nonzero layout viewport.
+    app.renderer.resize(0, 0);
     let mut device = irui::NullGpu::default();
     let input = irui::FrameInput::default();
     let mut irui = |first, check_bounds| {
@@ -59,6 +62,7 @@ fn main() {
         assert!(!result.skipped);
         assert_eq!(app.model.built, VISIBLE);
         if check_bounds {
+            assert!(app.renderer.fb.is_empty());
             for i in first..first + VISIBLE {
                 let rect = app.find_rect(&format!("Row {i}")).expect("IRUI row");
                 assert!(rect.x >= 0.0 && rect.x + rect.w <= WIDTH);
@@ -77,7 +81,7 @@ fn main() {
             )),
             ..Default::default()
         };
-        let output = ctx.run_ui(raw, |ui| {
+        let mut output = ctx.run_ui(raw, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut built = 0;
             fastframe_ui::VirtualList::new(ROWS)
@@ -99,6 +103,8 @@ fn main() {
                 });
             assert_eq!(built, VISIBLE);
         });
+        // The benchmark discards renderer output, including texture uploads.
+        output.textures_delta.clear();
         std::hint::black_box(output.shapes);
     };
 

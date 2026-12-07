@@ -17,6 +17,9 @@ cheaper row count and index assertions.
 After 128 warm-up frames per framework it alternates run order for six
 2,000-frame samples and reports per-frame p50 and p95. These are headless UI
 preparation costs, not pixels or FPS: IRUI builds and batches its scene using
-NullGpu; Fastframe generates egui shapes without tessellating or drawing them.
+NullGpu and a zero-sized CPU framebuffer without changing the layout viewport.
+Fastframe generates egui shapes without tessellating or drawing them. Earlier
+timings that used NullGpu without also disabling the CPU framebuffer included
+IRUI rasterization and aren't equivalent.
 The test does not measure scrolling, variable row heights, GPU uploads,
 presentation, or whole-app performance.
