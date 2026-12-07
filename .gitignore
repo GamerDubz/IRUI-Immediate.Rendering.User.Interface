@@ -1,4 +1,5 @@
 /target
 /compare-bench/target
+/compare-bench/fastframe-list/target
 *.ppm
 *.png
