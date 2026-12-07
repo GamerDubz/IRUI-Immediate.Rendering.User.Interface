@@ -15,6 +15,13 @@ milestone labels (M0–M9) match `PLAN.md`.
 - Use `IRUI_SMOKE_SECONDS` for window smoke tests. The earlier environment
   variable and wake-event type remain compatibility aliases.
 
+### Fixed
+
+- `TextEditor` no longer panics when the app shortens or clears its public
+  `text` behind the cursor (for example a chat box cleared after send):
+  Backspace, Delete, the arrows, Home and End sliced past the end. Every edit
+  now starts from a cursor clamped into the text and onto a character boundary.
+
 ### Added
 
 - GPU vello backend (feature `vello`): `VelloDevice` encodes the scene as a
