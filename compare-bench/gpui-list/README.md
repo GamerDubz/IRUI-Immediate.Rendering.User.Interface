@@ -1,6 +1,7 @@
 # IRUI vs GPUI Kit: scrolling list preparation
 
-Run from the repository root:
+Use Rust 1.100 or newer. The GPUI macro dependency uses the standard library's
+`str::trim_prefix` API. Run from the repository root:
 
 ```sh
 cargo run --locked --release --manifest-path compare-bench/gpui-list/Cargo.toml
