@@ -250,7 +250,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   and audit the core widget set against the "12 widgets" claim, filling
   only real gaps. Depends on P1.1.
 
-### ⏭ P1.7 — v1 release gate
+### ✅ P1.7 — v1 release gate (done 2026-12-07) — Phase 1 complete
 
 - **Goal:** Phase-1 workspace is the shipped product: full gates
   (`AGENTS.md`), examples (`counter`, `dashboard`, `bench`, `gpu_smoke`)
@@ -260,7 +260,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
 
 ## Phase 2 — Tooling & terminal backends (Archetypes 7, 8-first-slice, 1-tests)
 
-### P2.1 — `kittest` headless runner completion
+### ⏭ P2.1 — `kittest` headless runner completion
 
 - **Goal:** audit `TestHarness` + accessibility tree against the
   kittest-style list (find/click by role/text, type, layout-rect and

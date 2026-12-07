@@ -6,37 +6,29 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-### ✅ P1.6 — Front-end happy path: `irui::run(...)` + 12 core widgets (complete 2026-12-07)
+### ✅ P1.7 — v1 release gate (complete 2026-12-07) — Phase 1 done
 
-Example-first, as specified: `examples/happy_path.rs` was written
-against the intended API (counter in ~15 lines, `main` is one
-`irui::run` call), then the API was made to match. `irui::run(model,
-title, size)` (facade, `window`): with `softbuffer` it dispatches
-through `run_windowed_auto` (GPU probe + CPU fallback), without it
-the wgpu runner directly. Smoke-verified live:
-`IRUI_SMOKE_SECONDS=2 --features window,softbuffer` → GTX 1070 window,
-clean self-termination, exit 0.
+Gate run (2026-12-07, this machine): `test --workspace` (default),
+`-p irui` window + shaped-text, `--workspace --all-features` — every
+block `ok`, exit 0; clippy `--workspace --all-targets --all-features
+-D warnings` clean; `fmt --check` clean; hook self-check passed;
+examples `counter`/`dashboard`/`bench`/`gpu_smoke` green (gpu_smoke
+pixel parity on GTX 1070). Bench re-verified: 303-node regimes and
+10k-node ceiling re-measured 3–5 runs each; ranges updated in PERF.md
+with methodology (2026-12-06 figures retained as the load-affected
+comparison). GUIDE.md/llms.txt audited for the workspace (one stale
+path fixed; llms intro + no_std check line added).
 
-Widget audit: 11 existed (label, button, checkbox, slider, text_input,
-text_area, text_editor, image, spacer, virtual_list, custom); the
-"12 widgets" claim existed only in ROADMAP.md. Filled the one real
-gap: `ui.progress(fraction, style)` — new `Kind::Progress` (measure
-200×12 default, track+fill paint, fraction in node value so changes
-damage correctly), `AccessRole::ProgressBar` mapped to accesskit
-`Role::ProgressIndicator`, integration test asserts fill/track pixels
-and skip behaviour. GUIDE §4 now enumerates the 12 core widgets;
-§6 documents `run()`.
+**Phase 1 complete.** The workspace is the shipped product:
+`irui-core` (`#![no_std]`+alloc, zero deps) · `irui-layout` (taffy /
+cosmic / parley plugins behind the `arrange` + `TextSystem` seams) ·
+`irui-frontends` (`Ui`/`Program`, 12 core widgets incl. progress) ·
+`irui-backend-gpu` + `irui-backend-cpu` (both behind `IRUIBackend`,
+windowless-capable GPU renderer, automatic GPU→CPU fallback) ·
+`irui` facade (`irui::run` happy path, all paths preserved).
 
-Verified (2026-12-07): `--workspace` default, `-p irui` window +
-shaped-text, `--workspace --all-features` (every block `ok`, exit 0;
-progress test passes under built-in and taffy), clippy `-D warnings`,
-`fmt --check`, hook self-check, `counter`/`dashboard`/`gpu_smoke`
-run, `happy_path` smoke run above. (First default-build attempt
-caught the example missing its `#[cfg(feature = "window")]` gate —
-fixed to the `windowed.rs` pattern.)
-
-Next: ⏭ **P1.7** (v1 release gate) in ROADMAP.md — plan written
-there when picked up. It is the last Phase-1 item.
+Next: ⏭ **P2.1** (`kittest` headless runner completion) in
+ROADMAP.md — its plan gets written into this section when picked up.
 
 ### Handoff snapshot (for a fresh session)
 

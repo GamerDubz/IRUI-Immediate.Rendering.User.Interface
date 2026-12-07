@@ -57,7 +57,7 @@ fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
 
 Or write the app in egui/CPUI *style* directly against IRUI's `Ui` via the
 `ImmediateApp` adapter (`fn ui(&mut self, ui: &mut Ui<'_, NoMsg>)`, run as
-`App::<Immediate<MyApp>>`, `src/extend.rs`). Note: this is a shape wrapper
+`App::<Immediate<MyApp>>`, `crates/irui-frontends/src/extend.rs`). Note: this is a shape wrapper
 for IRUI's own widgets — IRUI is not source-compatible with egui/CPUI,
 and no egui/CPUI code runs unmodified.
 
