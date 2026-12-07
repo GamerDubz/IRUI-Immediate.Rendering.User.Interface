@@ -12,22 +12,40 @@ copy candidate, and standalone Iced. Same 900×700, 60-row changing-tick
 window, 300 warm-up and 600 measured frames per run. Standalone Rust
 1.100.1 release binaries, same software X11 virtual display over
 loopback, app pinned to one logical CPU. Values are the medians of the
-per-run statistics. This is runtime frame cadence, not monitor latency.
+per-run statistics, with min–max in parentheses. This is runtime frame
+cadence, not monitor latency.
 
-| App | p50 interval | p95 interval | Peak app RSS |
+| App | p50 interval, ms | p95 interval, ms | Peak app RSS, MiB |
 |---|---:|---:|---:|
-| Fusion stock | 1.731 ms | 2.117 ms | 10.53 MiB |
-| Fusion damage-only copy | 1.413 ms | 1.849 ms | 10.62 MiB |
-| Iced 0.14 tiny-skia | 1.536 ms | 2.015 ms | 11.04 MiB |
+| Fusion stock | 1.731 (1.707–1.761) | 2.117 (2.075–2.436) | 10.53 (10.39–10.56) |
+| Fusion damage-only copy | 1.413 (1.233–1.444) | 1.849 (1.805–2.055) | 10.62 (10.60–10.72) |
+| Iced 0.14 tiny-skia | 1.536 (1.495–1.593) | 2.015 (1.939–2.128) | 11.04 (10.99–11.10) |
 
 The candidate was faster than both baselines on p50 in all six rotations.
-Median present-call elapsed time fell from 1.428 to 1.099 ms; the
-renderer stayed at 0.267 ms. An untimed X11 capture of the same final
+Median present-call elapsed time fell from 1.428 ms (1.395–1.449) to
+1.099 ms (0.918–1.140); median render time stayed at 0.267 ms
+(stock 0.266–0.272, candidate 0.265–0.270). An untimed X11 capture of the same final
 frame matched byte for byte; all measured Fusion redraws presented.
 Only age-one buffers reuse undamaged pixels. Unknown/older buffers still
 receive a full copy, and resizing or failed submission forces full
 presentation. This is a small-damage software-window benchmark, not
 an all-workload, all-platform, or physical-GPU claim.
+
+### Large redraws, same native runtime
+
+The same window now alternated the background of the dashboard every
+frame. Consecutive captures differed across 91.3% of window pixels.
+Six paired runs alternated launch order, with the same display, build
+settings and frame counts as above. This is Fusion versus Fusion;
+the Iced numbers above are for the small-update workload only.
+
+| App | p50 interval, ms | p95 interval, ms | Peak app RSS, MiB |
+|---|---:|---:|---:|
+| Fusion stock | 2.174 (2.166–2.205) | 2.590 (2.557–2.975) | 10.69 (10.55–10.77) |
+| Fusion damage-only copy | 2.172 (2.151–2.183) | 2.664 (2.591–3.243) | 10.62 (10.57–10.67) |
+
+Each of the two alternating frames matched stock pixel for pixel in
+separate X11 captures. Both builds presented all 900 frames in every run.
 
 ## Linux before/after: clipped CPU painting
 
