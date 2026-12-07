@@ -25,47 +25,35 @@ impl RopeEditor {
     pub fn line_count(&self) -> usize {
         self.rope.lines().count().max(1)
     }
-    fn prev_boundary(&self, from: usize) -> usize {
-        let text = self.text();
-        let from = from.min(text.len());
-        text[..from]
-            .char_indices()
-            .next_back()
-            .map(|(i, _)| i)
-            .unwrap_or(0)
-    }
-    fn next_boundary(&self, from: usize) -> usize {
-        let text = self.text();
-        let from = from.min(text.len());
-        text[from..]
-            .char_indices()
-            .nth(1)
-            .map(|(i, _)| from + i)
-            .unwrap_or(text.len())
+    fn cursor_char(&self) -> usize {
+        self.rope
+            .byte_to_char(self.cursor.min(self.rope.len_bytes()))
     }
     pub fn insert_str(&mut self, s: &str) {
-        self.cursor = self.cursor.min(self.rope.len_bytes());
-        self.rope.insert(self.cursor, s);
-        self.cursor += s.len();
+        let index = self.cursor_char();
+        self.cursor = self.rope.char_to_byte(index) + s.len();
+        self.rope.insert(index, s);
     }
     pub fn backspace(&mut self) {
-        if self.cursor > 0 {
-            let start = self.prev_boundary(self.cursor);
-            self.rope.remove(start..self.cursor);
-            self.cursor = start;
-        }
+        let index = self.cursor_char();
+        let previous = index.saturating_sub(1);
+        self.rope.remove(previous..index);
+        self.cursor = self.rope.char_to_byte(previous);
     }
     pub fn delete(&mut self) {
-        if self.cursor < self.rope.len_bytes() {
-            let end = self.next_boundary(self.cursor);
-            self.rope.remove(self.cursor..end);
+        let index = self.cursor_char();
+        self.cursor = self.rope.char_to_byte(index);
+        if index < self.rope.len_chars() {
+            self.rope.remove(index..index + 1);
         }
     }
     pub fn move_left(&mut self) {
-        self.cursor = self.prev_boundary(self.cursor);
+        self.cursor = self.rope.char_to_byte(self.cursor_char().saturating_sub(1));
     }
     pub fn move_right(&mut self) {
-        self.cursor = self.next_boundary(self.cursor);
+        self.cursor = self
+            .rope
+            .char_to_byte((self.cursor_char() + 1).min(self.rope.len_chars()));
     }
     pub fn move_home(&mut self) {
         let ch = self
@@ -78,7 +66,7 @@ impl RopeEditor {
         // End of the current line (before its '\n'), via materialized text
         // (editor-scale documents; rope line APIs agree with this).
         let text = self.text();
-        let cur = self.cursor.min(text.len());
+        let cur = text.floor_char_boundary(self.cursor);
         self.cursor = text[cur..]
             .find('\n')
             .map(|i| cur + i)
@@ -105,6 +93,17 @@ impl Default for RopeEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_multibyte_text_at_byte_cursors() {
+        let mut ed = RopeEditor::new("é界".into());
+        ed.insert_str("!");
+        ed.cursor = 3;
+        ed.delete();
+        assert_eq!((ed.text(), ed.cursor), ("é!".into(), 2));
+        ed.backspace();
+        assert_eq!((ed.text(), ed.cursor), ("!".into(), 0));
+    }
 
     #[test]
     fn rope_editor_edits_like_text_editor() {

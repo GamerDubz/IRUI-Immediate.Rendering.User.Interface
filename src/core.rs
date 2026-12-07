@@ -665,11 +665,7 @@ impl TextEditor {
     /// `text` is public, so the app may have shortened it (e.g. cleared after
     /// send) since the cursor was set; every edit starts from a valid cursor.
     fn clamp_cursor(&mut self) {
-        let mut c = self.cursor.min(self.text.len());
-        while !self.text.is_char_boundary(c) {
-            c -= 1;
-        }
-        self.cursor = c;
+        self.cursor = self.text.floor_char_boundary(self.cursor);
     }
     pub fn insert_str(&mut self, s: &str) {
         self.clamp_cursor();

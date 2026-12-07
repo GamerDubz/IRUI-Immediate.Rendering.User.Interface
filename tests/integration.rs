@@ -747,6 +747,13 @@ fn text_editor_cursor_ime_and_keys() {
         ..Default::default()
     });
     assert!(!app.model.ed.text.starts_with('h'));
+    app.model.ed.text = "é!".into();
+    app.model.ed.cursor = 1;
+    app.frame(&FrameInput {
+        ime_composition: Some("X".into()),
+        ..Default::default()
+    });
+    assert!(app.scene_texts().iter().any(|s| s == "Xé!"));
 }
 
 // ------------------------------------------------------------- focus + memo

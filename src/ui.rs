@@ -651,7 +651,7 @@ impl<'a, M> Ui<'a, M> {
         } else {
             match &self.input.ime_composition {
                 Some(comp) if !comp.is_empty() => {
-                    let cur = ed.cursor.min(ed.text.len());
+                    let cur = ed.text.floor_char_boundary(ed.cursor);
                     format!("{}{}{}", &ed.text[..cur], comp, &ed.text[cur..])
                 }
                 _ => ed.text.clone(),
@@ -738,7 +738,7 @@ impl<'a, M> Ui<'a, M> {
         } else {
             match &self.input.ime_composition {
                 Some(comp) if focused && !comp.is_empty() => {
-                    let cur = ed.cursor.min(text.len());
+                    let cur = text.floor_char_boundary(ed.cursor);
                     format!("{}{}{}", &text[..cur], comp, &text[cur..])
                 }
                 _ => text,

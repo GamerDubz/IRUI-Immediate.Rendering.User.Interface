@@ -21,6 +21,7 @@ milestone labels (M0–M9) match `PLAN.md`.
   `text` behind the cursor (for example a chat box cleared after send):
   Backspace, Delete, the arrows, Home and End sliced past the end. Every edit
   now starts from a cursor clamped into the text and onto a character boundary.
+  IME previews tolerate stale byte offsets, and rope-backed edits handle multibyte text.
 
 ### Added
 
