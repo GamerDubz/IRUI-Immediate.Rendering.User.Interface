@@ -1595,3 +1595,117 @@ fn resize_repaints_even_when_view_output_is_unchanged() {
     fresh.frame(&input);
     assert_eq!(app.renderer.fb, fresh.renderer.fb);
 }
+
+#[test]
+fn incremental_arrange_and_scene_patch_match_fresh_render() {
+    struct DynModel {
+        tick: u64,
+        extra: bool,
+    }
+    struct DynApp;
+    impl Program for DynApp {
+        type Model = DynModel;
+        type Msg = NoMsg;
+        fn update(_: &mut DynModel, _: NoMsg) {}
+        fn view(m: &mut DynModel, ui: &mut Ui<'_, NoMsg>) {
+            ui.column(
+                Style::default()
+                    .bg(Color::from_hex(0x16161e))
+                    .padding_all(8.0)
+                    .gap(4.0)
+                    .grow(1.0),
+                |ui| {
+                    ui.label(&format!("tick {}", m.tick));
+                    if m.extra {
+                        ui.label("banner");
+                    }
+                    for i in 0..4 {
+                        ui.row(Style::default().gap(6.0), |ui| {
+                            ui.label(&format!("row {i}"));
+                            ui.button("go");
+                        });
+                    }
+                },
+            );
+        }
+    }
+    let vp = Size::new(260.0, 200.0);
+    let input = FrameInput::default();
+    let mut app = App::<DynApp>::new(
+        DynModel {
+            tick: 0,
+            extra: false,
+        },
+        vp,
+    );
+    app.frame(&input);
+    // Leaf update (hits incremental arrange + in-place scene patch).
+    app.model.tick = 42;
+    let s = app.frame(&input);
+    assert!(!s.skipped && s.damage_rects >= 1);
+    let mut fresh = App::<DynApp>::new(
+        DynModel {
+            tick: 42,
+            extra: false,
+        },
+        vp,
+    );
+    fresh.frame(&input);
+    assert_eq!(app.renderer.fb, fresh.renderer.fb);
+    // Structural insertion + removal (falls back cleanly to full arrange/diff).
+    app.model.extra = true;
+    app.frame(&input);
+    app.model.extra = false;
+    app.model.tick = 99;
+    app.frame(&input);
+    let mut fresh2 = App::<DynApp>::new(
+        DynModel {
+            tick: 99,
+            extra: false,
+        },
+        vp,
+    );
+    fresh2.frame(&input);
+    assert_eq!(app.renderer.fb, fresh2.renderer.fb);
+}
+
+#[test]
+fn label_fmt_matches_label_output() {
+    struct FmtApp;
+    impl Program for FmtApp {
+        type Model = u64;
+        type Msg = NoMsg;
+        fn update(_: &mut u64, _: NoMsg) {}
+        fn view(m: &mut u64, ui: &mut Ui<'_, NoMsg>) {
+            ui.column(Style::default().gap(4.0).grow(1.0), |ui| {
+                ui.label_fmt(format_args!("tick {}", *m));
+                ui.label_fmt_styled(
+                    format_args!("val {}", *m * 2),
+                    Style::default().fg(Color::WHITE),
+                );
+            });
+        }
+    }
+    struct StrApp;
+    impl Program for StrApp {
+        type Model = u64;
+        type Msg = NoMsg;
+        fn update(_: &mut u64, _: NoMsg) {}
+        fn view(m: &mut u64, ui: &mut Ui<'_, NoMsg>) {
+            ui.column(Style::default().gap(4.0).grow(1.0), |ui| {
+                ui.label(&format!("tick {}", *m));
+                ui.label_styled(
+                    &format!("val {}", *m * 2),
+                    Style::default().fg(Color::WHITE),
+                );
+            });
+        }
+    }
+    let vp = Size::new(200.0, 80.0);
+    let mut a = App::<FmtApp>::new(7, vp);
+    let mut b = App::<StrApp>::new(7, vp);
+    a.frame(&FrameInput::default());
+    b.frame(&FrameInput::default());
+    assert_eq!(a.scene_texts(), b.scene_texts());
+    assert_eq!(a.renderer.fb, b.renderer.fb);
+}

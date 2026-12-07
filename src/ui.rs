@@ -79,6 +79,28 @@ pub enum BoundValue {
     DerivedText(std::rc::Rc<dyn Fn() -> String>),
 }
 
+/// One open container frame on `Ui`'s stack. Stores an inline small-table of
+/// `(loc_hash, kind, count)` for the first 8 distinct call sites inside this
+/// container so normal containers never touch the overflow HashMap.
+#[derive(Clone, Copy)]
+pub(crate) struct UiFrame {
+    arena_idx: usize,
+    parent_id: NodeId,
+    inline: [(u64, u8, u32); 8],
+    inline_len: u8,
+}
+impl UiFrame {
+    #[inline(always)]
+    fn new(arena_idx: usize, parent_id: NodeId) -> Self {
+        Self {
+            arena_idx,
+            parent_id,
+            inline: [(0, 0, 0); 8],
+            inline_len: 0,
+        }
+    }
+}
+
 pub struct Ui<'a, M> {
     arena: &'a mut Arena<Node>,
     interner: &'a mut Interner,
@@ -92,10 +114,11 @@ pub struct Ui<'a, M> {
     focus: &'a mut Option<NodeId>,
     focusables: &'a mut Vec<NodeId>,
     memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
-    loc_counts: std::cell::RefCell<FastMap<(NodeId, u64, u8), u32>>,
+    loc_counts: &'a mut FastMap<(NodeId, u64, u8), u32>,
+    fmt_buf: &'a mut String,
     memo_hits: &'a mut u64,
     memo_misses: &'a mut u64,
-    stack: Vec<usize>,
+    stack: &'a mut Vec<UiFrame>,
     next_key: Option<u64>,
     next_motion: Option<(u64, crate::anim::Spring)>,
     context: &'a Option<Box<dyn std::any::Any + Send>>,
@@ -105,9 +128,16 @@ pub struct Ui<'a, M> {
     pub force_damage: Vec<NodeId>,
 }
 
+#[inline(always)]
+fn location_hash(loc: &'static std::panic::Location<'static>) -> u64 {
+    let ptr = loc.file().as_ptr() as usize as u64;
+    let lc = ((loc.line() as u64) << 32) | (loc.column() as u64);
+    mix_u64(ptr, lc)
+}
+
 impl<'a, M> Ui<'a, M> {
     #[allow(clippy::too_many_arguments)] // one context bundle per collaborator; mirrors App fields
-    pub fn new(
+    pub(crate) fn new_pooled(
         arena: &'a mut Arena<Node>,
         interner: &'a mut Interner,
         prev_rects: &'a FastMap<NodeId, Rect>,
@@ -121,10 +151,19 @@ impl<'a, M> Ui<'a, M> {
         focus: &'a mut Option<NodeId>,
         focusables: &'a mut Vec<NodeId>,
         memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
+        loc_counts: &'a mut FastMap<(NodeId, u64, u8), u32>,
+        fmt_buf: &'a mut String,
+        stack: &'a mut Vec<UiFrame>,
         memo_hits: &'a mut u64,
         memo_misses: &'a mut u64,
         root: usize,
     ) -> Self {
+        if !loc_counts.is_empty() {
+            loc_counts.clear();
+        }
+        let root_id = arena.get(root).id;
+        stack.clear();
+        stack.push(UiFrame::new(root, root_id));
         Self {
             arena,
             interner,
@@ -140,14 +179,21 @@ impl<'a, M> Ui<'a, M> {
             focus,
             focusables,
             memo_templates,
-            loc_counts: std::cell::RefCell::new(FastMap::default()),
+            loc_counts,
+            fmt_buf,
             memo_hits,
             memo_misses,
-            stack: vec![root],
+            stack,
             next_key: None,
             pending: Vec::new(),
             force_damage: Vec::new(),
         }
+    }
+
+    #[inline(always)]
+    fn push_frame(&mut self, idx: usize) {
+        let id = self.arena.get(idx).id;
+        self.stack.push(UiFrame::new(idx, id));
     }
 
     /// Scope all widget identities created inside `f` under `name` by
@@ -159,7 +205,7 @@ impl<'a, M> Ui<'a, M> {
     pub fn scope(&mut self, name: &str, f: impl FnOnce(&mut Self)) {
         self.next_key = Some(fnv1a(0x2545_f491_4f6c_dd1d, name.as_bytes()) ^ 0x5c09_e700);
         let idx = self.push_node(Kind::Container, "", Style::default(), 0.0, false);
-        self.stack.push(idx);
+        self.push_frame(idx);
         f(self);
         self.stack.pop();
     }
@@ -223,7 +269,7 @@ impl<'a, M> Ui<'a, M> {
         *self.memo_misses += 1;
         self.next_key = Some(key ^ 0x4d45_4d4f);
         let idx = self.push_node(Kind::Container, "", Style::default(), 0.0, false);
-        self.stack.push(idx);
+        self.push_frame(idx);
         f(self);
         self.stack.pop();
         let template = capture_subtree(self.arena, idx);
@@ -247,7 +293,7 @@ impl<'a, M> Ui<'a, M> {
             node.next_sibling = tn.next_sibling.and_then(|c| map.get(&c).copied());
         }
         let root_new = map[&0];
-        let parent = *self.stack.last().unwrap();
+        let parent = self.stack.last().unwrap().arena_idx;
         let last = self.arena.get(parent).last_child;
         if let Some(l) = last {
             self.arena.get_mut(l).next_sibling = Some(root_new);
@@ -259,42 +305,65 @@ impl<'a, M> Ui<'a, M> {
     }
 
     #[track_caller]
+    #[inline]
     fn push_node(
         &mut self,
         kind: Kind,
         text: &str,
+        style: Style,
+        value: f64,
+        checked: bool,
+    ) -> usize {
+        let text_id = self.interner.get_or_intern(text);
+        self.push_node_interned(kind, text_id, style, value, checked)
+    }
+
+    #[track_caller]
+    #[inline]
+    fn push_node_interned(
+        &mut self,
+        kind: Kind,
+        text_id: InternId,
         mut style: Style,
         value: f64,
         checked: bool,
     ) -> usize {
-        let parent = *self.stack.last().unwrap();
-        let text_id = self.interner.get_or_intern(text);
-        let parent_id = self.arena.get(parent).id;
-        // Identity deliberately excludes dynamic display text: a text input's
-        // content changes per keystroke and a button label may toggle
-        // ("Connect"/"Disconnect") — neither must mint a new identity (that
-        // would drop focus/hover/capture). Text changes are still detected
-        // by the node's own-hash in diffing. Unkeyed identity is call-site
-        // location + per-location ordinal (blit-style): conditional siblings
-        // inserted above do not shift this widget's id. Use scope()/key()
-        // for position-independent identity across different call sites.
-        let loc = std::panic::Location::caller();
-        let loc_hash = mix_u64(
-            fnv1a(0x9e37_79b9_7f4a_7c15, loc.file().as_bytes()),
-            loc.line() as u64,
-        );
-        let loc_hash = mix_u64(loc_hash, loc.column() as u64);
+        let top = self.stack.last_mut().unwrap();
+        let parent = top.arena_idx;
+        let parent_id = top.parent_id;
         let mut id = mix_u64(parent_id, kind as u64 + 1);
         match self.next_key.take() {
             // Keyed identity replaces location/ordinal entirely.
             Some(k) => id = mix_u64(id, k ^ 0x4b45_795f),
             None => {
-                let ordinal = {
-                    let mut counts = self.loc_counts.borrow_mut();
-                    let e = counts.entry((parent_id, loc_hash, kind as u8)).or_insert(0);
-                    let o = *e;
-                    *e += 1;
-                    o
+                let loc_hash = location_hash(std::panic::Location::caller());
+                let kind_u8 = kind as u8;
+                let len = top.inline_len as usize;
+                let mut found = None;
+                for slot in &mut top.inline[..len] {
+                    if slot.0 == loc_hash && slot.1 == kind_u8 {
+                        let o = slot.2;
+                        slot.2 = o + 1;
+                        found = Some(o);
+                        break;
+                    }
+                }
+                let ordinal = match found {
+                    Some(o) => o,
+                    None if len < 8 => {
+                        top.inline[len] = (loc_hash, kind_u8, 1);
+                        top.inline_len = (len + 1) as u8;
+                        0
+                    }
+                    None => {
+                        let e = self
+                            .loc_counts
+                            .entry((parent_id, loc_hash, kind_u8))
+                            .or_insert(0);
+                        let o = *e;
+                        *e = o + 1;
+                        o
+                    }
                 };
                 id = mix_u64(id, loc_hash);
                 id = mix_u64(id, ordinal as u64);
@@ -315,38 +384,43 @@ impl<'a, M> Ui<'a, M> {
         let idx = self.arena.alloc(node);
         // link into parent's child/sibling list (no allocation)
         let last = self.arena.get(parent).last_child;
-        self.arena.get_mut(idx).next_sibling = None;
         if let Some(l) = last {
             self.arena.get_mut(l).next_sibling = Some(idx);
         } else {
             self.arena.get_mut(parent).first_child = Some(idx);
         }
-        self.arena.get_mut(parent).last_child = Some(idx);
-        self.arena.get_mut(parent).child_count += 1;
+        let p = self.arena.get_mut(parent);
+        p.last_child = Some(idx);
+        p.child_count += 1;
         idx
     }
 
     #[track_caller]
+    #[inline]
     fn node_id_peek(&self, kind: Kind, _text: &str) -> NodeId {
         // Must mirror push_node's id computation for the *next* child.
-        let parent = *self.stack.last().unwrap();
-        let parent_id = self.arena.get(parent).id;
+        let top = self.stack.last().unwrap();
+        let parent_id = top.parent_id;
         let id = mix_u64(parent_id, kind as u64 + 1);
         match self.next_key {
             Some(k) => mix_u64(id, k ^ 0x4b45_795f),
             None => {
-                let loc = std::panic::Location::caller();
-                let loc_hash = mix_u64(
-                    fnv1a(0x9e37_79b9_7f4a_7c15, loc.file().as_bytes()),
-                    loc.line() as u64,
-                );
-                let loc_hash = mix_u64(loc_hash, loc.column() as u64);
-                let ordinal = self
-                    .loc_counts
-                    .borrow()
-                    .get(&(parent_id, loc_hash, kind as u8))
-                    .copied()
-                    .unwrap_or(0);
+                let loc_hash = location_hash(std::panic::Location::caller());
+                let kind_u8 = kind as u8;
+                let len = top.inline_len as usize;
+                for slot in &top.inline[..len] {
+                    if slot.0 == loc_hash && slot.1 == kind_u8 {
+                        return mix_u64(mix_u64(id, loc_hash), slot.2 as u64);
+                    }
+                }
+                let ordinal = if len < 8 {
+                    0
+                } else {
+                    self.loc_counts
+                        .get(&(parent_id, loc_hash, kind_u8))
+                        .copied()
+                        .unwrap_or(0)
+                };
                 mix_u64(mix_u64(id, loc_hash), ordinal as u64)
             }
         }
@@ -361,9 +435,10 @@ impl<'a, M> Ui<'a, M> {
 
     // -- containers
     #[track_caller]
+    #[inline]
     pub fn container(&mut self, style: Style, f: impl FnOnce(&mut Self)) {
         let idx = self.push_node(Kind::Container, "", style, 0.0, false);
-        self.stack.push(idx);
+        self.push_frame(idx);
         f(self);
         self.stack.pop();
     }
@@ -415,7 +490,7 @@ impl<'a, M> Ui<'a, M> {
 
     /// Set the root container's style (call first in view).
     pub fn root_style(&mut self, style: Style) {
-        let r = self.stack[0];
+        let r = self.stack[0].arena_idx;
         self.arena.get_mut(r).style = style;
     }
 
@@ -427,6 +502,21 @@ impl<'a, M> Ui<'a, M> {
     #[track_caller]
     pub fn label_styled(&mut self, text: &str, style: Style) {
         self.push_node(Kind::Label, text, style, 0.0, false);
+    }
+    /// Zero-allocation formatted label: writes into a pooled scratch buffer
+    /// instead of allocating a temporary `String` via `format!`.
+    #[track_caller]
+    #[inline]
+    pub fn label_fmt(&mut self, args: std::fmt::Arguments<'_>) {
+        self.label_fmt_styled(args, Style::default());
+    }
+    #[track_caller]
+    #[inline]
+    pub fn label_fmt_styled(&mut self, args: std::fmt::Arguments<'_>, style: Style) {
+        self.fmt_buf.clear();
+        let _ = std::fmt::write(self.fmt_buf, args);
+        let text_id = self.interner.get_or_intern(self.fmt_buf);
+        self.push_node_interned(Kind::Label, text_id, style, 0.0, false);
     }
     #[track_caller]
     pub fn spacer(&mut self, style: Style) {
@@ -442,8 +532,8 @@ impl<'a, M> Ui<'a, M> {
         self.button_styled(text, Style::default())
     }
     #[track_caller]
+    #[inline]
     pub fn button_styled(&mut self, text: &str, style: Style) -> bool {
-        let id = self.node_id_peek(Kind::Button, text);
         let pad = if style.padding == Edges::ZERO {
             Edges::symmetric(14.0, 7.0)
         } else {
@@ -455,7 +545,11 @@ impl<'a, M> Ui<'a, M> {
         } else {
             style
         };
-        self.push_node(Kind::Button, text, style, 0.0, false);
+        let idx = self.push_node(Kind::Button, text, style, 0.0, false);
+        if !self.input.click_edge {
+            return false;
+        }
+        let id = self.arena.get(idx).id;
         self.prev_rect(id).is_some_and(|r| self.clicked_rect(r))
     }
     #[track_caller]
@@ -489,8 +583,12 @@ impl<'a, M> Ui<'a, M> {
     /// The foreground colors the label and outline. The background contrasts with the checked mark.
     #[track_caller]
     pub fn checkbox_styled(&mut self, text: &str, value: &mut bool, style: Style) -> bool {
-        let id = self.node_id_peek(Kind::Checkbox, text);
-        let hit = self.prev_rect(id).is_some_and(|r| self.clicked_rect(r));
+        let hit = if self.input.click_edge {
+            let id = self.node_id_peek(Kind::Checkbox, text);
+            self.prev_rect(id).is_some_and(|r| self.clicked_rect(r))
+        } else {
+            false
+        };
         if hit {
             *value = !*value;
         }
@@ -502,11 +600,11 @@ impl<'a, M> Ui<'a, M> {
     /// Returns (changed, new_value 0..1).
     #[track_caller]
     pub fn slider(&mut self, value: f64, style: Style) -> (bool, f64) {
-        let id = self.node_id_peek(Kind::Slider, "");
         let mut v = value.clamp(0.0, 1.0);
         let mut changed = false;
-        if let Some(r) = self.prev_rect(id) {
-            if self.input.mouse_down {
+        if self.input.mouse_down {
+            let id = self.node_id_peek(Kind::Slider, "");
+            if let Some(r) = self.prev_rect(id) {
                 if let Some(m) = self.input.mouse {
                     if r.inflate(6.0).contains(m) {
                         let nv = ((m.x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64;
@@ -581,7 +679,7 @@ impl<'a, M> Ui<'a, M> {
         // the last node created under the current parent).
         let last = self
             .arena
-            .get(*self.stack.last().unwrap())
+            .get(self.stack.last().unwrap().arena_idx)
             .last_child
             .unwrap();
         let id = self.arena.get(last).id;
@@ -925,6 +1023,9 @@ pub struct App<P: Program> {
     focus: Option<NodeId>,
     focusables: Vec<NodeId>, // previous frame's list at frame start (tab cycling), rebuilt by view
     memo_templates: FastMap<u64, (u64, Vec<Node>)>,
+    loc_counts: FastMap<(NodeId, u64, u8), u32>,
+    fmt_buf: String,
+    ui_stack: Vec<UiFrame>,
     memo_hits: u64,
     memo_misses: u64,
     capture: Option<NodeId>, // pointer-captured custom widget
@@ -940,6 +1041,15 @@ pub struct App<P: Program> {
     new_hashes: FastMap<NodeId, u64>,
     new_info: FastMap<NodeId, (Kind, InternId)>,
     new_order: Vec<NodeId>,
+    prev_slots: Vec<PrevSlot>,
+    #[cfg(not(feature = "persistent-arena"))]
+    scene_ranges: Vec<(u32, u32)>,
+    dirty_slots: Vec<usize>,
+    #[cfg(not(feature = "persistent-arena"))]
+    patch_scratch: Vec<DisplayItem>,
+    arrange_scratch: Vec<Size>,
+    batches: Vec<Batch>,
+    scene_chunk_y: Vec<(f32, f32)>,
     // M10 persistent-arena prototype (feature `persistent-arena`): last
     // frame's per-node subtree items + subtree hashes, reused by
     // `build_scene_persistent` when hash+rect are unchanged.
@@ -982,6 +1092,9 @@ impl<P: Program> App<P> {
             focus: None,
             focusables: Vec::new(),
             memo_templates: FastMap::default(),
+            loc_counts: FastMap::default(),
+            fmt_buf: String::with_capacity(64),
+            ui_stack: Vec::with_capacity(32),
             memo_hits: 0,
             memo_misses: 0,
             capture: None,
@@ -1001,6 +1114,15 @@ impl<P: Program> App<P> {
             new_hashes: FastMap::default(),
             new_info: FastMap::default(),
             new_order: Vec::new(),
+            prev_slots: Vec::new(),
+            #[cfg(not(feature = "persistent-arena"))]
+            scene_ranges: Vec::new(),
+            dirty_slots: Vec::new(),
+            #[cfg(not(feature = "persistent-arena"))]
+            patch_scratch: Vec::new(),
+            arrange_scratch: Vec::new(),
+            batches: Vec::new(),
+            scene_chunk_y: Vec::new(),
             #[cfg(feature = "persistent-arena")]
             prev_flat: Vec::new(),
             #[cfg(feature = "persistent-arena")]
@@ -1018,6 +1140,9 @@ impl<P: Program> App<P> {
         self.text_cache.set_system(sys);
         self.layout_cache.clear();
         self.retained = Retained::default();
+        self.prev_slots.clear();
+        #[cfg(not(feature = "persistent-arena"))]
+        self.scene_ranges.clear();
         #[cfg(feature = "persistent-arena")]
         {
             self.prev_ranges.clear();
@@ -1120,6 +1245,9 @@ impl<P: Program> App<P> {
         self.renderer.resize(viewport.w as u32, viewport.h as u32);
         self.layout_cache.clear();
         self.retained = Retained::default();
+        self.prev_slots.clear();
+        #[cfg(not(feature = "persistent-arena"))]
+        self.scene_ranges.clear();
         self.last_root_hash = None;
         self.hit_index_valid = false;
         self.deps.clear();
@@ -1171,8 +1299,8 @@ impl<P: Program> App<P> {
         self.last_damage.clear();
         self.focusables.clear();
         let prev_rects = std::mem::take(&mut self.retained.rects);
-        let (pending, deps, forced) = {
-            let mut ui = Ui::new(
+        let (pending, forced) = {
+            let mut ui = Ui::new_pooled(
                 &mut self.arena,
                 &mut self.interner,
                 &prev_rects,
@@ -1186,14 +1314,16 @@ impl<P: Program> App<P> {
                 &mut self.focus,
                 &mut self.focusables,
                 &mut self.memo_templates,
+                &mut self.loc_counts,
+                &mut self.fmt_buf,
+                &mut self.ui_stack,
                 &mut self.memo_hits,
                 &mut self.memo_misses,
                 root,
             );
-            let ((), deps) = track(|| P::view(&mut self.model, &mut ui));
+            track_into(&mut self.deps, || P::view(&mut self.model, &mut ui));
             (
                 std::mem::take(&mut ui.pending),
-                deps,
                 std::mem::take(&mut ui.force_damage),
             )
         };
@@ -1262,7 +1392,6 @@ impl<P: Program> App<P> {
             && self.pending_force.is_empty()
             && forced.is_empty()
         {
-            self.deps = deps;
             self.stats.skipped_frames += 1;
             let out = FrameStats {
                 skipped: true,
@@ -1273,102 +1402,133 @@ impl<P: Program> App<P> {
             self.record_flight(&out, started);
             return out;
         }
-        self.deps = deps;
         self.last_root_hash = Some(root_hash);
         let hits0 = self.layout_cache.hits;
         let misses0 = self.layout_cache.misses;
-        self.new_rects.clear();
-        self.new_order.clear();
-        self.new_hashes.clear();
-        self.new_info.clear();
-        #[cfg(feature = "taffy-layout")]
-        crate::tree::arrange_taffy(
-            &self.arena,
-            &self.interner,
-            &mut self.text_cache,
-            &mut self.layout_cache,
-            root,
-            Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h),
-            &mut self.new_rects,
-            &mut self.new_order,
-            Some(&self.customs),
-        );
+        let viewport_rect = Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h);
+        let mut damage = Damage::default();
         #[cfg(not(feature = "taffy-layout"))]
-        arrange_ex(
-            &self.arena,
-            &self.interner,
-            &mut self.text_cache,
-            &mut self.layout_cache,
-            root,
-            Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h),
-            &mut self.new_rects,
-            &mut self.new_order,
-            Some(&self.customs),
-        );
-        collect_info(&self.arena, root, &mut self.new_hashes, &mut self.new_info);
+        let used_incremental = if self.customs.is_empty()
+            && self.motion_states.is_empty()
+            && self.motions_pending.is_empty()
+            && !self.prev_slots.is_empty()
+        {
+            arrange_incremental(
+                &self.arena,
+                &self.interner,
+                &mut self.text_cache,
+                &mut self.layout_cache,
+                root,
+                viewport_rect,
+                &mut self.retained,
+                &mut self.prev_slots,
+                &mut damage,
+                &mut self.dirty_slots,
+                &mut self.arrange_scratch,
+            )
+        } else {
+            false
+        };
+        #[cfg(feature = "taffy-layout")]
+        let used_incremental = false;
 
-        // Motion: spring animated rects from last frame toward layout targets.
-        if !self.motion_states.is_empty() || !self.motions_pending.is_empty() {
-            let mut targets: Vec<(NodeId, u64, Rect)> = Vec::new();
-            for (_, n) in self.arena.iter_alive() {
-                if n.motion_key != 0 {
-                    if let Some(r) = self.new_rects.get(&n.id) {
-                        targets.push((n.id, n.motion_key, *r));
+        if !used_incremental {
+            self.new_rects.clear();
+            self.new_order.clear();
+            self.new_hashes.clear();
+            self.new_info.clear();
+            #[cfg(feature = "taffy-layout")]
+            crate::tree::arrange_taffy(
+                &self.arena,
+                &self.interner,
+                &mut self.text_cache,
+                &mut self.layout_cache,
+                root,
+                viewport_rect,
+                &mut self.new_rects,
+                &mut self.new_order,
+                Some(&self.customs),
+            );
+            #[cfg(not(feature = "taffy-layout"))]
+            arrange_ex(
+                &self.arena,
+                &self.interner,
+                &mut self.text_cache,
+                &mut self.layout_cache,
+                root,
+                viewport_rect,
+                &mut self.new_rects,
+                &mut self.new_order,
+                Some(&self.customs),
+            );
+            collect_info(&self.arena, root, &mut self.new_hashes, &mut self.new_info);
+
+            // Motion: spring animated rects from last frame toward layout targets.
+            if !self.motion_states.is_empty() || !self.motions_pending.is_empty() {
+                let mut targets: Vec<(NodeId, u64, Rect)> = Vec::new();
+                for (_, n) in self.arena.iter_alive() {
+                    if n.motion_key != 0 {
+                        if let Some(r) = self.new_rects.get(&n.id) {
+                            targets.push((n.id, n.motion_key, *r));
+                        }
                     }
                 }
-            }
-            let pending = std::mem::take(&mut self.motions_pending);
-            for (id, key, target) in targets {
-                let springs = self.motion_states.entry(key).or_insert_with(|| {
-                    let mk = |v: f64| crate::anim::Spring {
-                        x: v,
-                        v: 0.0,
-                        target: v,
-                        stiffness: 90.0,
-                        damping: 14.0,
-                    };
-                    [
-                        mk(target.x as f64),
-                        mk(target.y as f64),
-                        mk(target.w as f64),
-                        mk(target.h as f64),
-                    ]
-                });
-                // Adopt template stiffness/damping for newly-seen keys.
-                if let Some((_, tmpl)) = pending.iter().find(|(k, _)| *k == key) {
-                    for s in springs.iter_mut() {
-                        s.stiffness = tmpl.stiffness;
-                        s.damping = tmpl.damping;
+                let pending = std::mem::take(&mut self.motions_pending);
+                for (id, key, target) in targets {
+                    let springs = self.motion_states.entry(key).or_insert_with(|| {
+                        let mk = |v: f64| crate::anim::Spring {
+                            x: v,
+                            v: 0.0,
+                            target: v,
+                            stiffness: 90.0,
+                            damping: 14.0,
+                        };
+                        [
+                            mk(target.x as f64),
+                            mk(target.y as f64),
+                            mk(target.w as f64),
+                            mk(target.h as f64),
+                        ]
+                    });
+                    // Adopt template stiffness/damping for newly-seen keys.
+                    if let Some((_, tmpl)) = pending.iter().find(|(k, _)| *k == key) {
+                        for s in springs.iter_mut() {
+                            s.stiffness = tmpl.stiffness;
+                            s.damping = tmpl.damping;
+                        }
                     }
+                    let vals = [
+                        target.x as f64,
+                        target.y as f64,
+                        target.w as f64,
+                        target.h as f64,
+                    ];
+                    for (s, t) in springs.iter_mut().zip(vals) {
+                        s.target = t;
+                        s.step(1.0 / 60.0);
+                    }
+                    self.new_rects.insert(
+                        id,
+                        Rect::new(
+                            springs[0].x as f32,
+                            springs[1].x as f32,
+                            springs[2].x.max(0.0) as f32,
+                            springs[3].x.max(0.0) as f32,
+                        ),
+                    );
                 }
-                let vals = [
-                    target.x as f64,
-                    target.y as f64,
-                    target.w as f64,
-                    target.h as f64,
-                ];
-                for (s, t) in springs.iter_mut().zip(vals) {
-                    s.target = t;
-                    s.step(1.0 / 60.0);
-                }
-                self.new_rects.insert(
-                    id,
-                    Rect::new(
-                        springs[0].x as f32,
-                        springs[1].x as f32,
-                        springs[2].x.max(0.0) as f32,
-                        springs[3].x.max(0.0) as f32,
-                    ),
-                );
             }
+
+            damage = diff(&self.retained, &self.new_rects, &self.new_hashes);
         }
 
-        let mut damage = diff(&self.retained, &self.new_rects, &self.new_hashes);
         let mut forced_all = forced;
         forced_all.append(&mut self.pending_force);
         for id in &forced_all {
-            if let Some(r) = self.new_rects.get(id) {
-                damage.add(*r);
+            if !used_incremental {
+                if let Some(r) = self.new_rects.get(id) {
+                    damage.add(*r);
+                }
             }
             if let Some(r) = self.retained.rects.get(id) {
                 damage.add(*r);
@@ -1380,14 +1540,28 @@ impl<P: Program> App<P> {
                     damage.add(*r);
                 }
             }
-            let new_hover = Self::hover_in_order(
-                input.mouse,
-                &self.new_order,
-                &self.new_rects,
-                &self.new_info,
-            );
+            let new_hover = if used_incremental {
+                Self::hover_in_order(
+                    input.mouse,
+                    &self.retained.order,
+                    &self.retained.rects,
+                    &self.retained.info,
+                )
+            } else {
+                Self::hover_in_order(
+                    input.mouse,
+                    &self.new_order,
+                    &self.new_rects,
+                    &self.new_info,
+                )
+            };
             if let Some(id) = new_hover {
-                if let Some(r) = self.new_rects.get(&id) {
+                let r = if used_incremental {
+                    self.retained.rects.get(&id)
+                } else {
+                    self.new_rects.get(&id)
+                };
+                if let Some(r) = r {
                     damage.add(*r);
                 }
             }
@@ -1396,7 +1570,8 @@ impl<P: Program> App<P> {
             self.last_hover = hover_now;
         }
 
-        self.last_damage = damage.rects.clone();
+        self.last_damage.clear();
+        self.last_damage.extend_from_slice(&damage.rects);
         let stats = FrameStats {
             skipped: false,
             nodes: self.arena.alive(),
@@ -1420,12 +1595,89 @@ impl<P: Program> App<P> {
         }
 
         #[cfg(not(feature = "persistent-arena"))]
-        self.scene.clear(); // pooled buffer: capacity retained
+        let (batches_valid, patched_scene) = {
+            let can_patch = used_incremental
+                && input.mouse.is_none()
+                && !hover_changed
+                && self.last_hover.is_none()
+                && self.scene_ranges.len() == self.arena.alive()
+                && forced_all.is_empty();
+            if can_patch {
+                if let Some(bv) = patch_scene_slots(
+                    &self.arena,
+                    &self.prev_slots,
+                    &self.dirty_slots,
+                    &mut self.interner,
+                    &mut self.text_cache,
+                    input.mouse,
+                    &mut self.scene,
+                    &self.scene_ranges,
+                    Some(&self.customs),
+                    &mut self.patch_scratch,
+                ) {
+                    // Expand touched chunk Y bounds conservatively so culling stays exact.
+                    if !self.scene_chunk_y.is_empty() {
+                        for &idx in &self.dirty_slots {
+                            let (start, len) = self.scene_ranges[idx];
+                            let s = start as usize;
+                            for i in s..s + len as usize {
+                                let (y0, y1) = item_y_span(&self.scene[i]);
+                                let c = &mut self.scene_chunk_y[i / SCENE_CHUNK_SIZE];
+                                c.0 = c.0.min(y0);
+                                c.1 = c.1.max(y1);
+                            }
+                        }
+                    }
+                    (bv, true)
+                } else {
+                    self.scene.clear();
+                    self.scene_ranges.resize(self.arena.alive(), (0, 0));
+                    build_scene_slots(
+                        &self.arena,
+                        root,
+                        &self.prev_slots,
+                        &mut self.interner,
+                        &mut self.text_cache,
+                        input.mouse,
+                        &mut self.scene,
+                        &mut self.scene_ranges,
+                        Some(&self.customs),
+                    );
+                    (false, false)
+                }
+            } else if used_incremental {
+                self.scene.clear();
+                self.scene_ranges.resize(self.arena.alive(), (0, 0));
+                build_scene_slots(
+                    &self.arena,
+                    root,
+                    &self.prev_slots,
+                    &mut self.interner,
+                    &mut self.text_cache,
+                    input.mouse,
+                    &mut self.scene,
+                    &mut self.scene_ranges,
+                    Some(&self.customs),
+                );
+                (false, false)
+            } else {
+                self.scene.clear();
+                self.scene_ranges.clear();
+                build_scene_ex(
+                    &self.arena,
+                    root,
+                    &self.new_rects,
+                    &mut self.interner,
+                    &mut self.text_cache,
+                    input.mouse,
+                    &mut self.scene,
+                    Some(&self.customs),
+                );
+                (false, false)
+            }
+        };
         #[cfg(feature = "persistent-arena")]
-        {
-            // Ping-pong the scene buffers: last frame's items become the
-            // reuse source (ranges stay valid), this frame builds into the
-            // cleared old buffer and records fresh ranges.
+        let (batches_valid, patched_scene) = {
             std::mem::swap(&mut self.scene, &mut self.prev_flat);
             std::mem::swap(&mut self.prev_ranges, &mut self.rec_ranges);
             self.scene.clear();
@@ -1441,10 +1693,15 @@ impl<P: Program> App<P> {
             } else {
                 Some(&prev)
             };
+            let active_rects = if used_incremental {
+                &self.retained.rects
+            } else {
+                &self.new_rects
+            };
             crate::tree::build_scene_persistent(
                 &self.arena,
                 root,
-                &self.new_rects,
+                active_rects,
                 &mut self.interner,
                 &mut self.text_cache,
                 input.mouse,
@@ -1453,31 +1710,58 @@ impl<P: Program> App<P> {
                 prev,
                 &mut self.rec_ranges,
             );
+            (false, false)
+        };
+        if !batches_valid {
+            batch_into(&self.scene, &mut self.batches);
         }
-        #[cfg(not(feature = "persistent-arena"))]
-        build_scene_ex(
-            &self.arena,
-            root,
-            &self.new_rects,
-            &mut self.interner,
-            &mut self.text_cache,
-            input.mouse,
-            &mut self.scene,
-            Some(&self.customs),
-        );
-        let batches = batch(&self.scene);
-        device.draw(&batches, &self.scene, &self.interner);
-        self.renderer.render_with_sys(
+        if !patched_scene {
+            if self.scene.len() > SCENE_CHUNK_SIZE * 4 {
+                build_scene_chunk_y(&self.scene, &mut self.scene_chunk_y);
+            } else {
+                self.scene_chunk_y.clear();
+            }
+        }
+        device.draw(&self.batches, &self.scene, &self.interner);
+        let chunk_y = if self.scene_chunk_y.is_empty() {
+            None
+        } else {
+            Some(self.scene_chunk_y.as_slice())
+        };
+        self.renderer.render_with_chunks(
             &self.scene,
             &self.interner,
             &damage,
             self.text_cache.system(),
+            chunk_y,
         );
 
-        self.retained.rects = std::mem::take(&mut self.new_rects);
-        self.retained.hashes = std::mem::take(&mut self.new_hashes);
-        self.retained.info = std::mem::take(&mut self.new_info);
-        self.retained.order = std::mem::take(&mut self.new_order);
+        if !used_incremental {
+            std::mem::swap(&mut self.retained.rects, &mut self.new_rects);
+            std::mem::swap(&mut self.retained.hashes, &mut self.new_hashes);
+            std::mem::swap(&mut self.retained.info, &mut self.new_info);
+            std::mem::swap(&mut self.retained.order, &mut self.new_order);
+            self.prev_slots.clear();
+            let nodes = self.arena.as_slice();
+            self.prev_slots.reserve(nodes.len());
+            for n in nodes {
+                let rect = self
+                    .retained
+                    .rects
+                    .get(&n.id)
+                    .copied()
+                    .unwrap_or(Rect::EMPTY);
+                self.prev_slots.push(PrevSlot {
+                    id: n.id,
+                    own_hash: n.own_hash,
+                    sub_hash: n.hash,
+                    sub_size: n.subtree_size,
+                    rect,
+                    avail: Size::new(-1.0, -1.0),
+                    measured: Size::ZERO,
+                });
+            }
+        }
         #[cfg(feature = "persistent-arena")]
         {
             self.prev_subtree.clear();
@@ -1494,12 +1778,12 @@ impl<P: Program> App<P> {
 
         self.stats.nodes_total += stats.nodes as u64;
         self.stats.items_total += self.scene.len() as u64;
-        self.stats.batches_total += batches.len() as u64;
+        self.stats.batches_total += self.batches.len() as u64;
         self.stats.damage_rects_total += damage.rects.len() as u64;
 
         let out = FrameStats {
             items: self.scene.len(),
-            batches: batches.len(),
+            batches: self.batches.len(),
             ..stats
         };
         self.record_flight(&out, started);
