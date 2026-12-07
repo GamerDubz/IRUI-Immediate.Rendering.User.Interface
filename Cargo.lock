@@ -1411,6 +1411,41 @@ name = "irui"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "arboard",
+ "irui-backend-cpu",
+ "irui-backend-gpu",
+ "irui-core",
+ "irui-frontends",
+ "irui-layout",
+ "pollster",
+ "rfd",
+ "serde_json",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "irui-backend-cpu"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "accesskit_winit",
+ "arboard",
+ "irui-core",
+ "irui-frontends",
+ "irui-layout",
+ "softbuffer",
+ "tiny-skia 0.12.0",
+ "ui-events-winit",
+ "vello_cpu",
+ "winit",
+]
+
+[[package]]
+name = "irui-backend-gpu"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
  "accesskit_winit",
  "arboard",
  "irui-core",
@@ -1418,13 +1453,8 @@ dependencies = [
  "irui-layout",
  "kurbo",
  "pollster",
- "rfd",
- "serde_json",
- "softbuffer",
- "tiny-skia 0.12.0",
  "ui-events-winit",
  "vello",
- "vello_cpu",
  "wgpu",
  "winit",
 ]

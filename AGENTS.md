@@ -51,7 +51,7 @@ Claude Code tooling in `.claude/`:
 3. **Ordering contract.** Queued `Msg`s drain into `update` *after the whole
    view completes*, in order; inline mutations during the view are visible to
    `update` in the same frame. Widget hit-testing uses last frame's rects
-   (known before the view runs). Documented on `Program` in `src/ui.rs` and
+   (known before the view runs). Documented on `Program` in `crates/irui-frontends/src/ui.rs` and
    covered by `queued_msgs_run_after_view_and_see_inline_mutations`.
 4. **Identity excludes dynamic text.** Node id = `hash(parent, kind, sibling
    index)` or `hash(parent, kind, key)` when keyed. Never hash display text
@@ -81,7 +81,9 @@ Claude Code tooling in `.claude/`:
 | `Ui` + widgets, `Program`, `App` frame pipeline, stats | `crates/irui-frontends/src/ui.rs` |
 | App-shape adapters (`ImmediateApp`, `ViewProgram`), AccessKit builders, normalized input | `crates/irui-frontends/src/extend.rs`, `input.rs` |
 | cosmic-text shaping, parley measurement, ropey buffer, taffy solver | `crates/irui-layout/src/shaping.rs`, `parley_text.rs`, `rope_editor.rs`, `taffy_layout.rs` |
-| wgpu renderer + winit runner, signal wakeup user-event | `src/gpu.rs` (feature `window`) |
+| wgpu renderer + winit runner, signal wakeup user-event | `crates/irui-backend-gpu/src/gpu.rs`, `runner.rs` (feature `window`) |
+| softbuffer CPU runner, tiny-skia/vello_cpu devices | `crates/irui-backend-cpu/src/softbuffer_runner.rs`, `tiny_skia_backend.rs`, `vello_backend.rs` |
+| vello GPU scene backend | `crates/irui-backend-gpu/src/vello_gpu_backend.rs` (feature `vello`) |
 
 ## Roadmap convention
 

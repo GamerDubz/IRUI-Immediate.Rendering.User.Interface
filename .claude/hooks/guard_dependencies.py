@@ -61,7 +61,14 @@ def check_manifest(text: str) -> None:
             # manifest has no dependencies at all (dependency-free core).
             if (
                 must_be_optional
-                and name not in ("irui-core", "irui-layout", "irui-frontends")
+                and name
+                not in (
+                    "irui-core",
+                    "irui-layout",
+                    "irui-frontends",
+                    "irui-backend-gpu",
+                    "irui-backend-cpu",
+                )
                 and not (isinstance(spec, dict) and spec.get("optional") is True)
             ):
                 block(

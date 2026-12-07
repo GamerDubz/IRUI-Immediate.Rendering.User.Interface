@@ -1,0 +1,38 @@
+[package]
+name = "irui-backend-cpu"
+version = "0.1.0"
+edition = "2021"
+description = "IRUI Layer 4 CPU targets: tiny-skia and vello_cpu scene devices plus the softbuffer/winit CPU window runner, over irui-core's batched scene."
+license = "MIT OR Apache-2.0"
+
+[features]
+# CPU framebuffer window runner (softbuffer present via winit).
+softbuffer = ["dep:softbuffer", "dep:winit"]
+# tiny-skia CPU backend with damage-scoped repaint.
+tiny-skia = ["dep:tiny-skia"]
+# vello_cpu software rendering backend over the same scene.
+vello-cpu = ["dep:vello_cpu"]
+# AccessKit tree conversion (forwarded; runner matches on its types).
+accesskit = ["dep:accesskit", "irui-frontends/accesskit"]
+# Live platform accessibility via accesskit_winit (winit adapter).
+accesskit-winit = ["dep:accesskit_winit", "accesskit", "softbuffer"]
+# Normalized input bridge (ui-events types in the runner).
+ui-events = ["irui-frontends/ui-events"]
+ui-events-winit = ["dep:ui-events-winit", "ui-events", "softbuffer"]
+# Ctrl+V paste in the winit runner via arboard.
+clipboard = ["dep:arboard"]
+# cosmic-text text system in the runner (pure forwarding feature).
+shaped-text = ["irui-layout/shaped-text"]
+
+[dependencies]
+irui-core = { path = "../irui-core" }
+irui-frontends = { path = "../irui-frontends" }
+irui-layout = { path = "../irui-layout" }
+softbuffer = { version = "0.4", optional = true }
+winit = { version = "0.30", optional = true }
+tiny-skia = { version = "0.12", optional = true }
+vello_cpu = { version = "0.4", optional = true }
+accesskit = { version = "0.25", optional = true }
+accesskit_winit = { version = "0.34", optional = true }
+ui-events-winit = { version = "0.3", optional = true }
+arboard = { version = "3", default-features = false, optional = true }

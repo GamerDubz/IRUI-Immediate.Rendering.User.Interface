@@ -3,8 +3,8 @@
 //! repaints into scratch and copies only damaged rows across — the
 //! damage-scoped present path (compare `CpuRenderer`'s clipped repaint).
 
-use crate::core::*;
-use crate::render::*;
+use irui_core::core::*;
+use irui_core::render::*;
 use tiny_skia::{Color as SkColor, Paint, Pixmap, Rect as SkRect, Shader, Transform};
 
 pub struct TinySkiaDevice {

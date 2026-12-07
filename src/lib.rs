@@ -106,10 +106,8 @@ pub fn compiled_features() -> Vec<&'static str> {
 pub mod clipboard;
 #[cfg(feature = "file-dialog")]
 pub mod file_dialog;
-#[cfg(feature = "window")]
-pub mod gpu;
 #[cfg(feature = "tiny-skia")]
-pub mod tiny_skia_backend;
+pub use irui_backend_cpu::tiny_skia_backend;
 
 // Layer 2 (ROADMAP P1.1 slice 1): moved to the `irui-core` workspace
 // member, re-exported here so every public path is unchanged.
@@ -137,9 +135,20 @@ pub mod tree {
     pub use irui_layout::taffy_layout::arrange_taffy;
 }
 #[cfg(feature = "vello-cpu")]
-pub mod vello_backend;
+pub use irui_backend_cpu::vello_backend;
 #[cfg(feature = "vello")]
-pub mod vello_gpu_backend;
+pub use irui_backend_gpu::vello_gpu_backend;
+
+/// `gpu` shim (ROADMAP P1.1 slice 4): renderer + wgpu runner from
+/// `irui-backend-gpu`, softbuffer CPU runner from `irui-backend-cpu`,
+/// so `irui::gpu::*` keeps its path.
+#[cfg(feature = "window")]
+pub mod gpu {
+    #[cfg(feature = "softbuffer")]
+    pub use irui_backend_cpu::softbuffer_runner::run_windowed_cpu;
+    pub use irui_backend_gpu::gpu::*;
+    pub use irui_backend_gpu::runner::*;
+}
 
 #[cfg(feature = "clipboard")]
 pub use clipboard::ArboardClipboard;
@@ -152,6 +161,12 @@ pub use gpu::run_windowed_cpu;
 pub use gpu::FusionWake;
 #[cfg(feature = "window")]
 pub use gpu::{run_windowed, IruiWake, WgpuRenderer};
+#[cfg(feature = "tiny-skia")]
+pub use irui_backend_cpu::tiny_skia_backend::TinySkiaDevice;
+#[cfg(feature = "vello-cpu")]
+pub use irui_backend_cpu::vello_backend::VelloCpuDevice;
+#[cfg(feature = "vello")]
+pub use irui_backend_gpu::vello_gpu_backend::VelloDevice;
 pub use irui_core::anim::{Easing, Keyframes, Spring};
 pub use irui_core::core::GlyphImage;
 pub use irui_core::core::{
@@ -188,9 +203,3 @@ pub use irui_layout::parley_text::ParleyTextSystem;
 pub use irui_layout::rope_editor::RopeEditor;
 #[cfg(feature = "shaped-text")]
 pub use irui_layout::shaping::CosmicTextSystem;
-#[cfg(feature = "tiny-skia")]
-pub use tiny_skia_backend::TinySkiaDevice;
-#[cfg(feature = "vello-cpu")]
-pub use vello_backend::VelloCpuDevice;
-#[cfg(feature = "vello")]
-pub use vello_gpu_backend::VelloDevice;

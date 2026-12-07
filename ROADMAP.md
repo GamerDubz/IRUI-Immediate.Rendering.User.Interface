@@ -134,13 +134,13 @@ Members are added when their phase item starts — no stub crates.
 | `irui-core` | `core.rs`, `geom.rs`, `tree.rs` (diff/damage), `render.rs` scene/`GpuDevice`, `anim.rs`, `extend.rs` a11y data, `input.rs` | ◐ slice 1 extracted & dependency-free (2026-12-07); a11y/`input.rs` still facade-side (cycle via `ui::App`/`FrameInput`); `no_std` = P1.2 |
 | `irui-layout` | built-in flex/grid in `tree.rs`; `taffy` (`taffy-layout`); `parley` (`parley-text`); `ropey`; `cosmic-text` | ◐ slice 2 extracted (2026-12-07): shaping/parley/rope/taffy plugins; kasuari = P3.5 |
 | `irui-frontends` | `ui.rs` (`Ui`/`Program`), `extend.rs` (`ImmediateApp`/`ViewProgram`) | ◐ slice 3 extracted (2026-12-07, incl. `input.rs`); HTML/CSS = P3.4 |
-| `irui-backend-gpu` | `gpu.rs` (`window`: wgpu), `vello_gpu_backend.rs` (`vello`) | ◐ wgpu path shipped; vello-based scene = P1.4 |
-| `irui-backend-cpu` | `CpuRenderer`, `tiny_skia_backend.rs`, `vello_backend.rs`, `softbuffer` | ✅ shipped as features |
+| `irui-backend-gpu` | `gpu.rs` (`window`: wgpu), `vello_gpu_backend.rs` (`vello`) | ◐ slice 4 extracted (2026-12-07): renderer split from runners; `IRUIBackend` trait = P1.4 |
+| `irui-backend-cpu` | `CpuRenderer`, `tiny_skia_backend.rs`, `vello_backend.rs`, `softbuffer` | ◐ slice 4 extracted (2026-12-07): tiny-skia/vello_cpu/softbuffer runner; built-in `CpuRenderer` stays in irui-core; GPU→CPU fallback = P1.5 |
 | `irui-backend-os` | `accesskit-winit` live tree; `rfd` dialogs; `arboard` clipboard | ◐ services exist; native-control projection = P3.2 |
 | `irui-backend-tui` | `TerminalDevice` (ANSI over the scene) | ◐ no crossterm yet — P2.2 |
 | `irui-backend-mcu` | — | ⬜ P3.3 |
 | `irui-backend-web` | — (CLI/MCP stdio binary exists; not LiveView) | ⬜ P2.3 |
-| `irui` facade | the crate itself (`Cargo.toml` features, `lib.rs` re-exports) | ◐ becomes `crates/irui` in P1.1 |
+| `irui` facade | the crate itself (`Cargo.toml` features, `lib.rs` re-exports) | ◐ stays at workspace root; re-exports all members at original paths |
 
 ## The 8 archetypes
 
@@ -175,7 +175,7 @@ headers — each target compiles only the crates it needs.
 
 ## Phase 1 — Ship IRUI v1 (Archetype 1, always shippable)
 
-### ⏭ P1.1 — Workspace extraction, behaviour unchanged (🔨 slices 1–3/4 landed)
+### ✅ P1.1 — Workspace extraction, behaviour unchanged (done 2026-12-07)
 
 Slice 1 (2026-12-07): `crates/irui-core` extracted (`geom`, `core`,
 `anim`, `executor`, `tree`, `render`), root manifest is the workspace,
@@ -185,8 +185,9 @@ Slice 2 (2026-12-07): `crates/irui-layout` extracted (`shaping`,
 `cargo tree -p irui-core` = no deps even `--all-features`.
 Slice 3 (2026-12-07): `crates/irui-frontends` extracted (`ui`, `extend`,
 `input` — `FrameInput` cycle resolved by co-location).
-Remaining slice: backend-gpu/cpu (incl. the `gpu.rs` renderer/runner
-split) — see PLAN.md Current step.
+Slice 4 (2026-12-07): `crates/irui-backend-gpu` /
+`crates/irui-backend-cpu` extracted; `gpu.rs` split renderer-vs-runners.
+All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
 
 - **Goal:** create the workspace with Phase-1 members
   (`irui-core`, `irui-layout`, `irui-frontends`,
@@ -200,7 +201,7 @@ split) — see PLAN.md Current step.
   OS/GPU/windowing deps. This is a move, not a rewrite — a diff that
   changes behaviour is a failed item.
 
-### P1.2 — `irui-core` to `no_std` + `alloc`
+### ⏭ P1.2 — `irui-core` to `no_std` + `alloc`
 
 - **Goal:** core builds `#![no_std]` with `alloc` only: inventory std
   uses in the moved core, gate or remove std-only surface (filesystem,

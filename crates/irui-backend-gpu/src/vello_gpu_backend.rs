@@ -5,8 +5,8 @@
 //! wgpu texture. Images use the same deterministic tint as the other
 //! backends (placeholder parity — there is no texture upload path yet).
 
-use crate::core::*;
-use crate::render::*;
+use irui_core::core::*;
+use irui_core::render::*;
 use kurbo::{
     Affine, BezPath, Point as KPoint, Rect as KRect, RoundedRect, RoundedRectRadii, Shape,
 };
@@ -421,7 +421,7 @@ impl GpuDevice for VelloDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shaping::CosmicTextSystem;
+    use irui_layout::shaping::CosmicTextSystem;
 
     #[test]
     fn vello_gpu_renders_rect_and_vector_text() {

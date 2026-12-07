@@ -5,8 +5,8 @@
 //! glyph pipeline needs a font to shape against, which is the
 //! `shaped-text`/parley backends' job).
 
-use crate::core::*;
-use crate::render::*;
+use irui_core::core::*;
+use irui_core::render::*;
 use vello_cpu::{Pixmap, RenderContext, Resources};
 
 pub struct VelloCpuDevice {
