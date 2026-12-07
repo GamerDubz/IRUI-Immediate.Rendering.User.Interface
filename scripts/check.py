@@ -35,7 +35,7 @@ def main() -> None:
         run(*cargo, "test", "--locked", "--workspace", "--all-features",
             "--exclude", "irui-backend-gpu")
         run(*cargo, "test", "--locked", "-p", "irui-backend-gpu", "--all-features",
-            "--", "--test-threads=1")
+            "--", "--test-threads=1", "--nocapture")
     else:
         run(*cargo, "test", "--locked", "--workspace", "--all-features")
     run(*cargo, "clippy", "--locked", "--workspace", "--all-targets", "--all-features",
