@@ -10,7 +10,7 @@ Where Fusion actually wins today (measured, `PERF.md`): idle frames
 (view+hash only, then sleep via signal/timer wakeups — ~10× cheaper than
 egui's always-rebuild frame) and embeddability (dependency-free core,
 identical scene on CPU or GPU). On constantly-changing frames it is at
-parity with egui; no universal "miles better" claim is made.
+parity with egui.
 
 | From | What Fusion takes |
 |------|-------------------|
