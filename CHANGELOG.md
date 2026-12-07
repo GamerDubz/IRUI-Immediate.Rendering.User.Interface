@@ -22,6 +22,11 @@ milestone labels (M0–M9) match `PLAN.md`.
   white→red through orange, because a grey's hue is `atan2` of rounding noise.
   A grey now takes the other colour's hue, as CSS Color 4 does. Its alpha also
   rounds like `Color::lerp` (127 → 128 at the midpoint of 0→255).
+- `TextEditor` no longer panics when the app shortens or clears its public
+  `text` behind the cursor (for example a chat box cleared after send):
+  Backspace, Delete, the arrows, Home and End sliced past the end. Every edit
+  now starts from a cursor clamped into the text and onto a character boundary.
+  IME previews tolerate stale byte offsets, and rope-backed edits handle multibyte text.
 
 ### Added
 

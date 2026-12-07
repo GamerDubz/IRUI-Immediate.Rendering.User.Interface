@@ -838,12 +838,18 @@ impl TextEditor {
         let cursor = text.len();
         Self { text, cursor }
     }
+    /// `text` is public, so the app may have shortened it (e.g. cleared after
+    /// send) since the cursor was set; every edit starts from a valid cursor.
+    fn clamp_cursor(&mut self) {
+        self.cursor = self.text.floor_char_boundary(self.cursor);
+    }
     pub fn insert_str(&mut self, s: &str) {
-        self.cursor = self.cursor.min(self.text.len());
+        self.clamp_cursor();
         self.text.insert_str(self.cursor, s);
         self.cursor += s.len();
     }
     pub fn backspace(&mut self) {
+        self.clamp_cursor();
         if self.cursor > 0 {
             let prev = self.text[..self.cursor]
                 .chars()
@@ -855,6 +861,7 @@ impl TextEditor {
         }
     }
     pub fn delete(&mut self) {
+        self.clamp_cursor();
         if self.cursor < self.text.len() {
             let next = self.text[self.cursor..]
                 .chars()
@@ -865,6 +872,7 @@ impl TextEditor {
         }
     }
     pub fn move_left(&mut self) {
+        self.clamp_cursor();
         if self.cursor > 0 {
             self.cursor -= self.text[..self.cursor]
                 .chars()
@@ -874,6 +882,7 @@ impl TextEditor {
         }
     }
     pub fn move_right(&mut self) {
+        self.clamp_cursor();
         if self.cursor < self.text.len() {
             self.cursor += self.text[self.cursor..]
                 .chars()
@@ -883,12 +892,14 @@ impl TextEditor {
         }
     }
     pub fn move_home(&mut self) {
+        self.clamp_cursor();
         self.cursor = self.text[..self.cursor]
             .rfind('\n')
             .map(|i| i + 1)
             .unwrap_or(0);
     }
     pub fn move_end(&mut self) {
+        self.clamp_cursor();
         self.cursor = self.text[self.cursor..]
             .find('\n')
             .map(|i| self.cursor + i)
@@ -1178,5 +1189,36 @@ mod tests {
         assert_eq!(a.intersect(b), Rect::new(5.0, 5.0, 5.0, 5.0));
         assert!(a.contains(Point::new(9.0, 9.0)));
         assert!(!a.contains(Point::new(10.0, 0.0)));
+    }
+
+    #[test]
+    fn text_editor_survives_text_shortened_behind_its_cursor() {
+        // A chat box clears its text after send; the next key must not panic
+        for key in [
+            KeyAction::Left,
+            KeyAction::Right,
+            KeyAction::Home,
+            KeyAction::End,
+            KeyAction::Delete,
+        ] {
+            let mut ed = TextEditor::new("hello world".into());
+            ed.text = "hi".into();
+            ed.apply_key(key);
+            assert!(ed.cursor <= 2, "{key:?} left cursor at {}", ed.cursor);
+        }
+        let mut ed = TextEditor::new("hello".into());
+        ed.text.clear();
+        ed.backspace();
+        assert_eq!((ed.text.as_str(), ed.cursor), ("", 0));
+
+        // A cursor left inside a multi-byte character snaps back to its start
+        let mut ed = TextEditor::new("ab".into());
+        ed.text = "é!".into();
+        ed.cursor = 1;
+        ed.insert_str("x");
+        assert_eq!(ed.text, "xé!");
+        ed.cursor = 2;
+        ed.backspace();
+        assert_eq!(ed.text, "é!");
     }
 }
