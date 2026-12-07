@@ -24,8 +24,20 @@ impl Program for CounterApp {
     }
 }
 
+const VIEWPORT: Size = Size { w: 400.0, h: 300.0 };
+
 pub(super) fn demo_app() -> App<CounterApp> {
-    let mut app = App::<CounterApp>::new(0, Size::new(400.0, 300.0));
+    build_demo(Size::ZERO)
+}
+
+pub(super) fn rendered_demo_app() -> App<CounterApp> {
+    build_demo(VIEWPORT)
+}
+
+fn build_demo(framebuffer: Size) -> App<CounterApp> {
+    // Inspect the same logical scene without allocating or filling pixels.
+    let mut app = App::<CounterApp>::new(0, framebuffer);
+    app.viewport = VIEWPORT;
     app.frame(&FrameInput::default());
     app
 }
@@ -72,9 +84,27 @@ pub(super) fn stats_json(app: &App<CounterApp>) -> Value {
 pub(super) fn inspect_json(app: &App<CounterApp>) -> Value {
     json!({
         "scene": "counter",
-        "width": app.renderer.w,
-        "height": app.renderer.h,
+        "width": app.viewport.w as u32,
+        "height": app.viewport.h as u32,
         "texts": app.scene_texts(),
         "stats": stats_json(app),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_inspection_skips_pixels_without_changing_the_scene() {
+        let inspection = demo_app();
+        let rendered = rendered_demo_app();
+        assert_eq!(inspection.renderer.fb.capacity(), 0);
+        assert_eq!(inspection.renderer.pixels_written, 0);
+        assert!(!rendered.renderer.fb.is_empty());
+        assert_eq!(inspect_json(&inspection), inspect_json(&rendered));
+        for text in inspection.scene_texts() {
+            assert_eq!(inspection.find_rect(&text), rendered.find_rect(&text));
+        }
+    }
 }

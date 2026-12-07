@@ -84,7 +84,7 @@ fn dispatch(args: &[OsString]) -> Result<(), (u8, String)> {
         }
         "render" => {
             let (json, path) = render_options(args).map_err(usage_error)?;
-            let app = demo::demo_app();
+            let app = demo::rendered_demo_app();
             app.write_ppm(path)
                 .map_err(|e| (1, format!("writing {path:?}: {e}")))?;
             if json {
