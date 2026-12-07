@@ -1131,6 +1131,16 @@ impl From<accesskit_winit::Event> for RunnerEvent {
     }
 }
 
+// Match FrameInput's physical-pixel coordinates for touchpads and convert
+// discrete wheel lines into a short, predictable distance.
+fn wheel_pixels(delta: winit::event::MouseScrollDelta) -> f32 {
+    use winit::event::MouseScrollDelta;
+    match delta {
+        MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
+        MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+    }
+}
+
 struct Runner<P: Program> {
     model: Option<P::Model>,
     title: String,
@@ -1141,6 +1151,7 @@ struct Runner<P: Program> {
     mouse: Option<Point>,
     mouse_down: bool,
     click_edge: bool,
+    scroll_y: f32,
     text: String,
     backspace: bool,
     /// Set from `IRUI_SMOKE_SECONDS`: exit after this long (smoke runs).
@@ -1154,7 +1165,7 @@ struct Runner<P: Program> {
     #[cfg(feature = "accesskit-winit")]
     adapter: Option<accesskit_winit::Adapter>,
     #[cfg(feature = "accesskit-winit")]
-    pending_click: Option<Point>,
+    pending_click: Option<NodeId>,
     modifiers: winit::keyboard::ModifiersState,
     pending_paste: Option<String>,
     pending_key: Option<crate::core::KeyAction>,
@@ -1186,13 +1197,8 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                     }
                     A11yEvent::ActionRequested(req) => match req.action {
                         accesskit::Action::Click => {
-                            if let Some(app) = &self.app {
-                                if let Some(r) = app.rect_of(req.target_node.0) {
-                                    self.pending_click =
-                                        Some(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0));
-                                    self.request_redraw();
-                                }
-                            }
+                            self.pending_click = Some(req.target_node.0);
+                            self.request_redraw();
                         }
                         accesskit::Action::Focus => {
                             if let Some(app) = &mut self.app {
@@ -1358,6 +1364,13 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                 }
                 self.request_redraw();
             }
+            WindowEvent::CursorLeft { .. } => self.mouse = None,
+            WindowEvent::MouseWheel { delta, .. } => {
+                if self.mouse.is_some() {
+                    self.scroll_y += wheel_pixels(delta);
+                    self.request_redraw();
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = Some(Point::new(position.x as f32, position.y as f32));
                 self.request_redraw();
@@ -1402,6 +1415,12 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                     PhysicalKey::Code(KeyCode::Home) => Some(crate::core::KeyAction::Home),
                     PhysicalKey::Code(KeyCode::End) => Some(crate::core::KeyAction::End),
                     PhysicalKey::Code(KeyCode::Delete) => Some(crate::core::KeyAction::Delete),
+                    PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) if !key.repeat => {
+                        Some(crate::core::KeyAction::Enter)
+                    }
+                    PhysicalKey::Code(KeyCode::Space) if !key.repeat => {
+                        Some(crate::core::KeyAction::Space)
+                    }
                     _ => None,
                 };
                 #[cfg(feature = "clipboard")]
@@ -1443,13 +1462,6 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                 let (Some(app), Some(renderer)) = (&mut self.app, &mut self.renderer) else {
                     return;
                 };
-                // An assistive-tech click (accesskit) replaces the pointer for this frame.
-                #[cfg(feature = "accesskit-winit")]
-                let (mouse, click_edge) = match self.pending_click.take() {
-                    Some(p) => (Some(p), true),
-                    None => (self.mouse, self.click_edge),
-                };
-                #[cfg(not(feature = "accesskit-winit"))]
                 let (mouse, click_edge) = (self.mouse, self.click_edge);
                 #[cfg(feature = "ui-events-winit")]
                 let (mouse, click_edge, mouse_down) = {
@@ -1462,16 +1474,26 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                 };
                 #[cfg(not(feature = "ui-events-winit"))]
                 let mouse_down = self.mouse_down;
+                let mouse = if self.scroll_y != 0.0 {
+                    self.mouse
+                } else {
+                    mouse
+                };
                 let input = FrameInput {
                     mouse,
                     click_edge,
                     mouse_down,
+                    scroll_y: std::mem::take(&mut self.scroll_y),
                     text: std::mem::take(&mut self.text),
                     backspace: self.backspace,
                     paste: self.pending_paste.take(),
                     ime_composition: self.pending_comp.clone(),
                     ime_commit: self.pending_commit.take(),
                     key: self.pending_key.take(),
+                    #[cfg(feature = "accesskit-winit")]
+                    access_click: self.pending_click.take(),
+                    #[cfg(not(feature = "accesskit-winit"))]
+                    access_click: None,
                 };
                 self.click_edge = false;
                 self.backspace = false;
@@ -1507,6 +1529,7 @@ pub fn run_windowed<P: Program>(
         mouse: None,
         mouse_down: false,
         click_edge: false,
+        scroll_y: 0.0,
         text: String::new(),
         backspace: false,
         deadline: std::env::var("IRUI_SMOKE_SECONDS")
@@ -1717,6 +1740,7 @@ pub fn run_windowed_cpu<P: Program>(
         mouse: Option<Point>,
         mouse_down: bool,
         click_edge: bool,
+        scroll_y: f32,
         text: String,
         backspace: bool,
         modifiers: winit::keyboard::ModifiersState,
@@ -1730,7 +1754,7 @@ pub fn run_windowed_cpu<P: Program>(
         #[cfg(feature = "accesskit-winit")]
         adapter: Option<accesskit_winit::Adapter>,
         #[cfg(feature = "accesskit-winit")]
-        pending_click: Option<Point>,
+        pending_click: Option<NodeId>,
         #[cfg(feature = "ui-events-winit")]
         reducer: ui_events_winit::WindowEventReducer,
         #[cfg(feature = "ui-events-winit")]
@@ -1795,13 +1819,8 @@ pub fn run_windowed_cpu<P: Program>(
                         }
                         A11yEvent::ActionRequested(req) => match req.action {
                             accesskit::Action::Click => {
-                                if let Some(app) = &self.app {
-                                    if let Some(r) = app.rect_of(req.target_node.0) {
-                                        self.pending_click =
-                                            Some(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0));
-                                        self.request_redraw();
-                                    }
-                                }
+                                self.pending_click = Some(req.target_node.0);
+                                self.request_redraw();
                             }
                             accesskit::Action::Focus => {
                                 if let Some(app) = &mut self.app {
@@ -1960,6 +1979,13 @@ pub fn run_windowed_cpu<P: Program>(
                     }
                     self.request_redraw();
                 }
+                WindowEvent::CursorLeft { .. } => self.mouse = None,
+                WindowEvent::MouseWheel { delta, .. } => {
+                    if self.mouse.is_some() {
+                        self.scroll_y += wheel_pixels(delta);
+                        self.request_redraw();
+                    }
+                }
                 WindowEvent::CursorMoved { position, .. } => {
                     self.mouse = Some(Point::new(position.x as f32, position.y as f32));
                     self.request_redraw();
@@ -2020,6 +2046,12 @@ pub fn run_windowed_cpu<P: Program>(
                         PhysicalKey::Code(KeyCode::Home) => Some(crate::core::KeyAction::Home),
                         PhysicalKey::Code(KeyCode::End) => Some(crate::core::KeyAction::End),
                         PhysicalKey::Code(KeyCode::Delete) => Some(crate::core::KeyAction::Delete),
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) if !key.repeat => {
+                            Some(crate::core::KeyAction::Enter)
+                        }
+                        PhysicalKey::Code(KeyCode::Space) if !key.repeat => {
+                            Some(crate::core::KeyAction::Space)
+                        }
                         _ => None,
                     };
                     #[cfg(feature = "clipboard")]
@@ -2043,13 +2075,6 @@ pub fn run_windowed_cpu<P: Program>(
                 }
                 WindowEvent::RedrawRequested => {
                     let Some(app) = &mut self.app else { return };
-                    // An assistive-tech click (accesskit) replaces the pointer for this frame.
-                    #[cfg(feature = "accesskit-winit")]
-                    let (mouse, click_edge) = match self.pending_click.take() {
-                        Some(p) => (Some(p), true),
-                        None => (self.mouse, self.click_edge),
-                    };
-                    #[cfg(not(feature = "accesskit-winit"))]
                     let (mouse, click_edge) = (self.mouse, self.click_edge);
                     #[cfg(feature = "ui-events-winit")]
                     let (mouse, click_edge, mouse_down) = {
@@ -2062,16 +2087,26 @@ pub fn run_windowed_cpu<P: Program>(
                     };
                     #[cfg(not(feature = "ui-events-winit"))]
                     let mouse_down = self.mouse_down;
+                    let mouse = if self.scroll_y != 0.0 {
+                        self.mouse
+                    } else {
+                        mouse
+                    };
                     let input = FrameInput {
                         mouse,
                         click_edge,
                         mouse_down,
+                        scroll_y: std::mem::take(&mut self.scroll_y),
                         text: std::mem::take(&mut self.text),
                         backspace: self.backspace,
                         paste: self.pending_paste.take(),
                         ime_composition: self.pending_comp.clone(),
                         ime_commit: self.pending_commit.take(),
                         key: self.pending_key.take(),
+                        #[cfg(feature = "accesskit-winit")]
+                        access_click: self.pending_click.take(),
+                        #[cfg(not(feature = "accesskit-winit"))]
+                        access_click: None,
                     };
                     self.click_edge = false;
                     self.backspace = false;
@@ -2106,6 +2141,7 @@ pub fn run_windowed_cpu<P: Program>(
         mouse: None,
         mouse_down: false,
         click_edge: false,
+        scroll_y: 0.0,
         text: String::new(),
         backspace: false,
         modifiers: winit::keyboard::ModifiersState::empty(),
