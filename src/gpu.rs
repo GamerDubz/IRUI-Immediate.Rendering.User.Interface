@@ -1537,6 +1537,158 @@ pub fn run_windowed<P: Program>(
 
 // ---------------------------------------------------------------- CPU window (softbuffer)
 
+// A surface buffer of age 1 already contains the last presented frame.
+// Older/new buffers still need all pixels populated before submission.
+#[cfg(feature = "softbuffer")]
+fn prepare_cpu_present(
+    target: &mut [u32],
+    source: &[u32],
+    size: (u32, u32),
+    age: u8,
+    force_full: bool,
+    damage: &[Rect],
+) -> Vec<softbuffer::Rect> {
+    use std::num::NonZeroU32;
+    let (width, height) = size;
+    let mut rectangles = Vec::new();
+    if !force_full {
+        for r in damage {
+            if ![r.x, r.y, r.right(), r.bottom()]
+                .iter()
+                .all(|v| v.is_finite())
+            {
+                rectangles.clear();
+                break;
+            }
+            // Match the rasterizer's coverage: floor the origin, ceil the
+            // right/bottom, then clip to the actual framebuffer dimensions.
+            let (x, y) = ((r.x as u32).min(width), (r.y as u32).min(height));
+            let right = (r.right().ceil() as u32).min(width);
+            let bottom = (r.bottom().ceil() as u32).min(height);
+            if let (Some(w), Some(h)) = (
+                NonZeroU32::new(right.saturating_sub(x)),
+                NonZeroU32::new(bottom.saturating_sub(y)),
+            ) {
+                if !r.is_empty() {
+                    rectangles.push(softbuffer::Rect {
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                    });
+                }
+            }
+        }
+    }
+    let copy_pixels = |target: &mut [u32], source: &[u32]| {
+        for (out, pixel) in target.iter_mut().zip(source) {
+            *out = pixel & 0x00ff_ffff;
+        }
+    };
+    let damage_pixels = rectangles.iter().fold(0u64, |sum, r| {
+        sum.saturating_add(u64::from(r.width.get()) * u64::from(r.height.get()))
+    });
+    let partial = age == 1
+        && !rectangles.is_empty()
+        && damage_pixels < u64::from(width) * u64::from(height) / 2;
+    if partial {
+        for r in &rectangles {
+            for y in r.y..r.y + r.height.get() {
+                let start = y as usize * width as usize + r.x as usize;
+                let end = start + r.width.get() as usize;
+                copy_pixels(&mut target[start..end], &source[start..end]);
+            }
+        }
+    } else {
+        copy_pixels(target, source);
+    }
+    rectangles
+}
+
+#[cfg(feature = "softbuffer")]
+#[derive(Default)]
+struct PresentRetry(Option<std::time::Instant>);
+
+#[cfg(feature = "softbuffer")]
+impl PresentRetry {
+    fn after_present(&mut self, success: bool) {
+        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+        self.0 = (!success).then(|| std::time::Instant::now() + RETRY_DELAY);
+    }
+
+    fn wake_deadline(&self, app: Option<std::time::Instant>) -> Option<std::time::Instant> {
+        self.0.into_iter().chain(app).min()
+    }
+}
+
+#[cfg(all(test, feature = "softbuffer"))]
+mod cpu_present_tests {
+    use super::*;
+
+    #[test]
+    fn failed_present_wakes_an_idle_window_until_success() {
+        let mut retry = PresentRetry::default();
+        let now = std::time::Instant::now();
+        retry.after_present(false);
+        assert!(retry.wake_deadline(None).unwrap() > now);
+        assert_eq!(retry.wake_deadline(Some(now)), Some(now));
+        retry.after_present(true);
+        assert_eq!(retry.wake_deadline(None), None);
+    }
+
+    #[test]
+    fn preserves_undamaged_pixels_and_copies_fractional_coverage() {
+        let mut target = [0x0000_00ff; 48];
+        let source = [0x9aff_0012; 48];
+        let mut expected = target;
+        for y in 1..3 {
+            for x in 0..3 {
+                expected[y * 8 + x] = 0x00ff_0012;
+            }
+        }
+        let rects = prepare_cpu_present(
+            &mut target,
+            &source,
+            (8, 6),
+            1,
+            false,
+            &[
+                Rect::new(-0.3, 1.5, 2.5, 1.1),
+                Rect::new(12.0, 1.0, 5.0, 5.0),
+            ],
+        );
+        assert_eq!(rects.len(), 1);
+        assert_eq!(
+            (
+                rects[0].x,
+                rects[0].y,
+                rects[0].width.get(),
+                rects[0].height.get()
+            ),
+            (0, 1, 3, 2)
+        );
+        assert_eq!(target, expected);
+    }
+
+    #[test]
+    fn populates_old_buffers_and_retries_as_full_frames() {
+        for (age, retry) in [(0, false), (2, false), (1, true)] {
+            let mut target = [0xffff_ffff; 16];
+            let source = [0xe211_2233; 16];
+            let rects = prepare_cpu_present(
+                &mut target,
+                &source,
+                (4, 4),
+                age,
+                retry,
+                &[Rect::new(0.0, 0.0, 1.0, 1.0)],
+            );
+            assert_eq!(target, [0x0011_2233; 16]);
+            assert_eq!(rects.is_empty(), retry);
+        }
+    }
+}
+
 /// Zero-GPU windowed path (feature `softbuffer`): winit events in, the
 /// software CPU framebuffer blitted straight to the window. Same
 /// `FrameInput` pipeline as the wgpu runner — no GPU required. Under
@@ -1556,6 +1708,8 @@ pub fn run_windowed_cpu<P: Program>(
         app: Option<App<P>>,
         window: Option<Arc<Window>>,
         surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
+        force_full_present: bool,
+        retry: PresentRetry,
         mouse: Option<Point>,
         mouse_down: bool,
         click_edge: bool,
@@ -1584,32 +1738,41 @@ pub fn run_windowed_cpu<P: Program>(
                 w.request_redraw();
             }
         }
-        fn present(&mut self) {
+        fn present(&mut self) -> bool {
             let (Some(surface), Some(app)) = (&mut self.surface, &self.app) else {
-                return;
+                return false;
             };
+            let (Some(width), Some(height)) = (
+                std::num::NonZeroU32::new(app.renderer.w),
+                std::num::NonZeroU32::new(app.renderer.h),
+            ) else {
+                return false;
+            };
+            if self.force_full_present && surface.resize(width, height).is_err() {
+                return false;
+            }
             let Ok(mut buffer) = surface.buffer_mut() else {
-                return;
+                return false;
             };
-            for (dst, src) in buffer.iter_mut().zip(app.renderer.fb.iter()) {
-                *dst = src & 0x00ff_ffff;
+            let size = (buffer.width().get(), buffer.height().get());
+            if size != (app.renderer.w, app.renderer.h) {
+                return false;
             }
-            let dmg: Vec<softbuffer::Rect> = app
-                .last_damage_rects()
-                .iter()
-                .filter(|r| !r.is_empty())
-                .map(|r| softbuffer::Rect {
-                    x: r.x.max(0.0) as u32,
-                    y: r.y.max(0.0) as u32,
-                    width: std::num::NonZeroU32::new(r.w.max(1.0) as u32).unwrap(),
-                    height: std::num::NonZeroU32::new(r.h.max(1.0) as u32).unwrap(),
-                })
-                .collect();
-            if dmg.is_empty() {
-                let _ = buffer.present();
+            let age = buffer.age();
+            let damage = prepare_cpu_present(
+                &mut buffer,
+                &app.renderer.fb,
+                size,
+                age,
+                self.force_full_present,
+                app.last_damage_rects(),
+            );
+            let result = if damage.is_empty() {
+                buffer.present()
             } else {
-                let _ = buffer.present_with_damage(&dmg);
-            }
+                buffer.present_with_damage(&damage)
+            };
+            result.is_ok()
         }
     }
     impl<P: Program> ApplicationHandler<RunnerEvent> for CpuRunner<P> {
@@ -1658,7 +1821,10 @@ pub fn run_windowed_cpu<P: Program>(
                 self.request_redraw();
                 return;
             }
-            match self.app.as_ref().and_then(|a| a.wake_deadline()) {
+            match self
+                .retry
+                .wake_deadline(self.app.as_ref().and_then(|a| a.wake_deadline()))
+            {
                 Some(t) => {
                     event_loop.set_control_flow(ControlFlow::WaitUntil(t));
                     if std::time::Instant::now() >= t {
@@ -1783,15 +1949,10 @@ pub fn run_windowed_cpu<P: Program>(
                     if s.width == 0 || s.height == 0 {
                         return;
                     }
+                    self.force_full_present = true;
                     let size = Size::new(s.width as f32, s.height as f32);
                     if let Some(app) = &mut self.app {
                         app.resize(size);
-                    }
-                    if let Some(surf) = &mut self.surface {
-                        let _ = surf.resize(
-                            std::num::NonZeroU32::new(s.width).unwrap(),
-                            std::num::NonZeroU32::new(s.height).unwrap(),
-                        );
                     }
                     self.request_redraw();
                 }
@@ -1918,8 +2079,10 @@ pub fn run_windowed_cpu<P: Program>(
                             adapter.update_if_active(move || upd);
                         }
                     }
-                    if !stats.skipped {
-                        self.present();
+                    if !stats.skipped || self.force_full_present {
+                        let success = self.present();
+                        self.force_full_present = !success;
+                        self.retry.after_present(success);
                     }
                 }
                 _ => {}
@@ -1934,6 +2097,8 @@ pub fn run_windowed_cpu<P: Program>(
         app: None,
         window: None,
         surface: None,
+        force_full_present: true,
+        retry: PresentRetry::default(),
         mouse: None,
         mouse_down: false,
         click_edge: false,
