@@ -1,0 +1,13 @@
+[package]
+name = "irui-fastframe-list-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+irui = { path = "../.." }
+egui = "0.38"
+fastframe-ui = { git = "https://github.com/crmne/fastframe", rev = "f142683166d072838277c8502e83786d492c00b2" }
+
+[profile.release]
+lto = "thin"
