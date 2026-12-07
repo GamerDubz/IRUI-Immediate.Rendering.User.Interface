@@ -584,6 +584,14 @@ impl CpuRenderer {
     }
 
     pub fn write_ppm(&self, path: &str) -> std::io::Result<()> {
+        // Prevent path traversal attacks by rejecting paths containing '..'.
+        let p = std::path::Path::new(path);
+        if p.components().any(|c| c == std::path::Component::ParentDir) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("Invalid input: {}", p.display()),
+            ));
+        }
         let mut f = std::fs::File::create(path)?;
         write!(f, "P6\n{} {}\n255\n", self.w, self.h)?;
         let mut row = Vec::with_capacity((self.w * 3) as usize);
