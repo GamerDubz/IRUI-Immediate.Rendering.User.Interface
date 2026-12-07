@@ -2169,17 +2169,26 @@ impl<P: Program> TestHarness<P> {
             .find(|n| n.role == role && n.label == label)
     }
     pub fn click_access(&mut self, id: NodeId) -> bool {
-        if !self
-            .access_nodes()
-            .iter()
-            .any(|node| node.id == id && !node.disabled && node.role == AccessRole::Button)
-        {
-            return false;
+        let node = self.access_nodes().into_iter().find(|node| node.id == id);
+        match node {
+            Some(node) if node.disabled => return false,
+            // Built-in buttons have a direct action; other widgets still use
+            // the harness's original pointer path (e.g. sliders need a position).
+            Some(node)
+                if node.role == AccessRole::Button && !self.app.customs.contains_key(&id) =>
+            {
+                self.app.frame(&FrameInput {
+                    access_click: Some(id),
+                    ..FrameInput::default()
+                });
+            }
+            node => {
+                let Some(r) = node.map(|n| n.rect).or_else(|| self.app.rect_of(id)) else {
+                    return false;
+                };
+                self.click_at(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0));
+            }
         }
-        self.app.frame(&FrameInput {
-            access_click: Some(id),
-            ..FrameInput::default()
-        });
         self.app.frame(&FrameInput::default());
         true
     }
