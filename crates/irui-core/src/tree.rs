@@ -655,6 +655,20 @@ pub struct Retained {
     pub order: Vec<NodeId>,
 }
 
+/// Wire-ready snapshot of one arena node (P2.3 patch protocol input):
+/// identity, parent link, kind, resolved text, laid-out rect and the
+/// node's own style. Produced by `App::arena_snapshot()` in the
+/// front-ends; diffed/encoded by `irui-backend-web`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeSnapshot {
+    pub id: NodeId,
+    pub parent: Option<NodeId>,
+    pub kind: Kind,
+    pub text: String,
+    pub rect: Rect,
+    pub style: Style,
+}
+
 /// Uniform-grid spatial index over retained rects (rstar-style hit testing
 /// without the dependency): point queries touch one cell plus the
 /// always-checked `large` list (rects spanning many cells).

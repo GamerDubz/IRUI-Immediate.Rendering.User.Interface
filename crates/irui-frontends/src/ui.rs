@@ -1638,6 +1638,41 @@ impl<P: Program> App<P> {
         }
         out
     }
+    /// Wire-ready snapshot of the whole arena tree (P2.3 patch
+    /// protocol input): every node with parent link, kind, resolved
+    /// text, laid-out rect and style, in DFS order. Empty before the
+    /// first frame.
+    pub fn arena_snapshot(&self) -> Vec<NodeSnapshot> {
+        fn walk(
+            app: &App<impl Program>,
+            idx: usize,
+            parent: Option<NodeId>,
+            out: &mut Vec<NodeSnapshot>,
+        ) {
+            let node = app.arena.get(idx);
+            out.push(NodeSnapshot {
+                id: node.id,
+                parent,
+                kind: node.kind,
+                text: app.interner.resolve(node.text).to_owned(),
+                rect: app
+                    .retained
+                    .rects
+                    .get(&node.id)
+                    .copied()
+                    .unwrap_or_else(|| Rect::new(0.0, 0.0, 0.0, 0.0)),
+                style: node.style.clone(),
+            });
+            for c in children(&app.arena, idx) {
+                walk(app, c, Some(node.id), out);
+            }
+        }
+        let mut out = Vec::new();
+        if self.arena.alive() > 0 {
+            walk(self, self.last_root, None, &mut out);
+        }
+        out
+    }
     pub fn retained(&self) -> &Retained {
         &self.retained
     }

@@ -6,40 +6,37 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-### ✅ P2.2 — `irui-backend-tui` (crossterm + pixel mode) (complete 2026-12-07)
+### ✅ P2.3 — `irui-backend-web` first slice (complete 2026-12-07) — Phase 2 done
 
-New crate `crates/irui-backend-tui`:
-- `TerminalDevice` + `TermCell` moved out of `irui_core::render`
-  (logic unchanged except wrapping); its core test moved along.
-  Facade keeps `irui::TerminalDevice` at the same path.
-- Text wrapping is now UAX#14 (`unicode-linebreak` 0.1.5,
-  Apache-2.0 — verified in-plan): break-opportunity segments pack
-  into rows, whole segment wraps when it fits a fresh row,
-  hard-split only beyond a full row. Test asserts row-2 addressing.
-- `impl IRUIBackend for TerminalDevice` + trait test.
-- Crossterm runner `run_tui<P>(model)` (feature `crossterm`, facade
-  feature `tui`): raw mode, blocking reads (idle sleeps), Resize →
-  `App::resize` + device resize, Esc/Ctrl-C quit, bracketed paste,
-  mouse click/drag mapping; keyboard nav reuses core `KeyAction`
-  handling unchanged. Pure `event_to_frame` mapping unit-tested
-  (keys/mouse/paste/resize). Example `examples/tui_counter.rs`.
-- `fontdue` evaluated and NOT adopted (verified exists: MIT/Apache/
-  Zlib, no_std — but bitmap + cosmic raster paths already cover
-  pixel text; pixel mode remains backend-cpu's softbuffer runner
-  over the same layout tree, which is the right layering).
+Wasm proof (recorded commands, both clean 2026-12-07):
+`cargo check -p irui-core --no-default-features --target
+wasm32-unknown-unknown` and the same for the new crate
+`cargo check -p irui-backend-web --target wasm32-unknown-unknown`
+(backend-web depends on core with default features off: its whole
+dependency tree is core alone).
 
-Verified (2026-12-07): backend-tui tests 5/5 (moved ANSI test, wrap
-test, trait test, 2 mapping tests); `--workspace` default, `-p irui`
-window + shaped-text, `--workspace --all-features` (includes `tui`)
-every block `ok`; clippy `-D warnings`; `fmt --check`; hook
-self-check; wasm32 core check still clean (core shed the terminal
-block). Examples `counter`/`dashboard`/`gpu_smoke` unchanged paths
-green. `run_tui` itself needs a real terminal — not smoke-run
-headlessly (raw mode requires a tty); mapping tests cover the logic.
+Patch protocol v1 shipped in `crates/irui-backend-web`:
+- Producer seam: core `NodeSnapshot { id, parent, kind, text, rect,
+  style }` + `App::arena_snapshot()` (front-ends, DFS over the
+  retained arena; integration test asserts root/text/parent-link
+  integrity).
+- `diff(old, new, viewport) -> Patch { viewport, damage, removes,
+  upserts }`; `encode`/`decode` for the documented `IRUI` v1 wire
+  format (stable kind map, packed style covering every `Style`
+  field, LE f32 bits — round-trip exact); `apply` onto a consumer
+  `BTreeMap`. Tests: apply reaches new state, empty↔full, byte
+  round-trip incl. style optionals, garbage/truncation rejection.
+- No transport/DOM yet (Phase 3); no facade re-exports this slice.
 
-Next: ⏭ **P2.3** (`irui-backend-web` first slice: wasm proof +
-patch protocol) in ROADMAP.md — its plan gets written into this
-section when picked up.
+Verified (2026-12-07): wasm checks above; `--workspace` default,
+`-p irui` window + shaped-text, `--workspace --all-features` (every
+block `ok`, exit 0); clippy `-D warnings`; `fmt --check`; hook
+self-check. Examples not re-run: additive-only changes (new struct,
+new method, new crate).
+
+Next: ⏭ **P3.2** (`irui-backend-os`: native OS projector) in
+ROADMAP.md — Phase 2 is complete, so the ⏭ moves to the first
+Phase-3 item; its plan gets written into this section when picked up.
 
 ### Handoff snapshot (for a fresh session)
 

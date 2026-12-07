@@ -143,7 +143,7 @@ Members are added when their phase item starts — no stub crates.
 | `irui-backend-os` | `accesskit-winit` live tree; `rfd` dialogs; `arboard` clipboard | ◐ services exist; native-control projection = P3.2 |
 | `irui-backend-tui` | `TerminalDevice` (ANSI over the scene) | ✅ extracted + crossterm runner + UAX#14 wrapping (P2.2); pixel mode stays backend-cpu softbuffer (fontdue evaluated, not adopted) |
 | `irui-backend-mcu` | — | ⬜ P3.3 |
-| `irui-backend-web` | — (CLI/MCP stdio binary exists; not LiveView) | ⬜ P2.3 |
+| `irui-backend-web` | — (CLI/MCP stdio binary exists; not LiveView) | ◐ first slice (P2.3): binary arena-patch protocol + wasm32 proof; DOM/LiveView transport = Phase 3 |
 | `irui` facade | the crate itself (`Cargo.toml` features, `lib.rs` re-exports) | ◐ stays at workspace root; re-exports all members at original paths |
 
 ## The 8 archetypes
@@ -276,7 +276,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   `fontdue` (candidate, verified in-plan) pixel mode
   sharing the same layout tree and keyboard navigation. Depends on P1.7.
 
-### ⏭ P2.3 — `irui-backend-web` first slice (wasm proof + patch protocol)
+### ✅ P2.3 — `irui-backend-web` first slice (wasm proof + patch protocol) (done 2026-12-07) — Phase 2 complete
 
 - **Goal:** prove `irui-core` compiles for `wasm32-unknown-unknown`
   (exact command recorded; installing the target is a stated
@@ -293,7 +293,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   change. Phase-3 items are no longer ADR-blocked; they remain sequenced
   after Phases 1–2.
 
-### P3.2 — `irui-backend-os`: native OS projector (Archetype 2)
+### ⏭ P3.2 — `irui-backend-os`: native OS projector (Archetype 2)
 
 - **Goal:** diff arena → mutate live AppKit/UIKit (`objc2`), Win32
   (`windows-rs`), GTK4 widgets — changed properties only — with native

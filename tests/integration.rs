@@ -1730,3 +1730,38 @@ fn harness_kittest_style_surface() {
     assert_eq!(h.app.model.name, "ada");
     assert!(h.a11y_snapshot().contains("[focused]"));
 }
+
+#[test]
+fn arena_snapshot_walks_the_retained_tree() {
+    let mut app = App::<WidgetApp>::new(
+        Widgets {
+            agree: false,
+            volume: 0.25,
+            name: String::new(),
+        },
+        Size::new(300.0, 240.0),
+    );
+    app.frame(&FrameInput::default());
+    let snap = app.arena_snapshot();
+    assert!(!snap.is_empty(), "snapshot after first frame");
+    let root = snap[0].clone();
+    assert_eq!(root.parent, None, "DFS root has no parent");
+    assert_eq!(root.kind, Kind::Container);
+    let agree = snap
+        .iter()
+        .find(|n| n.kind == Kind::Checkbox)
+        .expect("checkbox node in snapshot");
+    assert_eq!(agree.text, "agree");
+    // Parent-link integrity: every non-root parent is itself in the snapshot.
+    for n in &snap {
+        if let Some(p) = n.parent {
+            assert!(
+                snap.iter().any(|m| m.id == p),
+                "parent {p} of {} present",
+                n.id
+            );
+        }
+    }
+    assert!(snap.iter().any(|n| n.kind == Kind::Slider));
+    assert!(snap.iter().all(|n| n.rect.w >= 0.0 && n.rect.h >= 0.0));
+}

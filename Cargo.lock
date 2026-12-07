@@ -1529,6 +1529,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "irui-backend-web"
+version = "0.1.0"
+dependencies = [
+ "irui-core",
+]
+
+[[package]]
 name = "irui-core"
 version = "0.1.0"
 

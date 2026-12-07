@@ -196,8 +196,8 @@ pub use irui_core::render::{
 };
 pub use irui_core::tree::{
     arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,
-    AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node, Retained,
-    SpatialIndex, WidgetEvent, WidgetRegistry,
+    AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,
+    NodeSnapshot, Retained, SpatialIndex, WidgetEvent, WidgetRegistry,
 };
 #[cfg(feature = "persistent-arena")]
 pub use irui_core::tree::{build_scene_persistent, PrevScene};
