@@ -426,6 +426,8 @@ pub struct WgpuRenderer {
     quad_buf: wgpu::Buffer,
     vbuf: Option<wgpu::Buffer>,
     vbuf_cap: u64,
+    instances: Vec<InstanceData>,
+    instance_bytes: Vec<u8>,
     viewport: Size,
     surface: Option<wgpu::Surface<'static>>,
     config: Option<wgpu::SurfaceConfiguration>,
@@ -626,6 +628,8 @@ impl WgpuRenderer {
             quad_buf,
             vbuf: None,
             vbuf_cap: 0,
+            instances: Vec::new(),
+            instance_bytes: Vec::new(),
             viewport,
             surface: None,
             config: None,
@@ -873,20 +877,17 @@ impl WgpuRenderer {
         }
     }
 
-    fn glyph_instances(
-        &mut self,
-        insts: &mut Vec<InstanceData>,
-        items: &[DisplayItem],
-        interner: &Interner,
-    ) {
+    fn glyph_instances(&mut self, items: &[DisplayItem], interner: &Interner) {
+        self.instances.clear();
+        self.instances.reserve(items.len());
         #[cfg(feature = "shaped-text")]
         if let Some(atlas) = &mut self.dynamic {
-            atlas.build(insts, items, interner, self.linearize);
+            atlas.build(&mut self.instances, items, interner, self.linearize);
             atlas.upload(&self.queue);
             return;
         }
         build_instances(
-            insts,
+            &mut self.instances,
             items,
             interner,
             self.linearize,
@@ -906,16 +907,16 @@ impl WgpuRenderer {
     }
 
     fn draw_into(&mut self, view: &wgpu::TextureView, items: &[DisplayItem], interner: &Interner) {
-        let mut insts = Vec::with_capacity(items.len());
-        self.glyph_instances(&mut insts, items, interner);
-        if !insts.is_empty() {
-            let mut bytes = Vec::with_capacity(insts.len() * 56);
-            for v in &insts {
-                bytes.extend_from_slice(&v.bytes());
+        self.glyph_instances(items, interner);
+        self.instance_bytes.clear();
+        if !self.instances.is_empty() {
+            self.instance_bytes.reserve(self.instances.len() * 56);
+            for instance in &self.instances {
+                self.instance_bytes.extend_from_slice(&instance.bytes());
             }
-            self.ensure_vbuf(bytes.len() as u64);
+            self.ensure_vbuf(self.instance_bytes.len() as u64);
             self.queue
-                .write_buffer(self.vbuf.as_ref().unwrap(), 0, &bytes);
+                .write_buffer(self.vbuf.as_ref().unwrap(), 0, &self.instance_bytes);
         }
         let [r, g, b, _] = c4_lin(Color::rgb(20, 20, 26), self.linearize);
         let mut enc = self
@@ -952,12 +953,12 @@ impl WgpuRenderer {
                 multiview_mask: None,
                 occlusion_query_set: None,
             });
-            if !insts.is_empty() {
+            if !self.instances.is_empty() {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_vertex_buffer(0, self.quad_buf.slice(..));
                 pass.set_vertex_buffer(1, self.vbuf.as_ref().unwrap().slice(..));
-                pass.draw(0..6, 0..insts.len() as u32);
+                pass.draw(0..6, 0..self.instances.len() as u32);
             }
         }
         let profiling = self.profiling && self.query_set.is_some() && self.query_buf.is_some();
@@ -1212,5 +1213,54 @@ mod tests {
         assert_eq!(insts[0].rect, [0.0, 0.0, 20.0, 20.0]);
         assert_eq!(insts[0].radius_kind, [4.0, 0.0]);
         assert_eq!(insts[1].radius_kind[1], 1.0, "text kind");
+    }
+
+    #[test]
+    fn frame_upload_reuses_storage_without_retaining_old_pixels() {
+        let mut gpu = match WgpuRenderer::new_offscreen(64, 32) {
+            Ok(gpu) => gpu,
+            Err(err) if std::env::var_os("IRUI_REQUIRE_GPU").is_none() => {
+                eprintln!("Skipping GPU readback: {err}");
+                return;
+            }
+            Err(err) => panic!("GPU test requires an adapter: {err}"),
+        };
+        let mut interner = Interner::new();
+        let item = |x, text| {
+            DisplayItem::Text(TextItem {
+                origin: Point::new(x, 4.0),
+                text,
+                size: 12.0,
+                color: Color::WHITE,
+            })
+        };
+        let small = [item(32.0, interner.get_or_intern("Z"))];
+        let large = [item(0.0, interner.get_or_intern("abcdefghij"))];
+        gpu.draw(&[], &[], &interner);
+        let clear = gpu.read_offscreen().unwrap().2;
+        gpu.draw(&[], &small, &interner);
+        let expected = gpu.read_offscreen().unwrap().2;
+        assert_ne!(expected, clear);
+        gpu.draw(&[], &large, &interner);
+        assert_ne!(gpu.read_offscreen().unwrap().2, expected);
+        assert_eq!(gpu.instances.len(), 10);
+        assert_eq!(gpu.instance_bytes.len(), 10 * 56);
+        let storage = (gpu.instances.as_ptr(), gpu.instance_bytes.as_ptr());
+        let capacity = (gpu.instances.capacity(), gpu.instance_bytes.capacity());
+        for items in [&[][..], &small, &[][..], &small] {
+            gpu.draw(&[], items, &interner);
+            assert_eq!(
+                (gpu.instances.as_ptr(), gpu.instance_bytes.as_ptr()),
+                storage
+            );
+            assert_eq!(
+                (gpu.instances.capacity(), gpu.instance_bytes.capacity()),
+                capacity
+            );
+            assert_eq!(gpu.instances.len(), items.len());
+            assert_eq!(gpu.instance_bytes.len(), items.len() * 56);
+            let pixels = gpu.read_offscreen().unwrap().2;
+            assert_eq!(&pixels, if items.is_empty() { &clear } else { &expected });
+        }
     }
 }
