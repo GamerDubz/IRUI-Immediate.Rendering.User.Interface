@@ -260,7 +260,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
 
 ## Phase 2 — Tooling & terminal backends (Archetypes 7, 8-first-slice, 1-tests)
 
-### ⏭ P2.1 — `kittest` headless runner completion
+### ✅ P2.1 — `kittest` headless runner completion (done 2026-12-07)
 
 - **Goal:** audit `TestHarness` + accessibility tree against the
   kittest-style list (find/click by role/text, type, layout-rect and
@@ -268,7 +268,7 @@ All Phase-1 members exist; gates incl. `gpu_smoke` parity green.
   the runner lives against `irui-core`'s semantic tree, no second
   harness. Depends on P1.7.
 
-### P2.2 — `irui-backend-tui` (crossterm + pixel mode)
+### ⏭ P2.2 — `irui-backend-tui` (crossterm + pixel mode)
 
 - **Goal:** crossterm input/ANSI output behind `IRUIBackend`
   (today's `TerminalDevice` moves here), `unicode-linebreak` wrapping,

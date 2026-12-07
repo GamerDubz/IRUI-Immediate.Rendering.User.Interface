@@ -1714,6 +1714,34 @@ impl<P: Program> TestHarness<P> {
             ..Default::default()
         });
     }
+    /// Press at `from`, move to `to` while held, then release — the
+    /// gesture slider-style drags consume (kittest-style). Frame
+    /// sequence mirrors the real runners: press carries the click
+    /// edge, move frames carry `mouse_down` only.
+    pub fn drag(&mut self, from: Point, to: Point) {
+        self.app.frame(&FrameInput {
+            mouse: Some(from),
+            click_edge: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+        self.app.frame(&FrameInput {
+            mouse: Some(to),
+            mouse_down: true,
+            ..Default::default()
+        });
+        self.app.frame(&FrameInput {
+            mouse: Some(to),
+            ..Default::default()
+        });
+    }
+    /// Move the pointer without pressing (hover state).
+    pub fn hover(&mut self, p: Point) {
+        self.app.frame(&FrameInput {
+            mouse: Some(p),
+            ..Default::default()
+        });
+    }
     pub fn type_text(&mut self, s: &str) {
         self.app.frame(&FrameInput {
             text: s.to_owned(),
@@ -1740,6 +1768,23 @@ impl<P: Program> TestHarness<P> {
         self.access_nodes()
             .into_iter()
             .find(|n| n.role == role && n.label == label)
+    }
+    /// Every access node with `role` (count assertions, role queries
+    /// without a known label).
+    pub fn find_all_access(&self, role: AccessRole) -> Vec<AccessNode> {
+        self.access_nodes()
+            .into_iter()
+            .filter(|n| n.role == role)
+            .collect()
+    }
+    /// The access node currently holding focus, if any.
+    pub fn focused_access(&self) -> Option<AccessNode> {
+        self.access_nodes().into_iter().find(|n| n.focused)
+    }
+    /// Layout debug tree (same rendering as `App::debug_tree`), for
+    /// snapshot assertions over structure + rects.
+    pub fn layout_snapshot(&self) -> String {
+        self.app.debug_tree()
     }
     pub fn click_access(&mut self, id: NodeId) -> bool {
         let Some(r) = self

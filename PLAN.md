@@ -6,28 +6,26 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-### ✅ P1.7 — v1 release gate (complete 2026-12-07) — Phase 1 done
+### ✅ P2.1 — `kittest` headless runner completion (complete 2026-12-07)
 
-Gate run (2026-12-07, this machine): `test --workspace` (default),
-`-p irui` window + shaped-text, `--workspace --all-features` — every
-block `ok`, exit 0; clippy `--workspace --all-targets --all-features
--D warnings` clean; `fmt --check` clean; hook self-check passed;
-examples `counter`/`dashboard`/`bench`/`gpu_smoke` green (gpu_smoke
-pixel parity on GTX 1070). Bench re-verified: 303-node regimes and
-10k-node ceiling re-measured 3–5 runs each; ranges updated in PERF.md
-with methodology (2026-12-06 figures retained as the load-affected
-comparison). GUIDE.md/llms.txt audited for the workspace (one stale
-path fixed; llms intro + no_std check line added).
+Audit verdict: `TestHarness` already covered most of the kittest-style
+list (find/click by role+text, type, keys, a11y + layout snapshots).
+Filled the four gaps found, harness-only (no `App`/`FrameInput`
+changes): `drag(from, to)` (press → move → release, mirroring real
+runner frame sequences), `hover(p)`, `focused_access()`,
+`find_all_access(role)`, and `layout_snapshot()` passthrough.
+Regression test `harness_kittest_style_surface` drives a real slider
+drag, focus-after-click + focus-gated typing, and role counts through
+the harness. TESTING.md gained a TestHarness section (and its stale
+pre-workspace paths were fixed). Scroll/wheel was explicitly not a
+gap: it is absent from `FrameInput` and outside the P2.1 list.
 
-**Phase 1 complete.** The workspace is the shipped product:
-`irui-core` (`#![no_std]`+alloc, zero deps) · `irui-layout` (taffy /
-cosmic / parley plugins behind the `arrange` + `TextSystem` seams) ·
-`irui-frontends` (`Ui`/`Program`, 12 core widgets incl. progress) ·
-`irui-backend-gpu` + `irui-backend-cpu` (both behind `IRUIBackend`,
-windowless-capable GPU renderer, automatic GPU→CPU fallback) ·
-`irui` facade (`irui::run` happy path, all paths preserved).
+Verified (2026-12-07): `--workspace` default, `-p irui` window +
+shaped-text, `--workspace --all-features` (every block `ok`, exit 0),
+clippy `-D warnings`, `fmt --check`, hook self-check. Examples not
+re-run: this slice touches only the harness + docs.
 
-Next: ⏭ **P2.1** (`kittest` headless runner completion) in
+Next: ⏭ **P2.2** (`irui-backend-tui`: crossterm + pixel mode) in
 ROADMAP.md — its plan gets written into this section when picked up.
 
 ### Handoff snapshot (for a fresh session)

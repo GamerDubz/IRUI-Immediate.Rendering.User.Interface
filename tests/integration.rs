@@ -1656,3 +1656,77 @@ fn progress_bar_paints_fill_and_damages_on_change() {
     app.frame(&FrameInput::default());
     assert_eq!(app.stats.skipped_frames, skipped + 1);
 }
+
+#[test]
+fn harness_kittest_style_surface() {
+    let mut h = TestHarness::<WidgetApp>::new(
+        Widgets {
+            agree: false,
+            volume: 0.25,
+            name: String::new(),
+        },
+        Size::new(300.0, 240.0),
+    );
+    // Find-all by role: the checkbox surfaces as the only Button, the
+    // slider as the only Slider.
+    assert_eq!(h.find_all_access(AccessRole::Button).len(), 1);
+    assert_eq!(h.find_all_access(AccessRole::Slider).len(), 1);
+    assert!(h.find_access(AccessRole::Button, "agree").is_some());
+    assert!(!h.layout_snapshot().is_empty());
+    assert!(
+        h.layout_snapshot().contains("agree"),
+        "layout snapshot: {}",
+        h.layout_snapshot()
+    );
+
+    // Drag the slider thumb to ~75% (press → move → release).
+    let sr = h
+        .app
+        .retained()
+        .order
+        .iter()
+        .rev()
+        .find_map(|id| {
+            let (kind, _) = *h.app.retained().info.get(id)?;
+            if kind == Kind::Slider {
+                h.app.rect_of(*id)
+            } else {
+                None
+            }
+        })
+        .expect("slider rect");
+    let y = sr.y + sr.h / 2.0;
+    h.drag(
+        Point::new(sr.x + sr.w * 0.25, y),
+        Point::new(sr.x + sr.w * 0.75, y),
+    );
+    assert!(
+        (h.app.model.volume - 0.75).abs() < 0.02,
+        "dragged volume {}",
+        h.app.model.volume
+    );
+
+    // Click the text input: it takes focus (a11y query), then typing
+    // routes into it (focus-gated editing through the harness).
+    let tr = h
+        .app
+        .retained()
+        .order
+        .iter()
+        .rev()
+        .find_map(|id| {
+            let (kind, _) = *h.app.retained().info.get(id)?;
+            if kind == Kind::TextInput {
+                h.app.rect_of(*id)
+            } else {
+                None
+            }
+        })
+        .expect("text input rect");
+    h.click_at(Point::new(tr.x + 5.0, tr.y + 5.0));
+    let focused = h.focused_access().expect("a node holds focus after click");
+    assert_eq!(focused.role, AccessRole::TextInput);
+    h.type_text("ada");
+    assert_eq!(h.app.model.name, "ada");
+    assert!(h.a11y_snapshot().contains("[focused]"));
+}
