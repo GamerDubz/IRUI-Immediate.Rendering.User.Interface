@@ -3,6 +3,8 @@ use irui::{AccessRole, FrameInput, KeyAction, Program, Size, Style, TestHarness,
 #[derive(Default)]
 struct Model {
     draft: String,
+    second: String,
+    level: f64,
     enabled: bool,
     saves: usize,
     cancels: usize,
@@ -24,6 +26,9 @@ impl Program for Form {
         if ui.button_enabled("Cancel", true) {
             model.cancels += 1;
         }
+        ui.text_input(&mut model.second, "Other", Style::default());
+        let (_, level) = ui.slider(model.level, Style::default().width(120.0).height(20.0));
+        model.level = level;
     }
 }
 
@@ -73,6 +78,17 @@ fn disabled_button_keeps_its_role_and_id_but_blocks_all_activation() {
     h.press(KeyAction::Enter);
     assert_eq!(h.app.model.saves, 4);
     assert!(!h.find_access(AccessRole::Button, "Save").unwrap().focused);
+}
+
+#[test]
+fn role_clicks_keep_pointer_behavior_for_existing_controls() {
+    let mut h = TestHarness::<Form>::new(Model::default(), Size::new(300.0, 240.0));
+    assert!(h.click_role(AccessRole::TextInput, "Other"));
+    h.type_text("only in the second field");
+    assert_eq!(h.app.model.second, "only in the second field");
+    assert!(h.app.model.draft.is_empty());
+    assert!(h.click_role(AccessRole::Slider, ""));
+    assert_eq!(h.app.model.level, 0.5);
 }
 
 #[cfg(feature = "accesskit")]
