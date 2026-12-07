@@ -188,13 +188,15 @@ into through the same seams (see *Extending*).
 
 ## Component gallery
 
-Run `cargo run --locked --features window --example gallery` for a native
-preview, or omit `--features window` to write `target/gallery.ppm` without a
-display. The [example source](examples/gallery.rs) shows focusable inputs,
-a disabled-to-enabled Save action, and four editable rows from a 100,000-row
-virtual list. Tab into a row, type, then swap pairs: the note and keyboard focus
-follow the item because the input key is its stable ID, not its position.
-This is a fixed viewport demo, not a scroll-view API.
+Run `cargo run --locked --features window,clipboard --example gallery` for a
+native preview with **Copy Rust snippets**. If the clipboard is unavailable,
+copy the snippets from the [example source](examples/gallery.rs). For a headless
+preview, run `cargo run --locked --example gallery` to write `target/gallery.ppm`.
+
+The gallery shows focusable inputs, a disabled-to-enabled Save action, and four
+editable rows from a 100,000-row virtual list. Tab into a row, type, then swap
+pairs: the note and keyboard focus follow the item because the input key is its
+stable ID, not its position. This is a fixed viewport demo, not a scroll-view API.
 
 The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/)
 without pulling egui into IRUI. A [separate benchmark](compare-bench/fastframe-list/)
