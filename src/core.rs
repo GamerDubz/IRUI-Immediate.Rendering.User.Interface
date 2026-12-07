@@ -186,8 +186,8 @@ fn hash_str(s: &str) -> u64 {
 #[derive(Clone, Copy)]
 struct InternEntry {
     hash: u64,
-    start: u32,
-    end: u32,
+    start: usize,
+    end: usize,
 }
 
 /// Flat-buffer string interner with open-addressing hash table and sequential
@@ -233,7 +233,7 @@ impl Interner {
     }
     #[inline]
     pub fn get_or_intern(&mut self, s: &str) -> InternId {
-        if s.is_empty() && !self.entries.is_empty() {
+        if s.is_empty() && self.entries.first().is_some_and(|e| e.start == e.end) {
             return InternId(0);
         }
         let sb = s.as_bytes();
@@ -242,8 +242,8 @@ impl Interner {
         let next = self.last_hit as usize + 1;
         if next < self.entries.len() {
             let e = self.entries[next];
-            if (e.end - e.start) as usize == sb.len()
-                && &self.buf.as_bytes()[e.start as usize..e.end as usize] == sb
+            if (e.end - e.start) == sb.len()
+                && &self.buf.as_bytes()[e.start..e.end] == sb
             {
                 self.last_hit = next as u32;
                 return InternId(next as u32);
@@ -260,8 +260,8 @@ impl Interner {
             let id = (entry - 1) as usize;
             let e = self.entries[id];
             if e.hash == h
-                && (e.end - e.start) as usize == sb.len()
-                && &self.buf.as_bytes()[e.start as usize..e.end as usize] == sb
+                && (e.end - e.start) == sb.len()
+                && &self.buf.as_bytes()[e.start..e.end] == sb
             {
                 self.last_hit = id as u32;
                 return InternId(id as u32);
@@ -269,9 +269,9 @@ impl Interner {
             slot = (slot + 1) & mask;
         }
         let id = self.entries.len() as u32;
-        let start = self.buf.len() as u32;
+        let start = self.buf.len();
         self.buf.push_str(s);
-        let end = self.buf.len() as u32;
+        let end = self.buf.len();
         self.entries.push(InternEntry {
             hash: h,
             start,
@@ -288,11 +288,11 @@ impl Interner {
     #[inline(always)]
     pub fn resolve(&self, id: InternId) -> &str {
         let e = self.entries[id.0 as usize];
-        &self.buf[e.start as usize..e.end as usize]
+        &self.buf[e.start..e.end]
     }
     #[inline]
     pub fn find(&self, s: &str) -> Option<InternId> {
-        if s.is_empty() && !self.entries.is_empty() {
+        if s.is_empty() && self.entries.first().is_some_and(|e| e.start == e.end) {
             return Some(InternId(0));
         }
         let sb = s.as_bytes();
@@ -307,8 +307,8 @@ impl Interner {
             let id = (entry - 1) as usize;
             let e = self.entries[id];
             if e.hash == h
-                && (e.end - e.start) as usize == sb.len()
-                && &self.buf.as_bytes()[e.start as usize..e.end as usize] == sb
+                && (e.end - e.start) == sb.len()
+                && &self.buf.as_bytes()[e.start..e.end] == sb
             {
                 return Some(InternId(id as u32));
             }
@@ -1056,6 +1056,17 @@ impl<T: Clone + PartialEq> Signal<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_after_nonempty_keeps_its_own_id() {
+        let mut interner = Interner::default();
+        let first = interner.get_or_intern("first");
+        assert_eq!(interner.find(""), None);
+        let empty = interner.get_or_intern("");
+        assert_ne!(first, empty);
+        assert_eq!(interner.resolve(empty), "");
+        assert_eq!(interner.find(""), Some(empty));
+    }
 
     #[test]
     fn interner_dedups() {

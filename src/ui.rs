@@ -114,11 +114,11 @@ pub struct Ui<'a, M> {
     focus: &'a mut Option<NodeId>,
     focusables: &'a mut Vec<NodeId>,
     memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
-    loc_counts: &'a mut FastMap<(NodeId, u64, u8), u32>,
-    fmt_buf: &'a mut String,
+    loc_counts: FastMap<(NodeId, u64, u8), u32>,
+    fmt_buf: String,
     memo_hits: &'a mut u64,
     memo_misses: &'a mut u64,
-    stack: &'a mut Vec<UiFrame>,
+    stack: Vec<UiFrame>,
     next_key: Option<u64>,
     next_motion: Option<(u64, crate::anim::Spring)>,
     context: &'a Option<Box<dyn std::any::Any + Send>>,
@@ -137,6 +137,30 @@ fn location_hash(loc: &'static std::panic::Location<'static>) -> u64 {
 
 impl<'a, M> Ui<'a, M> {
     #[allow(clippy::too_many_arguments)] // one context bundle per collaborator; mirrors App fields
+    pub fn new(
+        arena: &'a mut Arena<Node>,
+        interner: &'a mut Interner,
+        prev_rects: &'a FastMap<NodeId, Rect>,
+        input: &'a FrameInput,
+        customs: &'a mut WidgetRegistry,
+        access: &'a mut FastMap<NodeId, AccessInfo>,
+        capture: &'a mut Option<NodeId>,
+        bindings: &'a mut Vec<(NodeId, BoundValue)>,
+        motions: &'a mut Vec<(u64, crate::anim::Spring)>,
+        context: &'a Option<Box<dyn std::any::Any + Send>>,
+        focus: &'a mut Option<NodeId>,
+        focusables: &'a mut Vec<NodeId>,
+        memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
+        memo_hits: &'a mut u64,
+        memo_misses: &'a mut u64,
+        root: usize,
+    ) -> Self {
+        Self::new_pooled(arena, interner, prev_rects, input, customs, access, capture,
+            bindings, motions, context, focus, focusables, memo_templates, FastMap::default(),
+            String::new(), Vec::new(), memo_hits, memo_misses, root)
+    }
+
+    #[allow(clippy::too_many_arguments)] // one context bundle per collaborator; mirrors App fields
     pub(crate) fn new_pooled(
         arena: &'a mut Arena<Node>,
         interner: &'a mut Interner,
@@ -151,9 +175,9 @@ impl<'a, M> Ui<'a, M> {
         focus: &'a mut Option<NodeId>,
         focusables: &'a mut Vec<NodeId>,
         memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
-        loc_counts: &'a mut FastMap<(NodeId, u64, u8), u32>,
-        fmt_buf: &'a mut String,
-        stack: &'a mut Vec<UiFrame>,
+        mut loc_counts: FastMap<(NodeId, u64, u8), u32>,
+        fmt_buf: String,
+        mut stack: Vec<UiFrame>,
         memo_hits: &'a mut u64,
         memo_misses: &'a mut u64,
         root: usize,
@@ -514,8 +538,8 @@ impl<'a, M> Ui<'a, M> {
     #[inline]
     pub fn label_fmt_styled(&mut self, args: std::fmt::Arguments<'_>, style: Style) {
         self.fmt_buf.clear();
-        let _ = std::fmt::write(self.fmt_buf, args);
-        let text_id = self.interner.get_or_intern(self.fmt_buf);
+        std::fmt::write(&mut self.fmt_buf, args).expect("formatting a label into a String failed");
+        let text_id = self.interner.get_or_intern(&self.fmt_buf);
         self.push_node_interned(Kind::Label, text_id, style, 0.0, false);
     }
     #[track_caller]
@@ -1314,14 +1338,17 @@ impl<P: Program> App<P> {
                 &mut self.focus,
                 &mut self.focusables,
                 &mut self.memo_templates,
-                &mut self.loc_counts,
-                &mut self.fmt_buf,
-                &mut self.ui_stack,
+                std::mem::take(&mut self.loc_counts),
+                std::mem::take(&mut self.fmt_buf),
+                std::mem::take(&mut self.ui_stack),
                 &mut self.memo_hits,
                 &mut self.memo_misses,
                 root,
             );
             track_into(&mut self.deps, || P::view(&mut self.model, &mut ui));
+            self.loc_counts = ui.loc_counts;
+            self.fmt_buf = ui.fmt_buf;
+            self.ui_stack = ui.stack;
             (
                 std::mem::take(&mut ui.pending),
                 std::mem::take(&mut ui.force_damage),
@@ -1819,7 +1846,11 @@ impl<P: Program> App<P> {
     // -- queries (hit-testing, automation, tests, screenshots)
     /// All retained nodes containing `p`, topmost (latest paint order) first.
     pub fn hit_test(&self, p: Point) -> Vec<NodeId> {
-        self.hit_index.query(p, &self.retained.rects)
+        if self.hit_index_valid {
+            return self.hit_index.query(p, &self.retained.rects);
+        }
+        self.retained.order.iter().rev().copied()
+            .filter(|id| self.retained.rects.get(id).is_some_and(|r| r.contains(p))).collect()
     }
     pub fn find_rect(&self, text: &str) -> Option<Rect> {
         for &id in self.retained.order.iter().rev() {

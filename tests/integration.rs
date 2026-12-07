@@ -1639,7 +1639,10 @@ fn incremental_arrange_and_scene_patch_match_fresh_render() {
         vp,
     );
     app.frame(&input);
-    // Leaf update (hits incremental arrange + in-place scene patch).
+    assert!(!app.hit_test(Point::new(10.0, 10.0)).is_empty());
+    // Build slot ranges, then change the leaf again to exercise in-place patching.
+    app.model.tick = 21;
+    app.frame(&input);
     app.model.tick = 42;
     let s = app.frame(&input);
     assert!(!s.skipped && s.damage_rects >= 1);
