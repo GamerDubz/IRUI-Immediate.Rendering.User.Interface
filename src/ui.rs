@@ -155,9 +155,27 @@ impl<'a, M> Ui<'a, M> {
         memo_misses: &'a mut u64,
         root: usize,
     ) -> Self {
-        Self::new_pooled(arena, interner, prev_rects, input, customs, access, capture,
-            bindings, motions, context, focus, focusables, memo_templates, FastMap::default(),
-            String::new(), Vec::new(), memo_hits, memo_misses, root)
+        Self::new_pooled(
+            arena,
+            interner,
+            prev_rects,
+            input,
+            customs,
+            access,
+            capture,
+            bindings,
+            motions,
+            context,
+            focus,
+            focusables,
+            memo_templates,
+            FastMap::default(),
+            String::new(),
+            Vec::new(),
+            memo_hits,
+            memo_misses,
+            root,
+        )
     }
 
     #[allow(clippy::too_many_arguments)] // one context bundle per collaborator; mirrors App fields
@@ -1434,8 +1452,8 @@ impl<P: Program> App<P> {
         let misses0 = self.layout_cache.misses;
         let viewport_rect = Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h);
         let mut damage = Damage::default();
-        #[cfg(not(feature = "taffy-layout"))]
-        let used_incremental = if self.customs.is_empty()
+        let used_incremental = if !cfg!(feature = "taffy-layout")
+            && self.customs.is_empty()
             && self.motion_states.is_empty()
             && self.motions_pending.is_empty()
             && !self.prev_slots.is_empty()
@@ -1456,8 +1474,6 @@ impl<P: Program> App<P> {
         } else {
             false
         };
-        #[cfg(feature = "taffy-layout")]
-        let used_incremental = false;
 
         if !used_incremental {
             self.new_rects.clear();
@@ -1768,6 +1784,8 @@ impl<P: Program> App<P> {
             std::mem::swap(&mut self.retained.hashes, &mut self.new_hashes);
             std::mem::swap(&mut self.retained.info, &mut self.new_info);
             std::mem::swap(&mut self.retained.order, &mut self.new_order);
+        }
+        if !cfg!(feature = "taffy-layout") && !used_incremental {
             self.prev_slots.clear();
             let nodes = self.arena.as_slice();
             self.prev_slots.reserve(nodes.len());
@@ -1849,8 +1867,13 @@ impl<P: Program> App<P> {
         if self.hit_index_valid {
             return self.hit_index.query(p, &self.retained.rects);
         }
-        self.retained.order.iter().rev().copied()
-            .filter(|id| self.retained.rects.get(id).is_some_and(|r| r.contains(p))).collect()
+        self.retained
+            .order
+            .iter()
+            .rev()
+            .copied()
+            .filter(|id| self.retained.rects.get(id).is_some_and(|r| r.contains(p)))
+            .collect()
     }
     pub fn find_rect(&self, text: &str) -> Option<Rect> {
         for &id in self.retained.order.iter().rev() {

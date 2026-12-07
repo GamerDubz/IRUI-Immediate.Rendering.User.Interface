@@ -1712,3 +1712,31 @@ fn label_fmt_matches_label_output() {
     assert_eq!(a.scene_texts(), b.scene_texts());
     assert_eq!(a.renderer.fb, b.renderer.fb);
 }
+
+#[test]
+fn direct_ui_constructor_builds_a_label() {
+    let mut arena = Arena::default();
+    let root = arena.alloc(Node::new(ROOT_ID, Kind::Container));
+    let mut interner = Interner::new();
+    Ui::<NoMsg>::new(
+        &mut arena,
+        &mut interner,
+        &Default::default(),
+        &FrameInput::default(),
+        &mut Default::default(),
+        &mut Default::default(),
+        &mut None,
+        &mut vec![],
+        &mut vec![],
+        &None,
+        &mut None,
+        &mut vec![],
+        &mut Default::default(),
+        &mut 0,
+        &mut 0,
+        root,
+    )
+    .label_fmt(format_args!("direct {}", 42));
+    assert_eq!(arena.alive(), 2);
+    assert!(interner.find("direct 42").is_some());
+}

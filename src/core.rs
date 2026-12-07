@@ -242,9 +242,7 @@ impl Interner {
         let next = self.last_hit as usize + 1;
         if next < self.entries.len() {
             let e = self.entries[next];
-            if (e.end - e.start) == sb.len()
-                && &self.buf.as_bytes()[e.start..e.end] == sb
-            {
+            if (e.end - e.start) == sb.len() && &self.buf.as_bytes()[e.start..e.end] == sb {
                 self.last_hit = next as u32;
                 return InternId(next as u32);
             }
