@@ -1,12 +1,12 @@
 [package]
-name = "unui-compare-bench"
+name = "irui-compare-bench"
 version = "0.1.0"
 edition = "2021"
-description = "Head-to-head frame-cost comparison: UNUI vs egui vs Iced, same 60-row program, this machine."
+description = "Head-to-head frame-cost comparison: IRUI vs egui vs Iced, same 60-row program, this machine."
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-unui = { path = ".." }
+irui = { path = ".." }
 egui = "0.38"
 iced_core = "0.14"
 iced_graphics = { version = "0.14", features = ["fira-sans"] }

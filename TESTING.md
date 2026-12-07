@@ -1,4 +1,4 @@
-# TESTING.md — how UNUI is tested
+# TESTING.md — how IRUI is tested
 
 Everything is headless by default: no test opens a window except the
 explicit smoke runs at the bottom. Toolchain:
@@ -41,7 +41,7 @@ GPU proof; it runs in seconds and needs no display interaction.
 ## Windowed smoke run (manual)
 
 ```sh
-UNUI_SMOKE_SECONDS=8 cargo run --release --features window --example windowed
+IRUI_SMOKE_SECONDS=8 cargo run --release --features window --example windowed
 ```
 
 The runner raises the window always-on-top under the smoke deadline and

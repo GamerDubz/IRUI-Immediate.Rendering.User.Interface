@@ -1,4 +1,4 @@
-# CONTRIBUTING.md — developing UNUI
+# CONTRIBUTING.md — developing IRUI
 
 Human counterpart to `AGENTS.md` (the agent-oriented version). Both point at
 `CONVENTIONS.md` for style and `ARCHITECTURE.md` for design; this file only

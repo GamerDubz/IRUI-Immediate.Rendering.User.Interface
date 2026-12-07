@@ -1,6 +1,6 @@
-# AGENTS.md — working on UNUI
+# AGENTS.md — working on IRUI
 
-UNUI is an immediate-mode Rust UI that sleeps when nothing changes and
+IRUI is an immediate-mode Rust UI that sleeps when nothing changes and
 renders on CPU or GPU from one scene. It borrows one idea each from GPUI, CPUI,
 egui, Iced and Slint; it is not compatible with them (see `ARCHITECTURE.md` for how, and `PLAN.md` for where we
 are). Read those two files before changing the core.
@@ -23,7 +23,7 @@ cargo +stable-x86_64-pc-windows-msvc fmt
 
 Examples: `counter`, `dashboard`, `bench` (headless), `gpu_smoke`
 (offscreen GPU proof, needs `--features window`), `windowed` (real window;
-set `UNUI_SMOKE_SECONDS=8` for a self-terminating smoke run).
+set `IRUI_SMOKE_SECONDS=8` for a self-terminating smoke run).
 Comparisons live in the separate `compare-bench/` crate — it has its own
 target dir and lockfile; never add egui/iced/slint deps to the main crate.
 

@@ -1,5 +1,5 @@
 //! Adapter seams so applications written for other Rust UI toolkits — and
-//! future ones — run on UNUI without forking the core.
+//! future ones — run on IRUI without forking the core.
 //!
 //! Three shapes are supported natively because they are the shapes every
 //! Rust GUI framework converges to:
@@ -11,7 +11,7 @@
 //! | Declarative view tree (Xilem): `fn view(state) -> tree`, events handled separately | `ViewProgram` + `ViewProgramApp<T>` below |
 //!
 //! Floem's reactive model maps onto the core types directly: its signals are
-//! UNUI `Signal<T>`s, its custom views are `CustomWidget`s hosted via
+//! IRUI `Signal<T>`s, its custom views are `CustomWidget`s hosted via
 //! `Ui::custom`, and its event handlers are widget-response checks in the view.
 //!
 //! New backends plug into the remaining seams: text shaping via `TextSystem`,
@@ -84,7 +84,7 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
     }
     let mut root_node = accesskit::Node::default();
     root_node.set_role(accesskit::Role::Window);
-    root_node.set_label("UNUI".to_owned());
+    root_node.set_label("IRUI".to_owned());
     root_node.set_bounds(accesskit::Rect {
         x0: 0.0,
         y0: 0.0,
@@ -99,7 +99,7 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
         nodes: pairs,
         tree: Some(accesskit::TreeInfo {
             root: root_id,
-            toolkit_name: Some("unui".to_owned()),
+            toolkit_name: Some("irui".to_owned()),
             toolkit_version: Some(crate::VERSION.to_owned()),
         }),
         focus: focused,
@@ -152,7 +152,7 @@ pub trait ImmediateApp {
     fn ui(&mut self, ui: &mut Ui<'_, NoMsg>);
 }
 
-/// Wrap an `ImmediateApp` as a UNUI `Program` (state = the app itself).
+/// Wrap an `ImmediateApp` as a IRUI `Program` (state = the app itself).
 pub struct Immediate<T>(pub T);
 
 impl<T: ImmediateApp> Program for Immediate<T> {
@@ -166,7 +166,7 @@ impl<T: ImmediateApp> Program for Immediate<T> {
 
 /// Xilem-style declarative application: the view is a pure function of state
 /// returning a widget tree description; events arrive as messages handled by
-/// `event`. UNUI's retained diff plays the role of Xilem's view-tree
+/// `event`. IRUI's retained diff plays the role of Xilem's view-tree
 /// reconciliation (unchanged subtrees keep their layout via the hash cache).
 pub trait ViewProgram {
     type State;
@@ -175,7 +175,7 @@ pub trait ViewProgram {
     fn event(state: &mut Self::State, msg: Self::Msg);
 }
 
-/// Wrap a `ViewProgram` as a UNUI `Program` (state = the app state).
+/// Wrap a `ViewProgram` as a IRUI `Program` (state = the app state).
 pub struct ViewProgramApp<T: ViewProgram>(pub std::marker::PhantomData<T>);
 
 impl<T: ViewProgram> Program for ViewProgramApp<T> {

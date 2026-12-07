@@ -1,6 +1,6 @@
-# ARCHITECTURE.md — UNUI
+# ARCHITECTURE.md — IRUI
 
-UNUI is an immediate-mode UI that sleeps when nothing changes and renders on
+IRUI is an immediate-mode UI that sleeps when nothing changes and renders on
 CPU or GPU from one scene. It takes one idea each from GPUI (retained scene),
 CPUI (CPU rendering), egui (immediate responses), Iced (Elm update) and Slint
 (signals); it does not run apps written for them. This file records how the pieces fit, which parts of the wider Rust GUI
@@ -32,9 +32,9 @@ text; diff correctness (old∪new damage) beats cache cleverness.
 
 ## The three seams (extension points)
 
-Positioning (per `AGENTS.md`): UNUI is an immediate-mode UI that sleeps
+Positioning (per `AGENTS.md`): IRUI is an immediate-mode UI that sleeps
 when nothing changes. It is **not source-compatible** with egui/Iced/
-Slint/Xilem/Floem/GPUI — adapters below convert *code shape* into UNUI's
+Slint/Xilem/Floem/GPUI — adapters below convert *code shape* into IRUI's
 own `Ui`/`Program`; they do not embed foreign toolkits, event loops, focus
 or IME systems, and no such claim should be made for them.
 
@@ -53,7 +53,7 @@ or IME systems, and no such claim should be made for them.
    `GpuDevice` (`NullGpu`, wgpu), windowing = any producer of `FrameInput`
    (`run_windowed` on winit included).
 
-Tooling (CLI/MCP, PLAN M9) is built as the `unui` binary behind the
+Tooling (CLI/MCP, PLAN M9) is built as the `irui` binary behind the
 `mcp` feature; JSON handling is an optional dependency, not part of the
 default library. CLI and MCP share the same headless demo and diagnostics.
 The stdio server is read-only; only the explicit CLI render command exports
@@ -100,7 +100,7 @@ seams above can host it without core changes; it does not mean tested.
 | Source | Seam / path |
 |---|---|
 | Xilem, Masonry (verified: now lives in the Xilem repo; foundational widget tree explicitly designed so immediate/Elm/reactive layers build on top, with a `TestHarness` doing mouse-click + render-snapshot tests — the pattern our `TESTING.md` harness follows), Freya (Dioxus rsx!), Blitz, Snow UI | `ViewProgram` + `CustomWidget`; Freya/Blitz need a component/HTML layer above `Ui`, not core changes |
-| Floem (verified: Lapce team; `RwSignal`/`derived` fine-grained reactivity, view tree built once, Taffy flex/grid, vger/vello wgpu or tiny-skia CPU renderers, CSS-like classes/themes, springs/transitions, element inspector) | `Signal` + `CustomWidget` painted as SDF quads (our wgpu shader already does SDF rounded rects). Key difference: Floem builds its view once and updates reactively; UNUI re-runs the view and skips via structural hash (ADR 0001) — same idle outcome, different execution contract |
+| Floem (verified: Lapce team; `RwSignal`/`derived` fine-grained reactivity, view tree built once, Taffy flex/grid, vger/vello wgpu or tiny-skia CPU renderers, CSS-like classes/themes, springs/transitions, element inspector) | `Signal` + `CustomWidget` painted as SDF quads (our wgpu shader already does SDF rounded rects). Key difference: Floem builds its view once and updates reactively; IRUI re-runs the view and skips via structural hash (ADR 0001) — same idle outcome, different execution contract |
 | libcosmic (Iced fork), Iced widgets (`iced_aw`) | `Program` + custom widgets; theming = `Style` tokens |
 | Kas, Vizia (morphorm layout, AccessKit-first) | `AccessInfo` → `accesskit` adapter; layout solver behind `measure` seam |
 | Cushy, Tessera, Rosin, zgx, rui, Rosace, Teksilo | Same seams; their differentiators (SDF shaders, hot reload, flight recorders) are backend/debugging-layer features (see PLAN) |

@@ -366,7 +366,7 @@ impl WgpuRenderer {
             }
         }
         let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("unui-atlas"),
+            label: Some("irui-atlas"),
             size: wgpu::Extent3d {
                 width: ATLAS_W,
                 height: ATLAS_H,
@@ -419,7 +419,7 @@ impl WgpuRenderer {
             ..Default::default()
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("unui-uniforms"),
+            label: Some("irui-uniforms"),
             size: 8,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -430,7 +430,7 @@ impl WgpuRenderer {
             &[viewport.w.to_le_bytes(), viewport.h.to_le_bytes()].concat(),
         );
         let quad_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("unui-quad"),
+            label: Some("irui-quad"),
             size: 48,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -444,7 +444,7 @@ impl WgpuRenderer {
             queue.write_buffer(&quad_buf, 0, &bytes);
         }
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("unui-bgl"),
+            label: Some("irui-bgl"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -475,7 +475,7 @@ impl WgpuRenderer {
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("unui-bg"),
+            label: Some("irui-bg"),
             layout: &bind_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -493,11 +493,11 @@ impl WgpuRenderer {
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("unui-shader"),
+            label: Some("irui-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("unui-layout"),
+            label: Some("irui-layout"),
             bind_group_layouts: &[Some(&bind_layout)],
             immediate_size: 0,
         });
@@ -539,7 +539,7 @@ impl WgpuRenderer {
             }),
         ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("unui-pipeline"),
+            label: Some("irui-pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -647,7 +647,7 @@ impl WgpuRenderer {
             );
         }
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("unui-atlas-shaped"),
+            label: Some("irui-atlas-shaped"),
             size: wgpu::Extent3d {
                 width: TW,
                 height: TH,
@@ -681,7 +681,7 @@ impl WgpuRenderer {
         );
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
         self.bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("unui-bg-shaped"),
+            label: Some("irui-bg-shaped"),
             layout: &self.bind_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -710,7 +710,7 @@ impl WgpuRenderer {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .map_err(|e| format!("request_adapter failed: {e:?}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("unui-gpu"),
+            label: Some("irui-gpu"),
             required_features: timestamp_if_supported(&adapter),
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::default(),
@@ -727,7 +727,7 @@ impl WgpuRenderer {
             adapter.get_info().name.clone(),
         );
         let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("unui-offscreen"),
+            label: Some("irui-offscreen"),
             size: wgpu::Extent3d {
                 width,
                 height,
@@ -771,7 +771,7 @@ impl WgpuRenderer {
             })
             .unwrap_or(caps.formats[0]);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("unui-gpu"),
+            label: Some("irui-gpu"),
             required_features: timestamp_if_supported(&adapter),
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::default(),
@@ -839,7 +839,7 @@ impl WgpuRenderer {
         if self.vbuf.is_none() || bytes > self.vbuf_cap {
             let cap = (bytes.max(64 * 1024)).next_power_of_two();
             self.vbuf = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("unui-verts"),
+                label: Some("irui-verts"),
                 size: cap,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -863,11 +863,11 @@ impl WgpuRenderer {
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("unui-enc"),
+                label: Some("irui-enc"),
             });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("unui-pass"),
+                label: Some("irui-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
@@ -929,18 +929,18 @@ impl WgpuRenderer {
         }
         if self.query_set.is_none() {
             self.query_set = Some(self.device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("unui-ts"),
+                label: Some("irui-ts"),
                 ty: wgpu::QueryType::Timestamp,
                 count: 2,
             }));
             self.query_buf = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("unui-ts-resolve"),
+                label: Some("irui-ts-resolve"),
                 size: 16,
                 usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }));
             self.query_read_buf = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("unui-ts-readback"),
+                label: Some("irui-ts-readback"),
                 size: 16,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -962,7 +962,7 @@ impl WgpuRenderer {
             let mut enc = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("unui-ts-copy"),
+                    label: Some("irui-ts-copy"),
                 });
             enc.copy_buffer_to_buffer(src, 0, buf, 0, 16);
             self.queue.submit(Some(enc.finish()));
@@ -1007,7 +1007,7 @@ impl WgpuRenderer {
         let (w, h) = (tex.width(), tex.height());
         let row_pitch = (w * 4).div_ceil(256) * 256;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("unui-readback"),
+            label: Some("irui-readback"),
             size: (row_pitch * h) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
@@ -1015,7 +1015,7 @@ impl WgpuRenderer {
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("unui-copy"),
+                label: Some("irui-copy"),
             });
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -1110,10 +1110,10 @@ use winit::window::{Window, WindowAttributes, WindowId};
 /// `Signal::set` from any thread wakes the loop to request a redraw, so idle
 /// apps sleep in `ControlFlow::Wait` instead of spinning view+hash.
 #[derive(Debug)]
-pub struct UnuiWake;
+pub struct IruiWake;
 
-#[deprecated(note = "Use UnuiWake instead")]
-pub use UnuiWake as FusionWake;
+#[deprecated(note = "Use IruiWake instead")]
+pub use IruiWake as FusionWake;
 
 /// Internal event-loop user event: signal wakeups + (optionally) AccessKit
 /// adapter events delivered through the loop proxy.
@@ -1143,7 +1143,7 @@ struct Runner<P: Program> {
     click_edge: bool,
     text: String,
     backspace: bool,
-    /// Set from `UNUI_SMOKE_SECONDS`: exit after this long (smoke runs).
+    /// Set from `IRUI_SMOKE_SECONDS`: exit after this long (smoke runs).
     deadline: Option<std::time::Instant>,
     waker_registered: bool,
     proxy: Option<winit::event_loop::EventLoopProxy<RunnerEvent>>,
@@ -1258,7 +1258,7 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
-                eprintln!("unui: failed to create window: {e}");
+                eprintln!("irui: failed to create window: {e}");
                 event_loop.exit();
                 return;
             }
@@ -1268,7 +1268,7 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
         let surface = match instance.create_surface(window.clone()) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("unui: create_surface failed: {e:?}");
+                eprintln!("irui: create_surface failed: {e:?}");
                 event_loop.exit();
                 return;
             }
@@ -1277,7 +1277,7 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
             Ok(mut r) => {
                 r.resize(Size::new(phys.width as f32, phys.height as f32));
                 println!(
-                    "unui windowed: adapter={:?} surface={}x{} deadline={:?}",
+                    "irui windowed: adapter={:?} surface={}x{} deadline={:?}",
                     r.adapter_name,
                     phys.width,
                     phys.height,
@@ -1286,7 +1286,7 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                 self.renderer = Some(r);
             }
             Err(e) => {
-                eprintln!("unui: wgpu init failed: {e}");
+                eprintln!("irui: wgpu init failed: {e}");
                 event_loop.exit();
                 return;
             }
@@ -1306,7 +1306,7 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                     adapter.update_if_active(move || upd);
                 }
                 self.adapter = Some(adapter);
-                println!("unui windowed: accesskit adapter installed");
+                println!("irui windowed: accesskit adapter installed");
             }
             window.set_visible(true);
         }
@@ -1319,7 +1319,7 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
             }
             if let Some(r) = &mut self.renderer {
                 let n = r.set_text_system(sys.as_ref());
-                println!("unui windowed: shaped atlas installed {n} glyphs");
+                println!("irui windowed: shaped atlas installed {n} glyphs");
             }
         }
         self.request_redraw();
@@ -1509,7 +1509,7 @@ pub fn run_windowed<P: Program>(
         click_edge: false,
         text: String::new(),
         backspace: false,
-        deadline: std::env::var("UNUI_SMOKE_SECONDS")
+        deadline: std::env::var("IRUI_SMOKE_SECONDS")
             .or_else(|_| std::env::var("FUSION_SMOKE_SECONDS"))
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
@@ -1696,7 +1696,7 @@ pub fn run_windowed_cpu<P: Program>(
             let window = match event_loop.create_window(attrs) {
                 Ok(w) => Arc::new(w),
                 Err(e) => {
-                    eprintln!("unui-cpu: create_window failed: {e}");
+                    eprintln!("irui-cpu: create_window failed: {e}");
                     event_loop.exit();
                     return;
                 }
@@ -1705,7 +1705,7 @@ pub fn run_windowed_cpu<P: Program>(
             let context = match softbuffer::Context::new(window.clone()) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("unui-cpu: softbuffer context failed: {e:?}");
+                    eprintln!("irui-cpu: softbuffer context failed: {e:?}");
                     event_loop.exit();
                     return;
                 }
@@ -1713,7 +1713,7 @@ pub fn run_windowed_cpu<P: Program>(
             let mut surface = match softbuffer::Surface::new(&context, window.clone()) {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("unui-cpu: softbuffer surface failed: {e:?}");
+                    eprintln!("irui-cpu: softbuffer surface failed: {e:?}");
                     event_loop.exit();
                     return;
                 }
@@ -1743,7 +1743,7 @@ pub fn run_windowed_cpu<P: Program>(
                         adapter.update_if_active(move || upd);
                     }
                     self.adapter = Some(adapter);
-                    println!("unui windowed-cpu: accesskit adapter installed");
+                    println!("irui windowed-cpu: accesskit adapter installed");
                 }
                 window.set_visible(true);
             }
@@ -1752,7 +1752,7 @@ pub fn run_windowed_cpu<P: Program>(
                 app.set_text_system(std::rc::Rc::new(crate::shaping::CosmicTextSystem::new()));
             }
             println!(
-                "unui windowed-cpu: softbuffer surface={}x{}",
+                "irui windowed-cpu: softbuffer surface={}x{}",
                 phys.width, phys.height
             );
             self.window = Some(window);
@@ -1948,7 +1948,7 @@ pub fn run_windowed_cpu<P: Program>(
         pending_key: None,
         pending_comp: None,
         pending_commit: None,
-        deadline: std::env::var("UNUI_SMOKE_SECONDS")
+        deadline: std::env::var("IRUI_SMOKE_SECONDS")
             .or_else(|_| std::env::var("FUSION_SMOKE_SECONDS"))
             .ok()
             .and_then(|v| v.parse::<f64>().ok())

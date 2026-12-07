@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Repeated release runs of UNUI benches; raw output only, no PERF.md writes.
+# Repeated release runs of IRUI benches; raw output only, no PERF.md writes.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 

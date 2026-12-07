@@ -1,7 +1,7 @@
 //! Dashboard: flex rows/columns, sidebar, cards, slider drag, checkboxes,
 //! text input — one scene, CPU-rasterized (and batchable to wgpu unchanged).
 //! Run: cargo run --release --example dashboard  ->  target/dashboard.ppm
-use unui::*;
+use irui::*;
 
 struct Model {
     volume: f64,
@@ -43,7 +43,7 @@ impl Program for Dash {
                     .gap(8.0)
                     .width(150.0),
                 |ui| {
-                    ui.label_styled("UNUI", Style::default().fg(Color::WHITE).font_size(17.0));
+                    ui.label_styled("IRUI", Style::default().fg(Color::WHITE).font_size(17.0));
                     for (i, name) in ["Overview", "Settings", "About"].iter().enumerate() {
                         let st = if m.page == i as i32 {
                             Style::default().bg(Color::from_hex(0x2e8bff))

@@ -1,10 +1,10 @@
 //! Headless CLI and MCP stdio entry point, enabled by the `mcp` feature.
 
-#[path = "unui/cli.rs"]
+#[path = "irui/cli.rs"]
 mod cli;
-#[path = "unui/demo.rs"]
+#[path = "irui/demo.rs"]
 mod demo;
-#[path = "unui/mcp.rs"]
+#[path = "irui/mcp.rs"]
 mod mcp;
 
 fn main() -> std::process::ExitCode {

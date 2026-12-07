@@ -1727,7 +1727,7 @@ impl<P: Program> TestHarness<P> {
     /// kittest-style access to the live accessibility tree: find a node by
     /// role+label, click it by id, and snapshot the tree as text for
     /// assertions. (The external `kittest` crate targets wgpu/winit apps;
-    /// this harness is the same ergonomics over UNUI's own tree.)
+    /// this harness is the same ergonomics over IRUI's own tree.)
     pub fn access_nodes(&self) -> Vec<AccessNode> {
         self.app.accessibility_tree()
     }

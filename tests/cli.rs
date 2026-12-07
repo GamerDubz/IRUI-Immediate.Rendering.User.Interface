@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn mcp(path: Option<&Path>, lines: &[&str]) -> Vec<Value> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_unui"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_irui"));
     command.arg("mcp");
     if let Some(path) = path {
         command.current_dir(path);
@@ -18,13 +18,13 @@ fn mcp(path: Option<&Path>, lines: &[&str]) -> Vec<Value> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn unui mcp");
+        .expect("spawn irui mcp");
     let mut stdin = child.stdin.take().expect("stdin");
     for line in lines {
         writeln!(stdin, "{line}").expect("write request");
     }
     drop(stdin);
-    let out = child.wait_with_output().expect("wait for unui mcp");
+    let out = child.wait_with_output().expect("wait for irui mcp");
     assert!(
         out.status.success(),
         "{}",
@@ -40,7 +40,7 @@ fn mcp(path: Option<&Path>, lines: &[&str]) -> Vec<Value> {
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#;
 const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
 const LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
-const RENDER: &str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"unui_render","arguments":{"path":"demo.ppm"}}}"#;
+const RENDER: &str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"irui_render","arguments":{"path":"demo.ppm"}}}"#;
 
 #[test]
 fn mcp_stdio_negotiates_and_inspects_without_writing_by_default() {
@@ -51,10 +51,10 @@ fn mcp_stdio_negotiates_and_inspects_without_writing_by_default() {
             INITIALIZE,
             INITIALIZED,
             LIST,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"unui_version","arguments":{}}}"#,
-            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"unui_features"}}"#,
-            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"unui_scene_texts"}}"#,
-            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"unui_inspect"}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"irui_version","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"irui_features"}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"irui_scene_texts"}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"irui_inspect"}}"#,
             RENDER,
         ],
     );
@@ -62,16 +62,16 @@ fn mcp_stdio_negotiates_and_inspects_without_writing_by_default() {
     assert_eq!(responses[0]["error"]["code"], -32002);
     let handshake = &responses[1]["result"];
     assert_eq!(handshake["protocolVersion"], "2025-11-25");
-    assert_eq!(handshake["serverInfo"]["version"], unui::VERSION);
+    assert_eq!(handshake["serverInfo"]["version"], irui::VERSION);
     let tools = responses[2]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 4);
     assert!(tools
         .iter()
         .all(|tool| tool["annotations"]["readOnlyHint"] == true));
-    assert!(tools.iter().all(|tool| tool["name"] != "unui_render"));
+    assert!(tools.iter().all(|tool| tool["name"] != "irui_render"));
     assert_eq!(
         responses[3]["result"]["structuredContent"]["version"],
-        unui::VERSION
+        irui::VERSION
     );
     let features = responses[4]["result"]["structuredContent"]["features"]
         .as_array()
@@ -90,7 +90,7 @@ fn mcp_stdio_negotiates_and_inspects_without_writing_by_default() {
     assert!(responses[7]["error"]["message"]
         .as_str()
         .unwrap()
-        .contains("unui render PATH"));
+        .contains("irui render PATH"));
 }
 
 #[test]
@@ -104,9 +104,9 @@ fn mcp_stdio_handles_malformed_requests_and_preserves_ids() {
             r#"{"jsonrpc":"2.0","id":"a\"b\u00e9","params":{"id":null,"method":"initialize"},"method":"ping"}"#,
             r#"{"jsonrpc":"2.0","id":12,"method":"initialize","params":{}}"#,
             INITIALIZED,
-            r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"unui_scene_texts"}}"#,
-            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"unui_version","arguments":[1]}}"#,
-            r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"unui_version"}}"#,
+            r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"irui_scene_texts"}}"#,
+            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"irui_version","arguments":[1]}}"#,
+            r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"irui_version"}}"#,
             r#"{"jsonrpc":"2.0","id":15,"method":"unknown"}"#,
         ],
     );
@@ -125,7 +125,7 @@ fn mcp_stdio_handles_malformed_requests_and_preserves_ids() {
 struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
-        let name = format!("unui-mcp-test-{}", std::process::id());
+        let name = format!("irui-mcp-test-{}", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::create_dir(&path).expect("new temp directory");
         Self(path)
@@ -141,7 +141,7 @@ impl Drop for TempDir {
 fn mcp_legacy_render_cannot_create_or_replace_files() {
     let dir = TempDir::new();
     std::fs::write(dir.0.join("existing.ppm"), b"keep").unwrap();
-    let existing = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"unui_render","arguments":{"path":"existing.ppm"}}}"#;
+    let existing = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"irui_render","arguments":{"path":"existing.ppm"}}}"#;
     let responses = mcp(Some(&dir.0), &[INITIALIZE, INITIALIZED, RENDER, existing]);
     for response in &responses[1..] {
         assert_eq!(response["error"]["code"], -32602);
@@ -153,7 +153,7 @@ fn mcp_legacy_render_cannot_create_or_replace_files() {
 #[test]
 fn mcp_2025_03_26_handles_batch_requests() {
     let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#;
-    let batch = r#"[{"jsonrpc":"2.0","id":2,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":999}},{"jsonrpc":"2.0","id":"second","method":"tools/call","params":{"name":"unui_version"}}]"#;
+    let batch = r#"[{"jsonrpc":"2.0","id":2,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":999}},{"jsonrpc":"2.0","id":"second","method":"tools/call","params":{"name":"irui_version"}}]"#;
     let notifications_only =
         r#"[{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":999}}]"#;
     let responses = mcp(None, &[initialize, INITIALIZED, batch, notifications_only]);
@@ -167,24 +167,24 @@ fn mcp_2025_03_26_handles_batch_requests() {
 }
 
 #[test]
-fn renamed_mcp_advertises_unui_but_accepts_legacy_read_only_calls() {
+fn renamed_mcp_advertises_irui_but_accepts_legacy_read_only_calls() {
     let replies = mcp(
         None,
         &[
             INITIALIZE,
             INITIALIZED,
             LIST,
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"unui_inspect"}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"irui_inspect"}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fusion_inspect"}}"#,
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fusion_render"}}"#,
         ],
     );
-    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "unui");
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "irui");
     assert!(replies[1]["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .all(|tool| tool["name"].as_str().unwrap().starts_with("unui_")));
+        .all(|tool| tool["name"].as_str().unwrap().starts_with("irui_")));
     assert_eq!(replies[2]["result"], replies[3]["result"]);
     assert_eq!(replies[4]["error"]["code"], -32602);
 }

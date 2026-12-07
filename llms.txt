@@ -1,4 +1,4 @@
-# UNUI — llms.txt
+# IRUI — llms.txt
 
 > Immediate-mode Rust UI that sleeps when nothing changes and renders on
 > CPU or GPU from one scene. Dependency-free core: Elm `Program`, immediate `Ui`, reactive
@@ -31,10 +31,10 @@
 
 ## Machine entry points (for MCP/CI/agents)
 
-Build: `cargo build --release --features mcp --bin unui`.
-CLI: `unui version|features|inspect [--json]`, `unui render [--json] [path]`.
+Build: `cargo build --release --features mcp --bin irui`.
+CLI: `irui version|features|inspect [--json]`, `irui render [--json] [path]`.
 Use `inspect --json` for deterministic built-in demo diagnostics without writes.
-Use `unui mcp` for read-only stdio version, feature and demo scene tools.
+Use `irui mcp` for read-only stdio version, feature and demo scene tools.
 Filesystem exports are CLI-only. Default library builds remain dependency-free.
 This file + AGENTS.md/PLAN.md remain the agent pickup path.
 

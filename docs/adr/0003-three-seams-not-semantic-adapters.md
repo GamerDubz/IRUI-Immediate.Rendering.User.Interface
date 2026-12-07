@@ -20,13 +20,13 @@ emulator:
    Floem maps onto core types (signals, closures, responses).
 2. **Widget** — built-ins plus `CustomWidget { measure, paint, on_event,
    damage_key, accessibility }` hosted via `ui.custom(..)` with pointer
-   capture. Foreign widgets paint into UNUI's scene directly.
+   capture. Foreign widgets paint into IRUI's scene directly.
 3. **Backend** — `TextSystem` (measure/raster), `GpuDevice` (render),
    `FrameInput` producer (windowing; winit runner included).
 
 ## Consequences
 
-- An egui/CPUI-shaped app runs via a ~20-line wrapper but gets UNUI's
+- An egui/CPUI-shaped app runs via a ~20-line wrapper but gets IRUI's
   layout/paint, not egui's — documented, accepted.
 - New frameworks need to fit one seam (usually app shape) to be hostable;
   new renderers/shapers fit backend seams without core changes.

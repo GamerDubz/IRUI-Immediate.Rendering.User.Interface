@@ -1,7 +1,7 @@
-//! Elm (Iced) counter on UNUI: `button_msg` clicks become `Msg`s drained
+//! Elm (Iced) counter on IRUI: `button_msg` clicks become `Msg`s drained
 //! through `update`; the next frame repaints only the damaged label line.
 //! Run: cargo run --release --example counter  ->  target/counter.ppm
-use unui::*;
+use irui::*;
 
 struct Model {
     count: i32,
@@ -32,7 +32,7 @@ impl Program for CounterApp {
                 .grow(1.0),
             |ui| {
                 ui.label_styled(
-                    "UNUI Counter",
+                    "IRUI Counter",
                     Style::default().font_size(20.0).fg(Color::WHITE),
                 );
                 ui.label(&format!("count: {}", m.count));

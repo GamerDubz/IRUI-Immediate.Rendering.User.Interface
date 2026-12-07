@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# UNUI gates, in AGENTS.md order; stops at the first failure.
+# IRUI gates, in AGENTS.md order; stops at the first failure.
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
 

@@ -1,8 +1,8 @@
-# Security policy — UNUI
+# Security policy — IRUI
 
 ## Supported versions
 
-UNUI is pre-1.0 (`0.1.x`). Only the latest commit on the default
+IRUI is pre-1.0 (`0.1.x`). Only the latest commit on the default
 branch receives fixes; older milestone snapshots do not.
 
 ## Reporting a vulnerability

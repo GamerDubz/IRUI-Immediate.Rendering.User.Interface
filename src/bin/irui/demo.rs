@@ -1,5 +1,5 @@
+use irui::{App, FrameInput, Program, Size, Style, Ui};
 use serde_json::{json, Value};
-use unui::{App, FrameInput, Program, Size, Style, Ui};
 
 #[derive(Clone)]
 pub(super) enum Msg {
@@ -31,19 +31,19 @@ pub(super) fn demo_app() -> App<CounterApp> {
 }
 
 pub(super) fn version() -> String {
-    format!("unui {}", unui::VERSION)
+    format!("irui {}", irui::VERSION)
 }
 
 pub(super) fn features() -> String {
-    unui::compiled_features().join(", ")
+    irui::compiled_features().join(", ")
 }
 
 pub(super) fn version_json() -> Value {
-    json!({"name": "unui", "version": unui::VERSION})
+    json!({"name": "irui", "version": irui::VERSION})
 }
 
 pub(super) fn features_json() -> Value {
-    json!({"features": unui::compiled_features()})
+    json!({"features": irui::compiled_features()})
 }
 
 pub(super) fn scene_texts(app: &App<CounterApp>) -> String {

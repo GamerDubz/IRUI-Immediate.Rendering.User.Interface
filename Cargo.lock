@@ -1407,6 +1407,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "irui"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "accesskit_winit",
+ "arboard",
+ "cosmic-text",
+ "kurbo",
+ "parley",
+ "pollster",
+ "rfd",
+ "ropey",
+ "serde_json",
+ "softbuffer",
+ "taffy",
+ "tiny-skia 0.12.0",
+ "ui-events",
+ "ui-events-winit",
+ "vello",
+ "vello_cpu",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3314,31 +3339,6 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
-
-[[package]]
-name = "unui"
-version = "0.1.0"
-dependencies = [
- "accesskit",
- "accesskit_winit",
- "arboard",
- "cosmic-text",
- "kurbo",
- "parley",
- "pollster",
- "rfd",
- "ropey",
- "serde_json",
- "softbuffer",
- "taffy",
- "tiny-skia 0.12.0",
- "ui-events",
- "ui-events-winit",
- "vello",
- "vello_cpu",
- "wgpu",
- "winit",
-]
 
 [[package]]
 name = "utf8_iter"

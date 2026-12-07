@@ -16,8 +16,8 @@ on a decision nobody had recorded.
 
 ## Decision
 
-The exclusions are rescoped to `unui-core` — today the
-dependency-free default build, tomorrow `crates/unui-core`
+The exclusions are rescoped to `irui-core` — today the
+dependency-free default build, tomorrow `crates/irui-core`
 (`no_std` + `alloc`, ROADMAP P1.2):
 
 - **In the core, still rejected:** WebView stacks, HTML/CSS DOM engines,
