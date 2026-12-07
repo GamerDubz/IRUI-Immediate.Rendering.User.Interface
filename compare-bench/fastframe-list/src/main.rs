@@ -81,7 +81,7 @@ fn main() {
             )),
             ..Default::default()
         };
-        let output = ctx.run_ui(raw, |ui| {
+        let mut output = ctx.run_ui(raw, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut built = 0;
             fastframe_ui::VirtualList::new(ROWS)
@@ -103,6 +103,8 @@ fn main() {
                 });
             assert_eq!(built, VISIBLE);
         });
+        // The benchmark discards renderer output, including texture uploads.
+        output.textures_delta.clear();
         std::hint::black_box(output.shapes);
     };
 
