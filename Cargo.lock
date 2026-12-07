@@ -1485,7 +1485,6 @@ dependencies = [
 name = "irui-backend-os"
 version = "0.1.0"
 dependencies = [
- "irui-backend-web",
  "irui-core",
  "windows",
 ]
