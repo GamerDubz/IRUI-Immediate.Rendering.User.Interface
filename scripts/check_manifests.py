@@ -42,14 +42,20 @@ def violations(path: Path, manifest: dict, members: set[Path], shared: dict) -> 
             resolved = resolved if isinstance(resolved, dict) else {}
             crate = resolved.get("package", name)
             location = f"{relative_path} [{table}] {name}"
+            local_path = resolved.get("path")
+            dependency_dir = None
+            if isinstance(local_path, str):
+                base = ROOT if spec.get("workspace") else path.parent
+                dependency_dir = (base / local_path).resolve()
+                if (dependency_dir != ROOT and dependency_dir.is_relative_to(ROOT)
+                        and dependency_dir not in members):
+                    errors.append(f"{location}: list in-tree path dependencies in workspace.members")
             if path == CORE:
                 errors.append(f"{location}: irui-core is dependency-free")
             if crate in FORBIDDEN_CRATES:
                 errors.append(f"{location}: {crate} belongs in compare-bench/")
-            if path == FACADE and is_runtime and not spec.get("optional"):
-                local_path = resolved.get("path")
-                if not local_path or (ROOT / local_path).resolve() not in members:
-                    errors.append(f"{location}: facade runtime dependencies outside the workspace must be optional")
+            if path == FACADE and is_runtime and not spec.get("optional") and dependency_dir not in members:
+                errors.append(f"{location}: facade runtime dependencies outside the workspace must be optional")
     return errors
 
 

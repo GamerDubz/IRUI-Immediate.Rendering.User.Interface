@@ -6,6 +6,7 @@ toolchain on Windows. Install both cross-check targets for that toolchain:
 
 Run `python scripts/check.py` from the repository root. The same command
 runs in CI. [Testing](TESTING.md) covers the headless harness and smoke runs.
+List in-tree path dependencies in the root manifest's `workspace.members`.
 
 For a bug report, include a small reproduction, expected and actual
 behavior, and enabled Cargo features. A headless screenshot from

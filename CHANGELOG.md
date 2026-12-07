@@ -20,6 +20,8 @@ milestone labels (M0–M9) match `PLAN.md`.
 - IME preedit and commits follow the focused text field when click or Tab
   changes focus in the same frame. Multiline text areas display composition
   before it is committed.
+- Clicking a button that became disabled since the last frame preserves the
+  current keyboard focus.
 
 - `Color::lerp_oklch` from or to a grey (white, black, any neutral) no longer
   swings through an unrelated hue: white→blue passed through green and

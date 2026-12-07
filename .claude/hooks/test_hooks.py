@@ -59,6 +59,15 @@ def main() -> None:
         "content": backend.read_text(encoding="utf-8")
         + '\n[target.\'cfg(windows)\'.dependencies]\nui = { package = "eframe", version = "1" }\n',
     }) == 2
+    implicit_member = run("guard_dependencies.py", {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": str(backend),
+            "content": backend.read_text(encoding="utf-8")
+            + '\n[target.\'cfg(windows)\'.dev-dependencies]\nhelper = { path = "../helper" }\n',
+        },
+    })
+    assert implicit_member.returncode == 2 and "workspace.members" in implicit_member.stderr
     assert guard("Edit", {"file_path": str(ROOT / "Cargo.lock"), "old_string": "a", "new_string": "b"}) == 2
     assert guard("Edit", {"file_path": str(ROOT / "compare-bench" / "Cargo.toml"), "old_string": "a", "new_string": "egui = \"1\""}) == 0
     assert guard("Write", {"file_path": str(ROOT / "README.md"), "content": "egui = \"1\""}) == 0

@@ -118,6 +118,7 @@ pub struct Ui<'a, M> {
     bindings: &'a mut Vec<(NodeId, BoundValue)>,
     motions: &'a mut Vec<(u64, irui_core::anim::Spring)>,
     focus: &'a mut Option<NodeId>,
+    focus_target: Option<NodeId>,
     focusables: &'a mut Vec<NodeId>,
     focused_button: Option<usize>,
     memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
@@ -210,7 +211,8 @@ impl<'a, M> Ui<'a, M> {
         memo_misses: &'a mut u64,
         root: usize,
     ) -> Self {
-        // Resolve before the first widget can consume this frame's input.
+        // Route input to the candidate immediately, but keep the previous
+        // focus until the candidate registers as focusable in this view.
         let clicked = input
             .mouse
             .filter(|_| input.click_edge)
@@ -221,8 +223,8 @@ impl<'a, M> Ui<'a, M> {
                         .is_some_and(|rect| rect.contains(pointer))
                 })
             });
-        if let Some(id) = clicked {
-            *focus = Some(id);
+        let focus_target = if let Some(id) = clicked {
+            Some(id)
         } else if matches!(input.key, Some(KeyAction::Tab | KeyAction::BackTab))
             && !focusables.is_empty()
         {
@@ -234,8 +236,10 @@ impl<'a, M> Ui<'a, M> {
                 (Some(KeyAction::BackTab), Some(index)) => (index + count - 1) % count,
                 _ => count - 1,
             };
-            *focus = Some(focusables[next]);
-        }
+            Some(focusables[next])
+        } else {
+            *focus
+        };
         focusables.clear();
         if !loc_counts.is_empty() {
             loc_counts.clear();
@@ -256,6 +260,7 @@ impl<'a, M> Ui<'a, M> {
             next_motion: None,
             context,
             focus,
+            focus_target,
             focusables,
             focused_button: None,
             memo_templates,
@@ -313,11 +318,12 @@ impl<'a, M> Ui<'a, M> {
 
     /// The first focusable widget takes focus when there is no previous owner.
     fn focus_register(&mut self, id: NodeId) -> bool {
-        if self.focus.is_none() {
+        let focused = *self.focus_target.get_or_insert(id) == id;
+        if focused {
             *self.focus = Some(id);
         }
         self.focusables.push(id);
-        *self.focus == Some(id)
+        focused
     }
 
     /// Memoized subtree: when `inputs` is unchanged since the last build
@@ -644,9 +650,9 @@ impl<'a, M> Ui<'a, M> {
         if !enabled {
             return false;
         }
-        let key_target = *self.focus == Some(id);
+        let key_target = self.focus_target == Some(id);
         let focused = keyboard && self.focus_register(id);
-        if focused {
+        if keyboard && *self.focus == Some(id) {
             self.focused_button = Some(idx);
         }
         self.activated(id)
