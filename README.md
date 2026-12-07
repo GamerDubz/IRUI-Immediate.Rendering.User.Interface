@@ -186,6 +186,24 @@ GPU path, Elm loop and reactive signals CPUI does not have — while CPUI ships
 real text shaping (HarfRust/Skrifa/Zeno) and 40+ widgets that IRUI plugs
 into through the same seams (see *Extending*).
 
+## Component gallery
+
+Run `cargo run --locked --features window,clipboard --example gallery` for a
+native preview with **Copy Rust snippets**. If the clipboard is unavailable,
+copy the snippets from the [example source](examples/gallery.rs). For a headless
+preview, run `cargo run --locked --example gallery` to write `target/gallery.ppm`.
+
+The gallery shows focusable inputs, a disabled-to-enabled Save button, and a
+100,000-row list that builds only the four visible editors. Wheel over the rows
+to scroll in whole-row steps, or Tab to Earlier/Later and press Enter or Space.
+Edit a row, then swap pairs: the note and keyboard focus follow the item's stable
+ID while it stays visible. Scroll away and back to see the edit persist.
+This example doesn't add a general scroll-view API.
+
+The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/)
+without pulling egui into IRUI. The standalone [Fastframe comparison](compare-bench/fastframe-list/)
+measures fixed-viewport updates without adding a core dependency.
+
 ## Examples & tests
 
 ```sh
@@ -213,10 +231,15 @@ Behind the `window` feature (`crates/irui-backend-gpu/src/`), IRUI ships a real 
   `App::frame_with` and requests redraws only on input. Coordinates are
   physical pixels.
 - **GPU**: `WgpuRenderer` implements `GpuDevice` over wgpu — rects are
-  SDF-rounded quads, text samples a glyph atlas built from the 5×7 font,
-  borders/images are quads, and sRGB targets get linearized vertex colours so
-  GPU bytes match the CPU renderer exactly. It renders to a surface *or* to an
-  offscreen texture with readback (`read_offscreen`).
+  SDF-rounded quads, text uses the 5×7 bitmap atlas by default, and borders
+  and images use quads. It renders to a surface or to an offscreen texture
+  with readback (`read_offscreen`).
+- **Unicode glyphs**: enable `window,shaped-text` to rasterize glyph masks from
+  installed fonts on demand. The GPU atlas has a fixed budget and retains a
+  bitmap fallback for glyphs it cannot fit or resolve. This improves Unicode
+  coverage; it does not add full text-run shaping or color emoji rendering.
+  Custom window hosts can share their `Rc<dyn TextSystem>` with
+  `WgpuRenderer::set_dynamic_text_system`.
 
 Verified on a GTX 1070 by `gpu_smoke`: the dashboard scene rendered offscreen
 matches the CPU framebuffer pixel-for-pixel at sampled points (background
@@ -307,9 +330,10 @@ accident):
   (cosmic-text, HarfRust/Skrifa as in CPUI, DirectWrite) plugs in behind the
   `TextSystem` trait and a glyph-atlas texture; bidi/emoji/wrapping are not
   handled by the built-in path.
-- No scroll views, clipping stacks, or IME yet (virtual lists cover the
-  100k-row scrolling case; built-in widgets expose no accessibility tree yet,
-  custom widgets can via `accessibility()`). Text does not wrap: an over-long
+- No general scroll-view or clipping stack. The gallery scrolls fixed-height
+  rows in whole-row steps. Built-in controls have a basic accessibility tree,
+  with an optional native AccessKit bridge. Custom widgets can add semantics
+  via `accessibility()`. Text does not wrap: an over-long
   label overflows its rect instead of growing taller, which limits how
   growth-driven reflow shows up for text (height-driven reflow from padding/
   font-size/explicit heights does propagate through damage).

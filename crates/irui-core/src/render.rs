@@ -3,7 +3,9 @@
 //! Damaged regions only are repainted; everything else keeps its pixels.
 
 use crate::core::*;
-use crate::geom::{ceilf, roundf};
+use crate::geom::ceilf;
+#[cfg(feature = "std")]
+use crate::geom::floorf;
 use crate::tree::Damage;
 use alloc::vec::Vec;
 #[cfg(feature = "std")]
@@ -11,7 +13,7 @@ use std::io::Write;
 
 // ---------------------------------------------------------------- scene
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextItem {
     pub origin: Point,
     pub text: InternId,
@@ -44,6 +46,90 @@ impl DisplayItem {
     }
 }
 
+// Layout tracks advances, not the pixels a shaped glyph can touch. Keep the
+// ink from the last paint so a narrower replacement also clears old overhang.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct InkDamage {
+    previous: Vec<(TextItem, Rect)>,
+    next: Vec<(TextItem, Rect)>,
+    runs: FastMap<(InternId, u32), Rect>,
+}
+
+impl InkDamage {
+    #[doc(hidden)]
+    pub fn update(
+        &mut self,
+        items: &[DisplayItem],
+        interner: &Interner,
+        sys: &dyn TextSystem,
+        damage: &mut Damage,
+    ) {
+        self.next.clear();
+        for text in items.iter().filter_map(|item| match item {
+            DisplayItem::Text(t) => Some(t),
+            _ => None,
+        }) {
+            let previous = self.previous.get(self.next.len());
+            let rect = if let Some((_, rect)) = previous.filter(|(old, _)| old == text) {
+                *rect
+            } else {
+                if let Some((_, old)) = previous {
+                    damage.add(*old);
+                }
+                let key = (text.text, text.size.to_bits());
+                let ink = if let Some(&ink) = self.runs.get(&key) {
+                    ink
+                } else {
+                    let ink = shaped_ink(interner.resolve(text.text), text.size, sys);
+                    if self.runs.len() == 1024 {
+                        self.runs.clear();
+                    }
+                    self.runs.insert(key, ink);
+                    ink
+                };
+                let rect = if ink.is_empty() {
+                    Rect::EMPTY
+                } else {
+                    // Preserve whole-pixel coverage if adding the run origin
+                    // rounds differently from accumulation at paint time.
+                    Rect::new(ink.x + text.origin.x, ink.y + text.origin.y, ink.w, ink.h)
+                        .inflate(1.0)
+                };
+                damage.add(rect);
+                rect
+            };
+            self.next.push((*text, rect));
+        }
+        for (_, rect) in self.previous.iter().skip(self.next.len()) {
+            damage.add(*rect);
+        }
+        core::mem::swap(&mut self.previous, &mut self.next);
+    }
+}
+
+fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem) -> Rect {
+    let mut bounds = Rect::EMPTY;
+    let mut x = 0.0;
+    let baseline = size * 0.9;
+    for ch in visual_order(text).chars() {
+        if let Some(g) = sys.glyph(ch, size) {
+            bounds = bounds.union(Rect::new(
+                x + g.left as f32,
+                baseline - g.top as f32,
+                g.width as f32,
+                g.height as f32,
+            ));
+            x += g.advance;
+        } else {
+            let advance = char_advance(ch, size);
+            bounds = bounds.union(Rect::new(x, 0.0, advance, size * 1.25));
+            x += advance;
+        }
+    }
+    bounds
+}
+
 // ---------------------------------------------------------------- batching
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +146,8 @@ pub struct Batch {
     pub end: usize,
 }
 
-fn batch_key(item: &DisplayItem) -> (BatchKind, u64) {
+#[inline]
+pub(crate) fn batch_key(item: &DisplayItem) -> (BatchKind, u64) {
     match item {
         DisplayItem::Rect { color, radius, .. } => (
             BatchKind::Rect,
@@ -74,10 +161,37 @@ fn batch_key(item: &DisplayItem) -> (BatchKind, u64) {
     }
 }
 
-/// Group *consecutive* same-material items (painter's order is preserved, so
-/// overlapping correctness never depends on the batcher).
-pub fn batch(items: &[DisplayItem]) -> Vec<Batch> {
-    let mut out: Vec<Batch> = Vec::new();
+#[doc(hidden)]
+pub const SCENE_CHUNK_SIZE: usize = 64;
+
+#[inline]
+#[doc(hidden)]
+pub fn item_y_span(item: &DisplayItem) -> (f32, f32) {
+    match item {
+        DisplayItem::Rect { rect, .. } | DisplayItem::Image { rect, .. } => (rect.y, rect.bottom()),
+        DisplayItem::Text(t) => (t.origin.y, t.origin.y + t.size * 1.25),
+    }
+}
+
+#[doc(hidden)]
+pub fn build_scene_chunk_y(items: &[DisplayItem], out: &mut Vec<(f32, f32)>) {
+    out.clear();
+    for chunk in items.chunks(SCENE_CHUNK_SIZE) {
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for item in chunk {
+            let (y0, y1) = item_y_span(item);
+            min_y = min_y.min(y0);
+            max_y = max_y.max(y1);
+        }
+        out.push((min_y, max_y));
+    }
+}
+
+/// Group *consecutive* same-material items into `out` (reusing its capacity).
+#[inline]
+pub fn batch_into(items: &[DisplayItem], out: &mut Vec<Batch>) {
+    out.clear();
     for (i, item) in items.iter().enumerate() {
         let (kind, key) = batch_key(item);
         match out.last_mut() {
@@ -90,6 +204,13 @@ pub fn batch(items: &[DisplayItem]) -> Vec<Batch> {
             }),
         }
     }
+}
+
+/// Group *consecutive* same-material items (painter's order is preserved, so
+/// overlapping correctness never depends on the batcher).
+pub fn batch(items: &[DisplayItem]) -> Vec<Batch> {
+    let mut out: Vec<Batch> = Vec::new();
+    batch_into(items, &mut out);
     out
 }
 
@@ -144,6 +265,7 @@ impl CpuRenderer {
     pub fn pixel(&self, x: u32, y: u32) -> Color {
         Color::from_argb(self.fb[(y * self.w + x) as usize])
     }
+    #[inline(always)]
     fn blend(dst: u32, src: Color) -> u32 {
         if src.a == 255 {
             return src.to_argb();
@@ -151,16 +273,15 @@ impl CpuRenderer {
         if src.a == 0 {
             return dst;
         }
-        let d = Color::from_argb(dst);
-        let a = src.a as f32 / 255.0;
-        let c = |s: u8, dd: u8| roundf(s as f32 * a + dd as f32 * (1.0 - a)) as u8;
-        Color {
-            r: c(src.r, d.r),
-            g: c(src.g, d.g),
-            b: c(src.b, d.b),
-            a: 255,
-        }
-        .to_argb()
+        let a = src.a as u32;
+        let inv = 255 - a;
+        let dr = (dst >> 16) & 0xff;
+        let dg = (dst >> 8) & 0xff;
+        let db = dst & 0xff;
+        let r = (src.r as u32 * a + dr * inv + 127) / 255;
+        let g = (src.g as u32 * a + dg * inv + 127) / 255;
+        let b = (src.b as u32 * a + db * inv + 127) / 255;
+        0xff00_0000 | (r << 16) | (g << 8) | b
     }
 
     fn fill(&mut self, rect: Rect, color: Color, radius: f32, border: Option<Color>, clip: Rect) {
@@ -175,14 +296,89 @@ impl CpuRenderer {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
+        let stride = self.w as usize;
         if radius <= 0.0 && border.is_none() && color.a == 255 {
             let value = color.to_argb();
-            let stride = self.w as usize;
             for y in y0 as usize..y1 as usize {
                 let row = y * stride;
                 self.fb[row + x0 as usize..row + x1 as usize].fill(value);
             }
             self.pixels_written += (x1 - x0) as u64 * (y1 - y0) as u64;
+            return;
+        }
+        #[cfg(feature = "std")]
+        if radius > 0.0 && border.is_none() && color.a == 255 {
+            let rad = radius.min(rect.w / 2.0).min(rect.h / 2.0);
+            if rad <= 0.0 {
+                let value = color.to_argb();
+                for y in y0 as usize..y1 as usize {
+                    let row = y * stride;
+                    self.fb[row + x0 as usize..row + x1 as usize].fill(value);
+                }
+                self.pixels_written += (x1 - x0) as u64 * (y1 - y0) as u64;
+                return;
+            }
+            let value = color.to_argb();
+            let lo_x = rect.x + rad;
+            let hi_x = (rect.right() - rad).max(lo_x);
+            let lo_y = rect.y + rad;
+            let hi_y = (rect.bottom() - rad).max(lo_y);
+            let r2 = rad * rad;
+            let mut written = 0u64;
+            for y in y0..y1 {
+                let py = y as f32 + 0.5;
+                let cy = py.max(lo_y).min(hi_y);
+                let dy = py - cy;
+                let dy2 = dy * dy;
+                let rem = r2 - dy2;
+                if rem < 0.0 {
+                    continue;
+                }
+                let max_dx = rem.sqrt();
+                let mut sx0 = (ceilf(lo_x - max_dx - 0.5) as i32).max(x0);
+                let mut sx1 = (floorf(hi_x + max_dx - 0.5) as i32 + 1).min(x1);
+                // Exact boundary verification against dx*dx + dy*dy <= r*r.
+                while sx0 > x0 {
+                    let px = (sx0 - 1) as f32 + 0.5;
+                    let dx = px - px.max(lo_x).min(hi_x);
+                    if dx * dx + dy2 <= r2 {
+                        sx0 -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                while sx0 < sx1 {
+                    let px = sx0 as f32 + 0.5;
+                    let dx = px - px.max(lo_x).min(hi_x);
+                    if dx * dx + dy2 <= r2 {
+                        break;
+                    }
+                    sx0 += 1;
+                }
+                while sx1 < x1 {
+                    let px = sx1 as f32 + 0.5;
+                    let dx = px - px.max(lo_x).min(hi_x);
+                    if dx * dx + dy2 <= r2 {
+                        sx1 += 1;
+                    } else {
+                        break;
+                    }
+                }
+                while sx1 > sx0 {
+                    let px = (sx1 - 1) as f32 + 0.5;
+                    let dx = px - px.max(lo_x).min(hi_x);
+                    if dx * dx + dy2 <= r2 {
+                        break;
+                    }
+                    sx1 -= 1;
+                }
+                if sx0 < sx1 {
+                    let row = y as usize * stride;
+                    self.fb[row + sx0 as usize..row + sx1 as usize].fill(value);
+                    written += (sx1 - sx0) as u64;
+                }
+            }
+            self.pixels_written += written;
             return;
         }
         for y in y0..y1 {
@@ -215,47 +411,149 @@ impl CpuRenderer {
         damage: &Damage,
         sys: Option<&dyn TextSystem>,
     ) {
+        self.render_with_chunks(items, interner, damage, sys, None);
+    }
+
+    #[doc(hidden)]
+    pub fn render_with_chunks(
+        &mut self,
+        items: &[DisplayItem],
+        interner: &Interner,
+        damage: &Damage,
+        sys: Option<&dyn TextSystem>,
+        chunk_y: Option<&[(f32, f32)]>,
+    ) {
         if damage.is_empty() {
             return;
         }
         let fb_rect = Rect::new(0.0, 0.0, self.w as f32, self.h as f32);
+        // Chunk bounds are only valid for bitmap text (shaped glyphs may overhang).
+        let chunks = if sys.is_none() { chunk_y } else { None };
         for &dr in &damage.rects {
             let clip = dr.intersect(fb_rect);
             if clip.is_empty() {
                 continue;
             }
-            self.fill(clip, self.clear, 0.0, None, clip);
+            // If an early opaque, unrounded, borderless rect covers the entire
+            // clip (before any partially-covering item), clearing `clip` first
+            // would be immediately overwritten — skip the redundant fill.
+            let mut covered = false;
             for item in items {
-                if item.bounds().intersect(clip).is_empty() && !matches!(item, DisplayItem::Text(_))
-                {
-                    continue;
-                }
-                self.items_painted += 1;
                 match item {
                     DisplayItem::Rect {
                         rect,
                         color,
                         radius,
                         border,
-                    } => self.fill(*rect, *color, *radius, *border, clip),
-                    DisplayItem::Text(t) => self.draw_text(t, interner, clip, sys),
-                    DisplayItem::Image { rect, path, radius } => {
-                        let s = interner.resolve(*path);
-                        let h = fnv1a(0x811c_9dc5, s.as_bytes());
-                        let tint = Color::rgb(
-                            60 + (h % 140) as u8,
-                            60 + ((h >> 8) % 140) as u8,
-                            60 + ((h >> 16) % 140) as u8,
-                        );
-                        self.fill(
-                            *rect,
-                            tint,
-                            *radius,
-                            Some(Color::WHITE.with_alpha(80)),
-                            clip,
-                        );
+                    } => {
+                        if rect.intersect(clip).is_empty() {
+                            continue;
+                        }
+                        if color.a == 255
+                            && *radius <= 0.0
+                            && border.is_none()
+                            && rect.x <= clip.x
+                            && rect.y <= clip.y
+                            && rect.right() >= clip.right()
+                            && rect.bottom() >= clip.bottom()
+                        {
+                            covered = true;
+                        }
+                        break;
+                    }
+                    DisplayItem::Text(t) => {
+                        if sys.is_none()
+                            && t.size > 0.0
+                            && (t.origin.y >= clip.bottom()
+                                || t.origin.y + t.size * 1.25 <= clip.y
+                                || t.origin.x >= clip.right())
+                        {
+                            continue;
+                        }
+                        break;
+                    }
+                    DisplayItem::Image { rect, .. } => {
+                        if rect.intersect(clip).is_empty() {
+                            continue;
+                        }
+                        break;
                     }
                 }
+            }
+            if !covered {
+                self.fill(clip, self.clear, 0.0, None, clip);
+            }
+            if let Some(cy) = chunks {
+                for (ci, &(min_y, max_y)) in cy.iter().enumerate() {
+                    if max_y <= clip.y || min_y >= clip.bottom() {
+                        continue;
+                    }
+                    let start = ci * SCENE_CHUNK_SIZE;
+                    let end = (start + SCENE_CHUNK_SIZE).min(items.len());
+                    for item in &items[start..end] {
+                        self.paint_item(item, interner, clip, sys);
+                    }
+                }
+            } else {
+                for item in items {
+                    self.paint_item(item, interner, clip, sys);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn paint_item(
+        &mut self,
+        item: &DisplayItem,
+        interner: &Interner,
+        clip: Rect,
+        sys: Option<&dyn TextSystem>,
+    ) {
+        match item {
+            DisplayItem::Rect {
+                rect,
+                color,
+                radius,
+                border,
+            } => {
+                if rect.intersect(clip).is_empty() {
+                    return;
+                }
+                self.items_painted += 1;
+                self.fill(*rect, *color, *radius, *border, clip);
+            }
+            DisplayItem::Text(t) => {
+                if sys.is_none()
+                    && t.size > 0.0
+                    && (t.origin.y >= clip.bottom()
+                        || t.origin.y + t.size * 1.25 <= clip.y
+                        || t.origin.x >= clip.right())
+                {
+                    return;
+                }
+                self.items_painted += 1;
+                self.draw_text(t, interner, clip, sys);
+            }
+            DisplayItem::Image { rect, path, radius } => {
+                if rect.intersect(clip).is_empty() {
+                    return;
+                }
+                self.items_painted += 1;
+                let s = interner.resolve(*path);
+                let h = fnv1a(0x811c_9dc5, s.as_bytes());
+                let tint = Color::rgb(
+                    60 + (h % 140) as u8,
+                    60 + ((h >> 8) % 140) as u8,
+                    60 + ((h >> 16) % 140) as u8,
+                );
+                self.fill(
+                    *rect,
+                    tint,
+                    *radius,
+                    Some(Color::WHITE.with_alpha(80)),
+                    clip,
+                );
             }
         }
     }
@@ -286,6 +584,95 @@ impl CpuRenderer {
         let visual = visual_order(s);
         let mut x = t.origin.x;
         let baseline = t.origin.y + t.size * 0.9;
+        if sys.is_none() && t.color.a == 255 {
+            // Fast inline 5x7 bitmap text rasterizer (opaque): precompute row
+            // pixel spans once per TextItem and cull characters horizontally.
+            let value = t.color.to_argb();
+            let stride = self.w as usize;
+            let fb_w = self.w as i32;
+            let fb_h = self.h as i32;
+            let dot_h = row_h * 0.85;
+            let mut row_spans = [(0i32, 0i32); 7];
+            for (row, span) in row_spans.iter_mut().enumerate() {
+                let ry = t.origin.y + row as f32 * row_h;
+                let ry_end = ry + dot_h;
+                let cy0 = ry.max(clip.y);
+                let cy1 = ry_end.min(clip.bottom());
+                if cy1 > cy0 {
+                    let py0 = cy0.max(0.0) as i32;
+                    let py1 = (ceilf(cy1) as i32).min(fb_h);
+                    *span = (py0, py1);
+                }
+            }
+            let clip_l = clip.x;
+            let clip_r = clip.right();
+            let ascii_adv = t.size * 0.6;
+            let ascii_cell_w = ascii_adv / 5.0;
+            let ascii_dot_w = ascii_cell_w * 0.85;
+            let mut written = 0u64;
+            for ch in visual.chars() {
+                if x >= clip_r {
+                    break;
+                }
+                if (' '..='~').contains(&ch) {
+                    if x + ascii_adv <= clip_l {
+                        x += ascii_adv;
+                        continue;
+                    }
+                    if ch != ' ' {
+                        let glyph = FONT5X7[(ch as usize) - 32];
+                        let mut col_spans = [(0usize, 0usize); 5];
+                        for (col, span) in col_spans.iter_mut().enumerate() {
+                            let rx = x + col as f32 * ascii_cell_w;
+                            let cx0 = rx.max(clip_l);
+                            let cx1 = (rx + ascii_dot_w).min(clip_r);
+                            if cx1 > cx0 {
+                                let px0 = cx0.max(0.0) as i32;
+                                let px1 = (ceilf(cx1) as i32).min(fb_w);
+                                if px0 < px1 {
+                                    *span = (px0 as usize, px1 as usize);
+                                }
+                            }
+                        }
+                        for (row, &bits) in glyph.iter().enumerate() {
+                            if bits == 0 {
+                                continue;
+                            }
+                            let (py0, py1) = row_spans[row];
+                            if py0 >= py1 {
+                                continue;
+                            }
+                            for (col, &(px0, px1)) in col_spans.iter().enumerate() {
+                                if bits & (1u8 << (4 - col)) != 0 && px0 < px1 {
+                                    for py in py0 as usize..py1 as usize {
+                                        let off = py * stride;
+                                        for px in px0..px1 {
+                                            self.fb[off + px] = value;
+                                        }
+                                    }
+                                    written += (px1 - px0) as u64 * (py1 - py0) as u64;
+                                }
+                            }
+                        }
+                    }
+                    x += ascii_adv;
+                } else {
+                    let adv = char_advance(ch, t.size);
+                    if x + adv > clip_l {
+                        self.fill(
+                            Rect::new(x, t.origin.y + row_h, adv * 0.8, line_h - 2.0 * row_h),
+                            t.color,
+                            0.0,
+                            Some(t.color),
+                            clip,
+                        );
+                    }
+                    x += adv;
+                }
+            }
+            self.pixels_written += written;
+            return;
+        }
         for ch in visual.chars() {
             if let Some(sys) = sys {
                 if let Some(g) = sys.glyph(ch, t.size) {
@@ -311,6 +698,11 @@ impl CpuRenderer {
                                 continue;
                             }
                             let idx = (iy as u32 * self.w + ix as u32) as usize;
+                            let a = if t.color.a == 255 {
+                                a
+                            } else {
+                                ((u16::from(a) * u16::from(t.color.a) + 127) / 255) as u8
+                            };
                             let col = Color { a, ..t.color };
                             self.fb[idx] = Self::blend(self.fb[idx], col);
                             self.pixels_written += 1;
@@ -787,5 +1179,86 @@ mod tests {
         let n = clipped.pixels_written;
         clipped.draw_text(&text, &inr, Rect::new(585.0, 25.0, 20.0, 2.0), None);
         assert_eq!(clipped.pixels_written, n);
+    }
+
+    #[test]
+    fn rounded_span_fill_matches_per_pixel_sdf() {
+        let cases = [
+            (
+                Rect::new(2.0, 3.0, 24.0, 16.0),
+                6.0,
+                Rect::new(0.0, 0.0, 40.0, 30.0),
+            ),
+            (
+                Rect::new(5.75, 1.25, 24.6, 18.4),
+                15.0,
+                Rect::new(3.0, 0.0, 35.0, 25.0),
+            ),
+            (
+                Rect::new(4.2, 4.8, 19.3, 13.7),
+                4.5,
+                Rect::new(7.5, 6.2, 14.0, 10.0),
+            ),
+        ];
+        for (rect, radius, clip) in cases {
+            let mut fast = CpuRenderer::new(40, 30, Color::BLACK);
+            fast.fill(rect, Color::WHITE, radius, None, clip);
+            let mut expected_written = 0u64;
+            let r = rect.intersect(clip);
+            let x0 = r.x.max(0.0) as i32;
+            let y0 = r.y.max(0.0) as i32;
+            let x1 = (ceilf(r.right()) as i32).min(40);
+            let y1 = (ceilf(r.bottom()) as i32).min(30);
+            for y in 0..30 {
+                for x in 0..40 {
+                    let inside = x >= x0
+                        && x < x1
+                        && y >= y0
+                        && y < y1
+                        && rounded_contains(rect, radius, x as f32 + 0.5, y as f32 + 0.5);
+                    if inside {
+                        expected_written += 1;
+                    }
+                    assert_eq!(
+                        fast.pixel(x as u32, y as u32),
+                        if inside { Color::WHITE } else { Color::BLACK },
+                        "mismatch at ({x},{y}) for {rect:?} r={radius}"
+                    );
+                }
+            }
+            assert_eq!(fast.pixels_written, expected_written);
+        }
+    }
+
+    #[test]
+    fn chunk_y_culling_matches_full_render() {
+        let mut inr = Interner::new();
+        let mut items = Vec::new();
+        for i in 0..320 {
+            let y = i as f32 * 18.0;
+            let tid = inr.get_or_intern(&format!("line {i}"));
+            items.push(DisplayItem::Rect {
+                rect: Rect::new(0.0, y, 200.0, 16.0),
+                color: Color::rgb((i % 200) as u8, 40, 80),
+                radius: 0.0,
+                border: None,
+            });
+            items.push(DisplayItem::Text(TextItem {
+                origin: Point::new(4.0, y),
+                text: tid,
+                size: 14.0,
+                color: Color::WHITE,
+            }));
+        }
+        let mut chunk_y = Vec::new();
+        build_scene_chunk_y(&items, &mut chunk_y);
+        let mut dmg = Damage::default();
+        dmg.add(Rect::new(0.0, 90.0, 200.0, 40.0));
+        dmg.add(Rect::new(0.0, 400.0, 200.0, 30.0));
+        let mut a = CpuRenderer::new(220, 500, Color::BLACK);
+        let mut b = CpuRenderer::new(220, 500, Color::BLACK);
+        a.render_with_chunks(&items, &inr, &dmg, None, None);
+        b.render_with_chunks(&items, &inr, &dmg, None, Some(&chunk_y));
+        assert_eq!(a.fb, b.fb);
     }
 }

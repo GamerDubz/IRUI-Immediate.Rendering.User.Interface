@@ -184,6 +184,11 @@ pub struct Color {
     pub b: u8,
     pub a: u8,
 }
+/// OKLCH chroma below which a colour counts as grey: sRGB greys measure under
+/// 4e-7 (rounding), the least saturated non-grey (254, 255, 255) about 1e-3.
+#[cfg(feature = "std")]
+const ACHROMATIC_CHROMA: f32 = 1e-4;
+
 impl Color {
     pub const TRANSPARENT: Self = Self {
         r: 0,
@@ -262,12 +267,6 @@ impl Color {
         let m_ = l - 0.1055613458 * a_ - 0.0638541728 * b_;
         let s_ = l - 0.0894841775 * a_ - 1.291_485_5480 * b_;
         let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
-        let lin = |r: f32, g: f32, b: f32| {
-            let v = 4.076_741_6621 * r - 3.307_711_5913 * g + 0.2309699292 * b;
-            let _ = (r, g, b);
-            v
-        };
-        let _ = lin;
         let r = 4.076_741_6621 * l3 - 3.307_711_5913 * m3 + 0.2309699292 * s3;
         let g = -1.268_438_0046 * l3 + 2.609_757_4011 * m3 - 0.3413193965 * s3;
         let b = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.707_614_7010 * s3;
@@ -295,8 +294,15 @@ impl Color {
             let [l, a, b] = c.to_oklab();
             (l, (a * a + b * b).sqrt(), b.atan2(a))
         };
-        let (l1, c1, h1) = to_lch(*self);
-        let (l2, c2, h2) = to_lch(o);
+        let (l1, c1, mut h1) = to_lch(*self);
+        let (l2, c2, mut h2) = to_lch(o);
+        // A grey has no hue (`atan2` of rounding noise), so it takes the other end's
+        // hue, as CSS Color 4 does for powerless hues; otherwise white→blue passes green.
+        if c1 < ACHROMATIC_CHROMA {
+            h1 = h2;
+        } else if c2 < ACHROMATIC_CHROMA {
+            h2 = h1;
+        }
         let mut dh = h2 - h1;
         while dh > core::f32::consts::PI {
             dh -= 2.0 * core::f32::consts::PI;
@@ -305,7 +311,9 @@ impl Color {
             dh += 2.0 * core::f32::consts::PI;
         }
         let (l, c, h) = (l1 + (l2 - l1) * t, c1 + (c2 - c1) * t, h1 + dh * t);
-        let alpha = (self.a as f32 + (o.a as f32 - self.a as f32) * t) as u8;
+        let alpha = (self.a as f32 + (o.a as f32 - self.a as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8;
         Color::from_oklab([l, c * h.cos(), c * h.sin()], alpha)
     }
 
@@ -463,45 +471,47 @@ impl Style {
         self
     }
 
-    /// FNV-style structural hash; part of the per-node diff key.
+    /// Fast structural hash; part of the per-node diff key.
+    #[inline]
     pub fn hash(&self) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
-        let mut mix = |v: u64| {
-            h ^= v;
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        };
-        let col = |c: Option<Color>| c.map_or(0u64, |c| c.to_argb() as u64);
-        mix(col(self.bg));
-        mix(col(self.border));
-        mix(self.fg.to_argb() as u64);
-        for v in [
-            self.padding.top,
-            self.padding.right,
-            self.padding.bottom,
-            self.padding.left,
-            self.margin.top,
-            self.margin.right,
-            self.margin.bottom,
-            self.margin.left,
-            self.gap,
-            self.grow,
-            self.font_size,
-            self.radius,
-        ] {
-            mix(v.to_bits() as u64);
+        #[inline(always)]
+        fn mix(h: &mut u64, v: u64) {
+            *h ^= v;
+            *h = h.wrapping_mul(0x517c_c1b7_2722_0a95);
         }
-        mix(self.width.map_or(0, |v| v.to_bits() as u64 + 1));
-        mix(self.height.map_or(0, |v| v.to_bits() as u64 + 1));
-        mix(self.direction as u64);
-        mix(self.align as u64);
-        mix(self.justify as u64);
-        mix(self.grid_cols.map_or(0, |n| n as u64 + 1));
+        #[inline(always)]
+        fn pack_f32(a: f32, b: f32) -> u64 {
+            ((a.to_bits() as u64) << 32) | (b.to_bits() as u64)
+        }
+        let col = |c: Option<Color>| c.map_or(0u64, |c| (c.to_argb() as u64) | (1u64 << 32));
+        mix(&mut h, col(self.bg));
+        mix(&mut h, col(self.border));
+        mix(
+            &mut h,
+            ((self.fg.to_argb() as u64) << 32)
+                | (self.direction as u64)
+                | ((self.align as u64) << 2)
+                | ((self.justify as u64) << 4),
+        );
+        mix(&mut h, pack_f32(self.padding.top, self.padding.right));
+        mix(&mut h, pack_f32(self.padding.bottom, self.padding.left));
+        mix(&mut h, pack_f32(self.margin.top, self.margin.right));
+        mix(&mut h, pack_f32(self.margin.bottom, self.margin.left));
+        mix(&mut h, pack_f32(self.gap, self.grow));
+        mix(&mut h, pack_f32(self.font_size, self.radius));
+        mix(&mut h, self.width.map_or(0, |v| v.to_bits() as u64 + 1));
+        mix(&mut h, self.height.map_or(0, |v| v.to_bits() as u64 + 1));
+        if let Some(n) = self.grid_cols {
+            mix(&mut h, n as u64 + 1);
+        }
         h
     }
 }
 
 // ---------------------------------------------------------------- hashing / ids
 
+#[inline]
 pub fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
     let mut h = seed;
     for &b in bytes {
@@ -510,6 +520,7 @@ pub fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
     }
     h
 }
+#[inline(always)]
 pub fn mix_u64(mut h: u64, v: u64) -> u64 {
     h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
     h = h.wrapping_mul(0x0000_0100_0000_01b3);
@@ -519,3 +530,39 @@ pub fn mix_u64(mut h: u64, v: u64) -> u64 {
 
 /// Stable node identity within a frame's structure (path + kind + text).
 pub type NodeId = u64;
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oklch_lerp_from_grey_keeps_the_other_colours_hue() {
+        let white = Color::rgba(255, 255, 255, 255);
+        let blue = Color::rgba(0, 0, 255, 255);
+        let mid = white.lerp_oklch(blue, 0.5);
+        // Halfway from white to blue is a light blue, not the green the noise hue gave
+        assert!(
+            mid.b > mid.g && mid.b > mid.r,
+            "white→blue midpoint {mid:?}"
+        );
+        let mid = blue.lerp_oklch(white, 0.5);
+        assert!(
+            mid.b > mid.g && mid.b > mid.r,
+            "blue→white midpoint {mid:?}"
+        );
+        let red = Color::rgba(255, 0, 0, 255);
+        let mid = Color::rgba(128, 128, 128, 255).lerp_oklch(red, 0.5);
+        assert!(
+            mid.r > mid.g && mid.g.abs_diff(mid.b) < 24,
+            "grey→red midpoint {mid:?}"
+        );
+    }
+
+    #[test]
+    fn oklch_lerp_rounds_alpha_like_lerp() {
+        let red = Color::rgba(255, 0, 0, 255);
+        let clear = red.with_alpha(0);
+        assert_eq!(clear.lerp_oklch(red, 0.5).a, clear.lerp(red, 0.5).a);
+        assert_eq!(clear.lerp_oklch(red, 1.0), red);
+    }
+}

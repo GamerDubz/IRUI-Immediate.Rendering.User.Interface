@@ -10,6 +10,8 @@ use cosmic_text::{Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCa
 use irui_core::core::{FastMap, GlyphImage, OutlineCmd, Size, TextSystem};
 use std::sync::Mutex;
 
+const MAX_RASTER_KEYS: usize = 4096;
+
 struct Inner {
     fs: FontSystem,
     cache: SwashCache,
@@ -146,13 +148,16 @@ impl TextSystem for CosmicTextSystem {
         let mut inner = self.inner.lock().expect("cosmic-text lock poisoned");
         let (key, advance) = Self::glyph_key(&mut inner, ch, px)?;
         let Inner { fs, cache, .. } = &mut *inner;
-        let img = cache.get_image(fs, key).as_ref()?.clone();
+        if cache.image_cache.len() >= MAX_RASTER_KEYS && !cache.image_cache.contains_key(&key) {
+            cache.image_cache.clear();
+        }
+        let img = cache.get_image(fs, key).as_ref()?;
         let (w, h) = (img.placement.width, img.placement.height);
         // Mask content is 1 byte/pixel coverage. Colour glyphs (emoji,
         // CBDT/COLR bitmaps) arrive as RGBA: synthesize coverage from the
         // max channel so they render (tinted) instead of falling back.
         let alpha = if img.data.len() == (w * h) as usize {
-            img.data
+            img.data.clone()
         } else if img.data.len() == (w * h * 4) as usize {
             img.data
                 .chunks(4)
@@ -195,6 +200,32 @@ mod tests {
         }
         CosmicTextSystem::glyph_key(&mut inner, 'W', 14.0).expect("glyph after eviction");
         assert_eq!(inner.glyph_keys.len(), 1);
+    }
+
+    #[test]
+    fn raster_cache_only_resets_on_a_new_key_at_capacity() {
+        let sys = CosmicTextSystem::new();
+        let image = sys.glyph('A', 16.0).expect("rasterized A");
+        {
+            let mut inner = sys.inner.lock().unwrap();
+            let key = *inner.cache.image_cache.keys().next().unwrap();
+            for n in 0..MAX_RASTER_KEYS - 1 {
+                inner.cache.image_cache.insert(
+                    CacheKey {
+                        font_size_bits: n as u32,
+                        ..key
+                    },
+                    None,
+                );
+            }
+        }
+        assert_eq!(sys.glyph('A', 16.0).unwrap().alpha, image.alpha);
+        assert_eq!(
+            sys.inner.lock().unwrap().cache.image_cache.len(),
+            MAX_RASTER_KEYS
+        );
+        assert!(sys.glyph('A', 17.0).is_some());
+        assert_eq!(sys.inner.lock().unwrap().cache.image_cache.len(), 1);
     }
 
     #[test]

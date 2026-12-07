@@ -39,6 +39,31 @@ pub fn to_accesskit_node(info: &irui_core::tree::AccessInfo) -> accesskit::Node 
     node
 }
 
+#[cfg(feature = "accesskit")]
+fn live_accesskit_node(info: &irui_core::tree::AccessNode) -> accesskit::Node {
+    let mut node = to_accesskit_node(&irui_core::tree::AccessInfo {
+        role: info.role,
+        label: info.label.clone(),
+    });
+    node.set_bounds(accesskit::Rect {
+        x0: info.rect.x as f64,
+        y0: info.rect.y as f64,
+        x1: info.rect.right() as f64,
+        y1: info.rect.bottom() as f64,
+    });
+    if info.disabled {
+        node.set_disabled();
+    } else {
+        if info.role == irui_core::tree::AccessRole::Button {
+            node.add_action(accesskit::Action::Click);
+        }
+        if info.focusable {
+            node.add_action(accesskit::Action::Focus);
+        }
+    }
+    node
+}
+
 /// Build a complete AccessKit `TreeUpdate` from an app's live accessibility
 /// tree (feature `accesskit`): synthetic window root (id 0) + converted
 /// nodes with parent/child links + focus. This is the exact value platform
@@ -51,16 +76,7 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
     let mut node_by_id: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
     let mut focused = root_id;
     for n in &nodes {
-        let mut node = to_accesskit_node(&irui_core::tree::AccessInfo {
-            role: n.role,
-            label: n.label.clone(),
-        });
-        node.set_bounds(accesskit::Rect {
-            x0: n.rect.x as f64,
-            y0: n.rect.y as f64,
-            x1: n.rect.right() as f64,
-            y1: n.rect.bottom() as f64,
-        });
+        let node = live_accesskit_node(n);
         if n.focused {
             focused = accesskit::NodeId(n.id);
         }
@@ -123,16 +139,7 @@ pub fn build_accesskit_tree<P: Program>(
     let pairs = nodes
         .iter()
         .map(|n| {
-            let mut node = to_accesskit_node(&irui_core::tree::AccessInfo {
-                role: n.role,
-                label: n.label.clone(),
-            });
-            node.set_bounds(accesskit::Rect {
-                x0: n.rect.x as f64,
-                y0: n.rect.y as f64,
-                x1: n.rect.right() as f64,
-                y1: n.rect.bottom() as f64,
-            });
+            let node = live_accesskit_node(n);
             if n.focused {
                 focused = Some(accesskit::NodeId(n.id));
             }

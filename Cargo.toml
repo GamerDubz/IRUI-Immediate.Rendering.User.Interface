@@ -20,7 +20,7 @@ members = [
     "crates/irui-backend-os",
 ]
 # compare-bench is a standalone crate with its own lockfile and target dir.
-exclude = ["compare-bench"]
+exclude = ["compare-bench", "compare-bench/fastframe-list"]
 
 [lib]
 name = "irui"

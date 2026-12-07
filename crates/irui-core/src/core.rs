@@ -18,18 +18,25 @@ pub struct FastHasher {
 }
 const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
 impl FastHasher {
+    #[inline(always)]
     fn add(&mut self, w: u64) {
         self.hash = (self.hash.rotate_left(5) ^ w).wrapping_mul(FX_SEED);
     }
 }
 impl Hasher for FastHasher {
+    #[inline(always)]
     fn finish(&self) -> u64 {
         self.hash
     }
+    #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            self.add(u64::from_le_bytes(chunk));
+        }
+        if !rem.is_empty() {
             let mut buf = [0u8; 8];
-            buf[..chunk.len()].copy_from_slice(chunk);
+            buf[..rem.len()].copy_from_slice(rem);
             self.add(u64::from_le_bytes(buf));
         }
     }
@@ -85,91 +92,90 @@ pub struct GenHandle {
     pub gen: u32,
 }
 
-/// Slab arena with free-list reuse. `reset()` keeps capacity: steady-state
-/// frames allocate nothing after warm-up.
+/// Contiguous bump arena with generation counter. `reset()` keeps capacity and
+/// runs in O(1) for non-Drop types: steady-state frames allocate nothing and
+/// keep sequential memory locality.
 pub struct Arena<T> {
-    slots: Vec<Option<T>>,
-    gens: Vec<u32>,
-    free: Vec<usize>,
-    alive: usize,
+    slots: Vec<T>,
+    generation: u32,
 }
 impl<T> Default for Arena<T> {
     fn default() -> Self {
         Self {
             slots: Vec::new(),
-            gens: Vec::new(),
-            free: Vec::new(),
-            alive: 0,
+            generation: 0,
         }
     }
 }
 impl<T> Arena<T> {
+    #[inline]
     pub fn alloc(&mut self, v: T) -> usize {
-        self.alive += 1;
-        if let Some(i) = self.free.pop() {
-            self.slots[i] = Some(v);
-            i
-        } else {
-            self.slots.push(Some(v));
-            self.gens.push(0);
-            self.slots.len() - 1
-        }
+        let i = self.slots.len();
+        self.slots.push(v);
+        i
     }
     /// Issue a generational handle for a live slot.
+    #[inline]
     pub fn handle(&self, i: usize) -> Option<GenHandle> {
-        if i < self.slots.len() && self.slots[i].is_some() {
+        if i < self.slots.len() {
             Some(GenHandle {
                 idx: i as u32,
-                gen: self.gens[i],
+                gen: self.generation,
             })
         } else {
             None
         }
     }
+    #[inline]
     pub fn get_gen(&self, h: GenHandle) -> Option<&T> {
-        let i = h.idx as usize;
-        if i < self.slots.len() && self.gens[i] == h.gen {
-            self.slots[i].as_ref()
+        if h.gen == self.generation {
+            self.slots.get(h.idx as usize)
         } else {
             None
         }
     }
+    #[inline]
     pub fn get_gen_mut(&mut self, h: GenHandle) -> Option<&mut T> {
-        let i = h.idx as usize;
-        if i < self.slots.len() && self.gens[i] == h.gen {
-            self.slots[i].as_mut()
+        if h.gen == self.generation {
+            self.slots.get_mut(h.idx as usize)
         } else {
             None
         }
     }
+    #[inline(always)]
     pub fn get(&self, i: usize) -> &T {
-        self.slots[i].as_ref().expect("arena: dead slot")
+        &self.slots[i]
     }
+    #[inline(always)]
     pub fn get_mut(&mut self, i: usize) -> &mut T {
-        self.slots[i].as_mut().expect("arena: dead slot")
+        &mut self.slots[i]
     }
+    #[inline(always)]
+    pub fn as_slice(&self) -> &[T] {
+        &self.slots
+    }
+    #[inline(always)]
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.slots
+    }
+    #[inline]
     pub fn alive(&self) -> usize {
-        self.alive
-    }
-    pub fn iter_alive(&self) -> impl Iterator<Item = (usize, &T)> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| s.as_ref().map(|v| (i, v)))
-    }
-    pub fn capacity(&self) -> usize {
         self.slots.len()
     }
-    /// Mark every slot free without releasing capacity. Generations of
-    /// freed slots bump, invalidating outstanding `GenHandle`s.
+    #[inline]
+    pub fn iter_alive(&self) -> impl Iterator<Item = (usize, &T)> {
+        self.slots.iter().enumerate()
+    }
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.slots.capacity()
+    }
+    /// Clear all slots without releasing capacity. Bumps generation,
+    /// invalidating all outstanding `GenHandle`s.
+    #[inline]
     pub fn reset(&mut self) {
-        for (i, s) in self.slots.iter_mut().enumerate() {
-            if s.take().is_some() {
-                self.gens[i] = self.gens[i].wrapping_add(1);
-                self.free.push(i);
-            }
-        }
-        self.alive = 0;
+        self.slots.clear();
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -178,10 +184,41 @@ impl<T> Arena<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct InternId(pub u32);
 
-#[derive(Default)]
+#[inline]
+fn hash_str(s: &str) -> u64 {
+    let mut h = FastHasher::default();
+    h.write(s.as_bytes());
+    h.write_usize(s.len());
+    h.finish()
+}
+
+#[derive(Clone, Copy)]
+struct InternEntry {
+    hash: u64,
+    start: usize,
+    end: usize,
+}
+
+/// Flat-buffer string interner with open-addressing hash table and sequential
+/// hit predictor: zero per-string heap allocations, O(1) empty-string fast
+/// path, and zero-hash sequential hits when views emit strings in stable order.
 pub struct Interner {
-    map: FastMap<String, InternId>,
-    strs: Vec<String>,
+    buf: String,
+    entries: Vec<InternEntry>,
+    /// Power-of-2 open-addressing table storing `id + 1` (0 = empty).
+    table: Vec<u32>,
+    /// Last returned id for sequential-order prediction (`last_hit + 1`).
+    last_hit: u32,
+}
+impl Default for Interner {
+    fn default() -> Self {
+        Self {
+            buf: String::new(),
+            entries: Vec::new(),
+            table: vec![0; 64],
+            last_hit: 0,
+        }
+    }
 }
 impl Interner {
     pub fn new() -> Self {
@@ -189,35 +226,116 @@ impl Interner {
         s.get_or_intern(""); // id 0 = empty sentinel
         s
     }
-    pub fn get_or_intern(&mut self, s: &str) -> InternId {
-        if let Some(&id) = self.map.get(s) {
-            return id;
+    #[inline]
+    fn rehash(&mut self) {
+        let new_cap = (self.table.len() * 2).max(64);
+        let mask = new_cap - 1;
+        let mut new_table = vec![0u32; new_cap];
+        for (id, e) in self.entries.iter().enumerate() {
+            let mut slot = (e.hash as usize) & mask;
+            while new_table[slot] != 0 {
+                slot = (slot + 1) & mask;
+            }
+            new_table[slot] = id as u32 + 1;
         }
-        let id = InternId(self.strs.len() as u32);
-        self.strs.push(s.to_owned());
-        self.map.insert(self.strs.last().unwrap().clone(), id);
-        id
+        self.table = new_table;
     }
+    #[inline]
+    pub fn get_or_intern(&mut self, s: &str) -> InternId {
+        if s.is_empty() && self.entries.first().is_some_and(|e| e.start == e.end) {
+            return InternId(0);
+        }
+        let sb = s.as_bytes();
+        // Fast sequential prediction: views emit strings in the same order
+        // across frames, so `last_hit + 1` hits without hashing or probing.
+        let next = self.last_hit as usize + 1;
+        if next < self.entries.len() {
+            let e = self.entries[next];
+            if (e.end - e.start) == sb.len() && &self.buf.as_bytes()[e.start..e.end] == sb {
+                self.last_hit = next as u32;
+                return InternId(next as u32);
+            }
+        }
+        let h = hash_str(s);
+        let mask = self.table.len() - 1;
+        let mut slot = (h as usize) & mask;
+        loop {
+            let entry = self.table[slot];
+            if entry == 0 {
+                break;
+            }
+            let id = (entry - 1) as usize;
+            let e = self.entries[id];
+            if e.hash == h
+                && (e.end - e.start) == sb.len()
+                && &self.buf.as_bytes()[e.start..e.end] == sb
+            {
+                self.last_hit = id as u32;
+                return InternId(id as u32);
+            }
+            slot = (slot + 1) & mask;
+        }
+        let id = self.entries.len() as u32;
+        let start = self.buf.len();
+        self.buf.push_str(s);
+        let end = self.buf.len();
+        self.entries.push(InternEntry {
+            hash: h,
+            start,
+            end,
+        });
+        if (self.entries.len() * 2) >= self.table.len() {
+            self.rehash();
+        } else {
+            self.table[slot] = id + 1;
+        }
+        self.last_hit = id;
+        InternId(id)
+    }
+    #[inline(always)]
     pub fn resolve(&self, id: InternId) -> &str {
-        &self.strs[id.0 as usize]
+        let e = self.entries[id.0 as usize];
+        &self.buf[e.start..e.end]
     }
+    #[inline]
     pub fn find(&self, s: &str) -> Option<InternId> {
-        self.map.get(s).copied()
+        if s.is_empty() && self.entries.first().is_some_and(|e| e.start == e.end) {
+            return Some(InternId(0));
+        }
+        let sb = s.as_bytes();
+        let h = hash_str(s);
+        let mask = self.table.len() - 1;
+        let mut slot = (h as usize) & mask;
+        loop {
+            let entry = self.table[slot];
+            if entry == 0 {
+                return None;
+            }
+            let id = (entry - 1) as usize;
+            let e = self.entries[id];
+            if e.hash == h
+                && (e.end - e.start) == sb.len()
+                && &self.buf.as_bytes()[e.start..e.end] == sb
+            {
+                return Some(InternId(id as u32));
+            }
+            slot = (slot + 1) & mask;
+        }
     }
     /// Id `get_or_intern(s)` will return, without interning. Lets immediate-mode
     /// widgets compute their stable node id (for last-frame hit-testing)
     /// before the node is pushed.
+    #[inline]
     pub fn peek_id(&self, s: &str) -> InternId {
-        self.map
-            .get(s)
-            .copied()
-            .unwrap_or(InternId(self.strs.len() as u32))
+        self.find(s).unwrap_or(InternId(self.entries.len() as u32))
     }
+    #[inline]
     pub fn len(&self) -> usize {
-        self.strs.len()
+        self.entries.len()
     }
+    #[inline]
     pub fn is_empty(&self) -> bool {
-        self.strs.is_empty()
+        self.entries.is_empty()
     }
 }
 
@@ -272,8 +390,13 @@ fn bidi_class(ch: char) -> BidiClass {
 /// embedding/override controls and no bracket mirroring — those need the
 /// shaped glyph-run seam (see PLAN M7). Pure-LTR text (the common case)
 /// returns the input unallocated.
+#[inline]
 pub fn visual_order(text: &str) -> alloc::borrow::Cow<'_, str> {
     use alloc::borrow::Cow;
+    // Fast path: pure ASCII is always LTR (SIMD check in std).
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
     // Fast path: no RTL/Arabic-Indic digits => no odd levels => no reorder.
     if !text
         .chars()
@@ -370,6 +493,50 @@ pub fn visual_order(text: &str) -> alloc::borrow::Cow<'_, str> {
         }
     }
     Cow::Owned(order.iter().map(|&i| chars[i]).collect())
+}
+
+/// Zero-allocation size measurement for the built-in advance model.
+#[inline]
+pub fn measure_text_size(text: &str, font_size: f32) -> Size {
+    let bytes = text.as_bytes();
+    // Fast path for ASCII single-line strings (99% of UI labels).
+    if text.is_ascii() {
+        let mut max_len = 0usize;
+        let mut line_len = 0usize;
+        let mut lines = 1usize;
+        for &b in bytes {
+            if b == b'\n' {
+                if line_len > max_len {
+                    max_len = line_len;
+                }
+                line_len = 0;
+                lines += 1;
+            } else {
+                line_len += 1;
+            }
+        }
+        if line_len > max_len {
+            max_len = line_len;
+        }
+        return Size::new(
+            max_len as f32 * (font_size * 0.6),
+            font_size * 1.25 * lines as f32,
+        );
+    }
+    let mut w = 0.0f32;
+    let mut line_w = 0.0f32;
+    let mut lines = 1usize;
+    for ch in text.chars() {
+        if ch == '\n' {
+            w = w.max(line_w);
+            line_w = 0.0;
+            lines += 1;
+            continue;
+        }
+        line_w += char_advance(ch, font_size);
+    }
+    w = w.max(line_w);
+    Size::new(w, font_size * 1.25 * lines as f32)
 }
 
 pub fn shape_text(text: &str, font_size: f32) -> ShapedText {
@@ -522,15 +689,16 @@ pub struct DefaultTextSystem;
 
 impl TextSystem for DefaultTextSystem {
     fn measure(&self, text: &str, font_size: f32) -> Size {
-        shape_text(text, font_size).size
+        measure_text_size(text, font_size)
     }
 }
 
-/// `(text, font_size)` -> shaped text. This is the cache that makes repeated
-/// frames measure text in O(1) regardless of string length growth.
+/// `(text, font_size)` -> measured/shaped text. This is the cache that makes
+/// repeated frames measure text in O(1) regardless of string length growth.
 #[derive(Default)]
 pub struct TextCache {
     map: FastMap<(InternId, u32, u32), Rc<ShapedText>>,
+    sizes: FastMap<(InternId, u32, u32), Size>,
     pub hits: u64,
     pub misses: u64,
     sys: Option<Rc<dyn TextSystem>>,
@@ -541,12 +709,30 @@ impl TextCache {
     pub fn set_system(&mut self, sys: Rc<dyn TextSystem>) {
         self.sys = Some(sys);
         self.map.clear();
+        self.sizes.clear();
     }
     pub fn system(&self) -> Option<&dyn TextSystem> {
         self.sys.as_deref()
     }
 }
 impl TextCache {
+    /// Fast zero-allocation size measurement, cached by `(InternId, font_size)`.
+    #[inline]
+    pub fn measure_size(&mut self, interner: &Interner, text: InternId, font_size: f32) -> Size {
+        let key = (text, font_size.to_bits(), 0);
+        if let Some(&sz) = self.sizes.get(&key) {
+            self.hits += 1;
+            return sz;
+        }
+        self.misses += 1;
+        let resolved = interner.resolve(text);
+        let size = match &self.sys {
+            Some(sys) => sys.measure(resolved, font_size),
+            None => measure_text_size(resolved, font_size),
+        };
+        self.sizes.insert(key, size);
+        size
+    }
     pub fn measure_str(
         &mut self,
         interner: &Interner,
@@ -566,6 +752,7 @@ impl TextCache {
             }),
             None => Rc::new(shape_text(interner.resolve(text), font_size)),
         };
+        self.sizes.insert(key, shaped.size);
         self.map.insert(key, Rc::clone(&shaped));
         shaped
     }
@@ -579,20 +766,13 @@ impl TextCache {
         font_size: f32,
     ) -> Size {
         let key = (text, font_size.to_bits(), 0);
-        if let Some(v) = self.map.get(&key) {
+        if let Some(&sz) = self.sizes.get(&key) {
             self.hits += 1;
-            return v.size;
+            return sz;
         }
         self.misses += 1;
         let size = sys.measure(interner.resolve(text), font_size);
-        // Cache via a ShapedText carrying just the size (glyphs unused here).
-        self.map.insert(
-            key,
-            Rc::new(ShapedText {
-                glyphs: Vec::new(),
-                size,
-            }),
-        );
+        self.sizes.insert(key, size);
         size
     }
     /// Wrapped measurement (word-wrap at `max_w`), cached by width bits.
@@ -605,51 +785,47 @@ impl TextCache {
         max_w: f32,
     ) -> Size {
         let key = (text, font_size.to_bits(), max_w.to_bits());
-        if let Some(v) = self.map.get(&key) {
+        if let Some(&sz) = self.sizes.get(&key) {
             self.hits += 1;
-            return v.size;
+            return sz;
         }
         self.misses += 1;
         let resolved = interner.resolve(text);
         let size = match &self.sys {
             Some(sys) => sys.measure_wrapped(resolved, font_size, max_w),
             None => {
-                let lines = wrap_lines(resolved, max_w, |s| shape_text(s, font_size).size.w);
+                let lines = wrap_lines(resolved, max_w, |s| measure_text_size(s, font_size).w);
                 let w = lines
                     .iter()
-                    .map(|l| shape_text(l, font_size).size.w)
+                    .map(|l| measure_text_size(l, font_size).w)
                     .fold(0.0f32, f32::max);
                 Size::new(w, font_size * 1.25 * lines.len().max(1) as f32)
             }
         };
-        self.map.insert(
-            key,
-            Rc::new(ShapedText {
-                glyphs: Vec::new(),
-                size,
-            }),
-        );
+        self.sizes.insert(key, size);
         size
     }
     /// Uncached width of an arbitrary string (wrap rendering only).
+    #[inline]
     pub fn measure_any(&self, s: &str, font_size: f32) -> f32 {
         match &self.sys {
             Some(sys) => sys.measure(s, font_size).w,
-            None => shape_text(s, font_size).size.w,
+            None => measure_text_size(s, font_size).w,
         }
     }
     pub fn clear(&mut self) {
         self.map.clear();
+        self.sizes.clear();
     }
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.sizes.len().max(self.map.len())
     }
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.sizes.is_empty() && self.map.is_empty()
     }
 }
 
-/// Discrete editing keys (platform-filled; see `FrameInput::key`).
+/// Discrete keys (platform-filled; see `FrameInput::key`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyAction {
     Left,
@@ -659,6 +835,8 @@ pub enum KeyAction {
     Delete,
     Tab,
     BackTab,
+    Enter,
+    Space,
 }
 
 /// Cursor-based multi-line text buffer for editor widgets (a `String` with a
@@ -673,12 +851,18 @@ impl TextEditor {
         let cursor = text.len();
         Self { text, cursor }
     }
+    /// `text` is public, so the app may have shortened it (e.g. cleared after
+    /// send) since the cursor was set; every edit starts from a valid cursor.
+    fn clamp_cursor(&mut self) {
+        self.cursor = self.text.floor_char_boundary(self.cursor);
+    }
     pub fn insert_str(&mut self, s: &str) {
-        self.cursor = self.cursor.min(self.text.len());
+        self.clamp_cursor();
         self.text.insert_str(self.cursor, s);
         self.cursor += s.len();
     }
     pub fn backspace(&mut self) {
+        self.clamp_cursor();
         if self.cursor > 0 {
             let prev = self.text[..self.cursor]
                 .chars()
@@ -690,6 +874,7 @@ impl TextEditor {
         }
     }
     pub fn delete(&mut self) {
+        self.clamp_cursor();
         if self.cursor < self.text.len() {
             let next = self.text[self.cursor..]
                 .chars()
@@ -700,6 +885,7 @@ impl TextEditor {
         }
     }
     pub fn move_left(&mut self) {
+        self.clamp_cursor();
         if self.cursor > 0 {
             self.cursor -= self.text[..self.cursor]
                 .chars()
@@ -709,6 +895,7 @@ impl TextEditor {
         }
     }
     pub fn move_right(&mut self) {
+        self.clamp_cursor();
         if self.cursor < self.text.len() {
             self.cursor += self.text[self.cursor..]
                 .chars()
@@ -718,12 +905,14 @@ impl TextEditor {
         }
     }
     pub fn move_home(&mut self) {
+        self.clamp_cursor();
         self.cursor = self.text[..self.cursor]
             .rfind('\n')
             .map(|i| i + 1)
             .unwrap_or(0);
     }
     pub fn move_end(&mut self) {
+        self.clamp_cursor();
         self.cursor = self.text[self.cursor..]
             .find('\n')
             .map(|i| self.cursor + i)
@@ -740,7 +929,7 @@ impl TextEditor {
             KeyAction::End => self.move_end(),
             KeyAction::Delete => self.delete(),
             // Focus traversal is handled by App, not the editor buffer.
-            KeyAction::Tab | KeyAction::BackTab => {}
+            KeyAction::Tab | KeyAction::BackTab | KeyAction::Enter | KeyAction::Space => {}
         }
     }
 }
@@ -794,10 +983,21 @@ pub fn signal_version(id: u64) -> u64 {
 /// `(signal_id, version)` the app compares against next frame.
 #[cfg(feature = "std")]
 pub fn track<T>(f: impl FnOnce() -> T) -> (T, Vec<(u64, u64)>) {
-    TRACK_STACK.with(|s| s.borrow_mut().push(Vec::new()));
-    let out = f();
-    let deps = TRACK_STACK.with(|s| s.borrow_mut().pop().unwrap());
+    let mut deps = Vec::new();
+    let out = track_into(&mut deps, f);
     (out, deps)
+}
+
+/// Like [`track`], reusing `deps`'s allocation across frames.
+#[cfg(feature = "std")]
+#[inline]
+pub fn track_into<T>(deps: &mut Vec<(u64, u64)>, f: impl FnOnce() -> T) -> T {
+    deps.clear();
+    let buf = core::mem::take(deps);
+    TRACK_STACK.with(|s| s.borrow_mut().push(buf));
+    let out = f();
+    *deps = TRACK_STACK.with(|s| s.borrow_mut().pop().unwrap());
+    out
 }
 
 #[cfg(feature = "std")]
@@ -909,6 +1109,17 @@ mod tests {
         assert_eq!(signal.version(), 0);
         alias.update(|value| *value += 1);
         assert_eq!((signal.get(), signal.version()), (2, 1));
+    }
+
+    #[test]
+    fn empty_after_nonempty_keeps_its_own_id() {
+        let mut interner = Interner::default();
+        let first = interner.get_or_intern("first");
+        assert_eq!(interner.find(""), None);
+        let empty = interner.get_or_intern("");
+        assert_ne!(first, empty);
+        assert_eq!(interner.resolve(empty), "");
+        assert_eq!(interner.find(""), Some(empty));
     }
 
     #[test]
@@ -1025,5 +1236,36 @@ mod tests {
         assert_eq!(a.intersect(b), Rect::new(5.0, 5.0, 5.0, 5.0));
         assert!(a.contains(Point::new(9.0, 9.0)));
         assert!(!a.contains(Point::new(10.0, 0.0)));
+    }
+
+    #[test]
+    fn text_editor_survives_text_shortened_behind_its_cursor() {
+        // A chat box clears its text after send; the next key must not panic
+        for key in [
+            KeyAction::Left,
+            KeyAction::Right,
+            KeyAction::Home,
+            KeyAction::End,
+            KeyAction::Delete,
+        ] {
+            let mut ed = TextEditor::new("hello world".into());
+            ed.text = "hi".into();
+            ed.apply_key(key);
+            assert!(ed.cursor <= 2, "{key:?} left cursor at {}", ed.cursor);
+        }
+        let mut ed = TextEditor::new("hello".into());
+        ed.text.clear();
+        ed.backspace();
+        assert_eq!((ed.text.as_str(), ed.cursor), ("", 0));
+
+        // A cursor left inside a multi-byte character snaps back to its start
+        let mut ed = TextEditor::new("ab".into());
+        ed.text = "é!".into();
+        ed.cursor = 1;
+        ed.insert_str("x");
+        assert_eq!(ed.text, "xé!");
+        ed.cursor = 2;
+        ed.backspace();
+        assert_eq!(ed.text, "é!");
     }
 }

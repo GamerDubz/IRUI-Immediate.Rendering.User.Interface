@@ -28,10 +28,12 @@ fn main() {
                     .gap(10.0)
                     .grow(1.0),
                 |ui| {
-                    ui.label_styled(
-                        "IRUI Counter",
-                        Style::default().font_size(20.0).fg(Color::WHITE),
-                    );
+                    let title = if cfg!(feature = "shaped-text") {
+                        "IRUI Counter — É Ω"
+                    } else {
+                        "IRUI Counter"
+                    };
+                    ui.label_styled(title, Style::default().font_size(20.0).fg(Color::WHITE));
                     ui.label(&format!("count: {}", m.count));
                     ui.row(Style::default().gap(8.0), |ui| {
                         ui.button_msg("+", Msg::Inc);
@@ -62,8 +64,8 @@ fn main() {
     #[cfg(feature = "shaped-text")]
     {
         gpu.set_text_system(sys.clone());
-        let n = renderer.set_text_system(sys.as_ref());
-        println!("shaped atlas: {n} glyphs installed");
+        renderer.set_dynamic_text_system(sys);
+        println!("shaped atlas: bounded on-demand glyphs");
     }
     let profiling = renderer.enable_profiling();
     println!("gpu timestamp profiling enabled: {profiling}");
