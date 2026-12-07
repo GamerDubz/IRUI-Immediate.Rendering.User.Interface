@@ -79,7 +79,7 @@ impl RopeEditor {
             KeyAction::Home => self.move_home(),
             KeyAction::End => self.move_end(),
             KeyAction::Delete => self.delete(),
-            KeyAction::Tab | KeyAction::BackTab => {}
+            KeyAction::Tab | KeyAction::BackTab | KeyAction::Enter | KeyAction::Space => {}
         }
     }
 }
