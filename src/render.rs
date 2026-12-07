@@ -8,7 +8,7 @@ use std::io::Write;
 
 // ---------------------------------------------------------------- scene
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextItem {
     pub origin: Point,
     pub text: InternId,
@@ -39,6 +39,88 @@ impl DisplayItem {
             DisplayItem::Image { rect, .. } => *rect,
         }
     }
+}
+
+// Layout tracks advances, not the pixels a shaped glyph can touch. Keep the
+// ink from the last paint so a narrower replacement also clears old overhang.
+#[derive(Default)]
+pub(crate) struct InkDamage {
+    previous: Vec<(TextItem, Rect)>,
+    next: Vec<(TextItem, Rect)>,
+    runs: FastMap<(InternId, u32), Rect>,
+}
+
+impl InkDamage {
+    pub(crate) fn update(
+        &mut self,
+        items: &[DisplayItem],
+        interner: &Interner,
+        sys: &dyn TextSystem,
+        damage: &mut Damage,
+    ) {
+        self.next.clear();
+        for text in items.iter().filter_map(|item| match item {
+            DisplayItem::Text(t) => Some(t),
+            _ => None,
+        }) {
+            let previous = self.previous.get(self.next.len());
+            let rect = if let Some((_, rect)) = previous.filter(|(old, _)| old == text) {
+                *rect
+            } else {
+                if let Some((_, old)) = previous {
+                    damage.add(*old);
+                }
+                let key = (text.text, text.size.to_bits());
+                let ink = if let Some(&ink) = self.runs.get(&key) {
+                    ink
+                } else {
+                    let ink = shaped_ink(interner.resolve(text.text), text.size, sys);
+                    if self.runs.len() == 1024 {
+                        self.runs.clear();
+                    }
+                    self.runs.insert(key, ink);
+                    ink
+                };
+                let rect = if ink.is_empty() {
+                    Rect::EMPTY
+                } else {
+                    // Preserve whole-pixel coverage if adding the run origin
+                    // rounds differently from accumulation at paint time.
+                    Rect::new(ink.x + text.origin.x, ink.y + text.origin.y, ink.w, ink.h)
+                        .inflate(1.0)
+                };
+                damage.add(rect);
+                rect
+            };
+            self.next.push((*text, rect));
+        }
+        for (_, rect) in self.previous.iter().skip(self.next.len()) {
+            damage.add(*rect);
+        }
+        std::mem::swap(&mut self.previous, &mut self.next);
+    }
+}
+
+fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem) -> Rect {
+    let mut bounds = Rect::EMPTY;
+    let mut x = 0.0;
+    let baseline = size * 0.9;
+    for ch in visual_order(text).chars() {
+        if let Some(g) = sys.glyph(ch, size) {
+            bounds = bounds.union(Rect::new(
+                x + g.left as f32,
+                baseline - g.top as f32,
+                g.width as f32,
+                g.height as f32,
+            ));
+            x += g.advance;
+        } else {
+            let advance = char_advance(ch, size);
+            bounds = bounds.union(Rect::new(x, 0.0, advance, size * 1.25));
+            x += advance;
+        }
+    }
+    bounds
 }
 
 // ---------------------------------------------------------------- batching
@@ -835,6 +917,11 @@ impl CpuRenderer {
                                 continue;
                             }
                             let idx = (iy as u32 * self.w + ix as u32) as usize;
+                            let a = if t.color.a == 255 {
+                                a
+                            } else {
+                                ((u16::from(a) * u16::from(t.color.a) + 127) / 255) as u8
+                            };
                             let col = Color { a, ..t.color };
                             self.fb[idx] = Self::blend(self.fb[idx], col);
                             self.pixels_written += 1;
