@@ -32,7 +32,7 @@ Claude Code tooling in `.claude/`:
   non-optional `[dependencies]` entry, and egui/eframe/iced/slint in the root
   `Cargo.toml`. `format_rust.py` runs rustfmt on each edited `.rs` file.
   Their self-check is `python .claude/hooks/test_hooks.py`.
-- **Skills:** `/gates`, and `/perf-run` (repeated release bench runs, then
+- **Skills:** `/gates`, `/irui-perf-review` (review or fix a performance regression), and `/perf-run` (repeated release bench runs, then
   proposed `PERF.md` ranges; it asks before editing).
 - **Agent:** `invariant-reviewer` checks a core change against the
   invariants below.
