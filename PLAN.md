@@ -24,8 +24,8 @@ Scope findings (verified by grep of `crate::` edges, 2026-12-07):
   softbuffer CPU runner — splitting it across backend-gpu/backend-cpu is
   a refactor, not the pure move P1.1 promises. Deferred to its own slice.
 - `tree.rs` carries `arrange_taffy` (feature `taffy-layout`): the optional
-  `taffy` dep lands in `irui-core` for slice 1 and moves to
-  `irui-layout` in the P1.3 slice.
+  `taffy` dep landed in `irui-core` for slice 1 and moved to
+  `irui-layout` in slice 2 (ahead of P1.3).
 
 Slice 1 steps:
 - [x] Create `crates/irui-core` (`geom`, `core`, `anim`, `executor`,
@@ -41,12 +41,27 @@ Slice 1 steps:
   green, `--workspace --all-features` green (every block `ok`, exit 0),
   clippy `--workspace --all-targets --all-features -D warnings` clean,
   `cargo fmt --all --check` clean, hook self-check passed;
-  `cargo tree -p irui-core` shows **no dependencies at all** by default
-  (all-features adds only `taffy` — not OS/GPU/windowing — pending the
-  P1.3 layout slice); `counter` and `dashboard` examples run.
+  `cargo tree -p irui-core` shows **no dependencies at all**;
+  `counter` and `dashboard` examples run.
 
-Remaining P1.1 slices (in order): extract `irui-layout` (shaping,
-parley, rope, taffy fn out of `tree.rs`) and `irui-frontends` (`ui.rs`,
+Slice 2 steps:
+- [x] Create `crates/irui-layout` (`shaping`, `parley_text`,
+  `rope_editor` moved; `arrange_taffy` + `to_taffy_style` extracted from
+  `irui-core::tree` into `taffy_layout.rs`, logic unchanged).
+- [x] Facade features `shaped-text`/`parley-text`/`rope`/`taffy-layout`
+  forward to `irui-layout`; the optional deps moved with them, and
+  `irui-core` now has **no dependencies and no taffy feature at all**
+  (`cargo tree -p irui-core` empty even `--all-features`;
+  `-p irui-layout` default = only `irui-core`). Public paths preserved:
+  `irui::shaping` etc. re-exported, and `irui::tree` is a facade shim
+  module (`irui_core::tree::*` + `arrange_taffy`) so
+  `irui::tree::arrange_taffy` still resolves.
+- [x] Gates, just run: `--workspace` default, `-p irui` window +
+  shaped-text, `--workspace --all-features` (every block `ok`, exit 0),
+  clippy `-D warnings`, `fmt --check`, hook self-check, `counter` +
+  `dashboard` run — all green.
+
+Remaining P1.1 slices (in order): extract `irui-frontends` (`ui.rs`,
 `extend.rs`; `input.rs`/`FrameInput` cycle resolved there), split
 `gpu.rs` into renderer-vs-runner and extract `irui-backend-gpu` /
 `irui-backend-cpu`. P1.1 is ✅ only when all Phase-1 members exist.

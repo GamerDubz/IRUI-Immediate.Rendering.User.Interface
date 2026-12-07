@@ -132,7 +132,7 @@ Members are added when their phase item starts — no stub crates.
 | Target member | Today in `irui` | Status |
 |---|---|---|
 | `irui-core` | `core.rs`, `geom.rs`, `tree.rs` (diff/damage), `render.rs` scene/`GpuDevice`, `anim.rs`, `extend.rs` a11y data, `input.rs` | ◐ slice 1 extracted & dependency-free (2026-12-07); a11y/`input.rs` still facade-side (cycle via `ui::App`/`FrameInput`); `no_std` = P1.2 |
-| `irui-layout` | built-in flex/grid in `tree.rs`; `taffy` (`taffy-layout`); `parley` (`parley-text`); `ropey`; `cosmic-text` | ◐ backends exist as features; kasuari = P3.5 |
+| `irui-layout` | built-in flex/grid in `tree.rs`; `taffy` (`taffy-layout`); `parley` (`parley-text`); `ropey`; `cosmic-text` | ◐ slice 2 extracted (2026-12-07): shaping/parley/rope/taffy plugins; kasuari = P3.5 |
 | `irui-frontends` | `ui.rs` (`Ui`/`Program`), `extend.rs` (`ImmediateApp`/`ViewProgram`) | ◐ Rust front-end only; HTML/CSS = P3.4 |
 | `irui-backend-gpu` | `gpu.rs` (`window`: wgpu), `vello_gpu_backend.rs` (`vello`) | ◐ wgpu path shipped; vello-based scene = P1.4 |
 | `irui-backend-cpu` | `CpuRenderer`, `tiny_skia_backend.rs`, `vello_backend.rs`, `softbuffer` | ✅ shipped as features |
@@ -175,13 +175,15 @@ headers — each target compiles only the crates it needs.
 
 ## Phase 1 — Ship IRUI v1 (Archetype 1, always shippable)
 
-### ⏭ P1.1 — Workspace extraction, behaviour unchanged (🔨 slice 1/4 landed)
+### ⏭ P1.1 — Workspace extraction, behaviour unchanged (🔨 slices 1–2/4 landed)
 
 Slice 1 (2026-12-07): `crates/irui-core` extracted (`geom`, `core`,
 `anim`, `executor`, `tree`, `render`), root manifest is the workspace,
-facade re-exports keep every public path/test/example unchanged;
-`cargo tree -p irui-core` = no deps by default. Remaining slices:
-`irui-layout`, `irui-frontends`, backend-gpu/cpu (incl. the `gpu.rs`
+facade re-exports keep every public path/test/example unchanged.
+Slice 2 (2026-12-07): `crates/irui-layout` extracted (`shaping`,
+`parley_text`, `rope_editor`, `taffy_layout` ex-`tree.rs`);
+`cargo tree -p irui-core` = no deps even `--all-features`.
+Remaining slices: `irui-frontends`, backend-gpu/cpu (incl. the `gpu.rs`
 renderer/runner split) — see PLAN.md Current step.
 
 - **Goal:** create the workspace with Phase-1 members

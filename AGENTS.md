@@ -80,7 +80,7 @@ Claude Code tooling in `.claude/`:
 | Animation springs/easing, task executor | `crates/irui-core/src/anim.rs`, `executor.rs` |
 | `Ui` + widgets, `Program`, `App` frame pipeline, stats | `src/ui.rs` |
 | App-shape adapters (`ImmediateApp`, `ViewProgram`) | `src/extend.rs` |
-| cosmic-text shaping/raster backend | `src/shaping.rs` (feature `shaped-text`) |
+| cosmic-text shaping, parley measurement, ropey buffer, taffy solver | `crates/irui-layout/src/shaping.rs`, `parley_text.rs`, `rope_editor.rs`, `taffy_layout.rs` |
 | wgpu renderer + winit runner, signal wakeup user-event | `src/gpu.rs` (feature `window`) |
 
 ## Roadmap convention

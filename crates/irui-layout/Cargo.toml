@@ -1,0 +1,23 @@
+[package]
+name = "irui-layout"
+version = "0.1.0"
+edition = "2021"
+description = "IRUI Layer 3: swappable layout/text solver plugins (taffy whole-tree solver, cosmic-text shaping, parley measurement, ropey editor buffer) over irui-core types."
+license = "MIT OR Apache-2.0"
+
+[features]
+# cosmic-text shaping/rasterization plugin.
+shaped-text = ["dep:cosmic-text"]
+# parley (Fontique+HarfRust+Skrifa+ICU4X) measurement plugin.
+parley-text = ["dep:parley"]
+# ropey-backed editor buffer plugin.
+rope = ["dep:ropey"]
+# Taffy whole-tree flex/grid/block solver plugin.
+taffy-layout = ["dep:taffy"]
+
+[dependencies]
+irui-core = { path = "../irui-core" }
+cosmic-text = { version = "0.19", optional = true }
+parley = { version = "0.14", optional = true }
+ropey = { version = "1.6", optional = true }
+taffy = { version = "0.16", optional = true }

@@ -7,9 +7,9 @@
 //! slice 1 (behaviour unchanged); the `irui` facade re-exports every item
 //! here at its original path.
 //!
-//! Dependency-free by default (AGENTS.md invariant 1): the only optional
-//! dependency is `taffy` behind `taffy-layout`, pending its move to
-//! `irui-layout` in P1.3. `no_std` conversion is P1.2.
+//! Dependency-free (AGENTS.md invariant 1): no dependencies at all —
+//! solver plugins live in `irui-layout` (P1.1 slice 2). `no_std`
+//! conversion is P1.2.
 
 pub mod anim;
 pub mod core;

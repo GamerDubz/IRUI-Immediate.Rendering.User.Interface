@@ -2,7 +2,7 @@
 //! same cursor/editing semantics as `TextEditor` (String-backed) but O(log n)
 //! edits on large documents. Convert with `to_string` via `text()`.
 
-use crate::core::KeyAction;
+use irui_core::core::KeyAction;
 use ropey::Rope;
 
 #[derive(Debug, Clone)]

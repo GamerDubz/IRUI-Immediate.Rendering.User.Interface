@@ -1413,13 +1413,11 @@ dependencies = [
  "accesskit",
  "accesskit_winit",
  "arboard",
- "cosmic-text",
  "irui-core",
+ "irui-layout",
  "kurbo",
- "parley",
  "pollster",
  "rfd",
- "ropey",
  "serde_json",
  "softbuffer",
  "tiny-skia 0.12.0",
@@ -1434,7 +1432,15 @@ dependencies = [
 [[package]]
 name = "irui-core"
 version = "0.1.0"
+
+[[package]]
+name = "irui-layout"
+version = "0.1.0"
 dependencies = [
+ "cosmic-text",
+ "irui-core",
+ "parley",
+ "ropey",
  "taffy",
 ]
 

@@ -9,7 +9,7 @@ keywords = ["gui", "ui", "immediate-mode", "gpu", "reactive"]
 categories = ["gui"]
 
 [workspace]
-members = ["crates/irui-core"]
+members = ["crates/irui-core", "crates/irui-layout"]
 # compare-bench is a standalone crate with its own lockfile and target dir.
 exclude = ["compare-bench"]
 
@@ -29,7 +29,7 @@ required-features = ["mcp"]
 window = ["dep:wgpu", "dep:winit", "dep:pollster"]
 # Real text shaping/rasterization via cosmic-text (HarfBuzz-class shaping,
 # swash rasterization, system font fallback).
-shaped-text = ["dep:cosmic-text"]
+shaped-text = ["irui-layout/shaped-text"]
 # CLI + MCP stdio binary; use a standards-compliant JSON parser.
 mcp = ["dep:serde_json"]
 # OS clipboard via arboard (Ctrl+V paste in the winit runner).
@@ -39,15 +39,15 @@ accesskit = ["dep:accesskit"]
 # Live platform accessibility via accesskit_winit (winit adapter).
 accesskit-winit = ["dep:accesskit_winit", "accesskit", "window"]
 # Rope-backed editor buffer (ropey) for large documents.
-rope = ["dep:ropey"]
+rope = ["irui-layout/rope"]
 # Taffy layout backend (flex/grid/block solver) behind the same Style.
-taffy-layout = ["irui-core/taffy-layout"]
+taffy-layout = ["irui-layout/taffy-layout"]
 # CPU framebuffer presentation. Reuses the window feature’s winit runner.
 softbuffer = ["dep:softbuffer", "window"]
 # Normalized pointer/keyboard/IME input types (winit conversion in runner).
 ui-events = ["dep:ui-events"]
 # Parley text layout backend (Fontique+HarfRust+Skrifa+ICU4X stack).
-parley-text = ["dep:parley"]
+parley-text = ["irui-layout/parley-text"]
 # vello_cpu software rendering backend over the same scene.
 vello-cpu = ["dep:vello_cpu"]
 # ui-events-winit bridge: winit events -> ui-events types in the runners.
@@ -65,18 +65,17 @@ file-dialog = ["dep:rfd"]
 [dependencies]
 # Layer 2 core (ROADMAP P1.1); dependency-free itself, see crates/irui-core.
 irui-core = { path = "crates/irui-core" }
+# Layer 3 solver plugins (ROADMAP P1.1 slice 2), see crates/irui-layout.
+irui-layout = { path = "crates/irui-layout" }
 serde_json = { version = "1", optional = true }
 wgpu = { version = "30", optional = true }
 winit = { version = "0.30", optional = true }
 pollster = { version = "1.0", optional = true }
-cosmic-text = { version = "0.19", optional = true }
 arboard = { version = "3", default-features = false, optional = true }
 accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true }
-ropey = { version = "1.6", optional = true }
 softbuffer = { version = "0.4", optional = true }
 ui-events = { version = "0.3", optional = true }
-parley = { version = "0.14", optional = true }
 vello_cpu = { version = "0.4", optional = true }
 ui-events-winit = { version = "0.3", optional = true }
 vello = { version = "0.12", optional = true }

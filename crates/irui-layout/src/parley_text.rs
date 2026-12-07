@@ -5,7 +5,7 @@
 //! returns `None`), so pair with `shaped-text` when rendered glyphs must
 //! match shaped advances exactly.
 
-use crate::core::{Size, TextSystem};
+use irui_core::core::{Size, TextSystem};
 use parley::{FontContext, LayoutContext, StyleProperty};
 use std::sync::Mutex;
 

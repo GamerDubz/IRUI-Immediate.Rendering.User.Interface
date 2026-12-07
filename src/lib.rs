@@ -111,19 +111,29 @@ pub mod file_dialog;
 pub mod gpu;
 #[cfg(feature = "ui-events")]
 pub mod input;
-#[cfg(feature = "parley-text")]
-pub mod parley_text;
-#[cfg(feature = "rope")]
-pub mod rope_editor;
-#[cfg(feature = "shaped-text")]
-pub mod shaping;
 #[cfg(feature = "tiny-skia")]
 pub mod tiny_skia_backend;
 pub mod ui;
 
 // Layer 2 (ROADMAP P1.1 slice 1): moved to the `irui-core` workspace
 // member, re-exported here so every public path is unchanged.
-pub use irui_core::{anim, core, executor, geom, render, tree};
+pub use irui_core::{anim, core, executor, geom, render};
+
+// Layer 3 (ROADMAP P1.1 slice 2): solver plugins in `irui-layout`.
+#[cfg(feature = "parley-text")]
+pub use irui_layout::parley_text;
+#[cfg(feature = "rope")]
+pub use irui_layout::rope_editor;
+#[cfg(feature = "shaped-text")]
+pub use irui_layout::shaping;
+
+/// `tree` from `irui-core`, plus the taffy solver from `irui-layout`
+/// (P1.1 slice 2) so `irui::tree::arrange_taffy` keeps its path.
+pub mod tree {
+    pub use irui_core::tree::*;
+    #[cfg(feature = "taffy-layout")]
+    pub use irui_layout::taffy_layout::arrange_taffy;
+}
 #[cfg(feature = "vello-cpu")]
 pub mod vello_backend;
 #[cfg(feature = "vello")]
@@ -166,11 +176,11 @@ pub use irui_core::tree::{
 #[cfg(feature = "persistent-arena")]
 pub use irui_core::tree::{build_scene_persistent, PrevScene};
 #[cfg(feature = "parley-text")]
-pub use parley_text::ParleyTextSystem;
+pub use irui_layout::parley_text::ParleyTextSystem;
 #[cfg(feature = "rope")]
-pub use rope_editor::RopeEditor;
+pub use irui_layout::rope_editor::RopeEditor;
 #[cfg(feature = "shaped-text")]
-pub use shaping::CosmicTextSystem;
+pub use irui_layout::shaping::CosmicTextSystem;
 #[cfg(feature = "tiny-skia")]
 pub use tiny_skia_backend::TinySkiaDevice;
 pub use ui::{

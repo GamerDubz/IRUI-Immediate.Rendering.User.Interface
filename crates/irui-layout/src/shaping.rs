@@ -6,8 +6,8 @@
 //!
 //! `FontSystem::new()` scans system fonts (up to ~1s) — create once, share.
 
-use crate::core::{FastMap, GlyphImage, OutlineCmd, Size, TextSystem};
 use cosmic_text::{Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache, Wrap};
+use irui_core::core::{FastMap, GlyphImage, OutlineCmd, Size, TextSystem};
 use std::sync::Mutex;
 
 struct Inner {

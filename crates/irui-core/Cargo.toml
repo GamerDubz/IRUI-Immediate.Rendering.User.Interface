@@ -6,11 +6,8 @@ description = "IRUI Layer 2 core: geometry, arena/style/signals, flex layout + s
 license = "MIT OR Apache-2.0"
 
 [features]
-# Taffy whole-tree solver plugin (moves to irui-layout in ROADMAP P1.3).
-taffy-layout = ["dep:taffy"]
 # Placeholder forwarded from the facade; the persistent scene build in
 # tree.rs is compiled unconditionally (as it was in the single crate).
 persistent-arena = []
 
 [dependencies]
-taffy = { version = "0.16", optional = true }
