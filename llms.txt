@@ -2,7 +2,8 @@
 
 > Immediate-mode Rust UI that sleeps when nothing changes and renders on
 > CPU or GPU from one scene. Workspace (facade `irui` + `irui-core`/
-> `irui-layout`/`irui-frontends`/`irui-backend-gpu`/`irui-backend-cpu`):
+> `irui-layout`/`irui-frontends`/`irui-backend-gpu`/`irui-backend-cpu`/
+> `irui-backend-tui`/`irui-backend-web`/`irui-backend-os`):
 > dependency-free `#![no_std]`+alloc core — Elm `Program`, immediate `Ui`, reactive
 > `Signal`s, arena retained tree, structural-hash frame skipping,
 > own-hash damage diffing, CPU software renderer + optional wgpu/winit

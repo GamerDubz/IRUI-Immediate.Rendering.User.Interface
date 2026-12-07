@@ -33,32 +33,60 @@ crate; every block `ok`, exit 0), clippy `-D warnings`, `fmt
 --check`, hook self-check, wasm core check clean,
 `counter`/`dashboard`/`gpu_smoke` green.
 
-### Handoff snapshot (for a fresh session)
+### Handoff snapshot (for a fresh session — updated 2026-12-07)
 
-- Read in order: `llms.txt` → `AGENTS.md` → this file → `ARCHITECTURE.md`
-  → `GUIDE.md`. ADRs in `docs/adr/` (0001 skip gate · 0002 identity ·
-  0003 seams · 0004 own-hash diffing · 0005 blit study · 0006 layers
-  above core may host DOM/native/FFI/wasm).
+- Read in order: `llms.txt` → `AGENTS.md` → this file (Current step
+  first) → `ARCHITECTURE.md` → `GUIDE.md`. ADRs in `docs/adr/`
+  (0001 skip gate · 0002 identity · 0003 seams · 0004 own-hash diffing
+  · 0005 blit study · 0006 layers above core may host DOM/native/FFI/wasm).
 - Toolchain: `cargo +stable-x86_64-pc-windows-msvc …` (gnullvm default
-  has no linker on this machine).
-- Feature flags: `window` (wgpu+winit), `shaped-text` (cosmic-text),
-  `clipboard` (arboard), `accesskit` + `accesskit-winit` (live a11y in
-  both runners), `rope` (ropey editor), `taffy-layout`, `softbuffer`
-  (CPU window), `ui-events` + `ui-events-winit` (winit→ui-events pointer
-  bridge in both runners), `parley-text`, `vello-cpu`, `vello` (GPU scene
-  backend, shared wgpu-30 device), `tiny-skia` (damage-scoped CPU backend),
-  `persistent-arena` (M10 prototype, opt-in), `mcp`
-  (`irui` CLI + read-only MCP stdio binary), `file-dialog` (rfd).
-- Known remaining gaps (honest): GPUI never benchmarked on this machine
-  (CPUI's published M4 numbers cited instead); bidi is implicit-level
-  visual ordering only (no explicit embeddings/bracket mirroring/Arabic
-  contextual forms — needs a shaped glyph-run seam); colour emoji are
-  tinted monochrome; no IME candidate window (composition/commit
-  consumed, platform draws it); vello GPU renders offscreen and to a
-  live surface via intermediate-texture blit (`examples/vello_windowed.rs`,
-  screenshot-verified alongside the quad pipeline window).
-- Compare-bench methodology caveats live in PERF.md — do not quote its
-  Iced hand-driven whole-frame number without the caveat.
+  has no linker on this machine). Gates: `test --workspace`,
+  `-p irui --features window|shaped-text`,
+  `--workspace --all-features`, clippy `-D warnings`, `fmt --all`,
+  hook self-check `python .claude/hooks/test_hooks.py`.
+- Workspace (Phase 1 complete, Phase 2 complete, P3.2 slice 1):
+  `irui` facade (root, re-exports everything at original paths) ·
+  `irui-core` (`#![no_std]`+alloc, zero deps; default `std` feature
+  gates thread-locals/FileDialog/PPM+terminal io/OKLab libm;
+  `IRUIBackend` trait + `Frame` in `backend.rs`) · `irui-layout`
+  (taffy/cosmic/parley/rope plugins, `arrange` seam) ·
+  `irui-frontends` (`Ui`/`Program`/`App`, 12 core widgets incl.
+  progress, `TestHarness`, `App::arena_snapshot()`) ·
+  `irui-backend-gpu` (wgpu quad renderer behind `IRUIBackend`,
+  windowless `renderer` feature, vello device) ·
+  `irui-backend-cpu` (tiny-skia/vello_cpu/`CpuRenderer` behind the
+  trait, softbuffer runner; facade `FallbackDevice` +
+  `run_windowed_auto` + `irui::run` happy path) ·
+  `irui-backend-tui` (`TerminalDevice` + UAX#14 wrap, crossterm
+  `run_tui`) · `irui-backend-web` (binary arena-patch protocol v1,
+  pure no_std) · `irui-backend-os` (neutral projector + Win32 host
+  behind feature `windows`; events/IME/menus/macOS/GTK remain).
+- Facade features: `window`, `shaped-text`, `clipboard`, `accesskit`
+  + `accesskit-winit`, `rope`, `taffy-layout`, `softbuffer`,
+  `ui-events` + `ui-events-winit`, `parley-text`, `vello-cpu`,
+  `vello`, `tiny-skia`, `persistent-arena`, `mcp` (CLI+MCP stdio),
+  `file-dialog`, `tui` (crossterm runner).
+- Verified state (2026-12-07): all-features suite green (every block
+  `ok`), clippy `-D warnings` clean, fmt clean;
+  `cargo check -p irui-core --no-default-features --target
+  wasm32-unknown-unknown` clean (also `-p irui-backend-web`);
+  `gpu_smoke` pixel parity (GTX 1070); PERF.md refresh 2026-12-07.
+- Current step: P3.2 slice 2+ (native event back-channel, IME/menus
+  via muda, macOS/GTK hosts — see Current step above). Then P3.3
+  (MCU), P3.4 (HTML/CSS), P3.5 (kasuari/CAD), P3.6 (shader/XR),
+  💡 LiveView-full/FFI trigger-based.
+- Known remaining gaps (honest): GPUI never benchmarked on this
+  machine (CPUI's published M4 numbers cited instead); bidi is
+  implicit-level visual ordering only (no explicit embeddings/
+  bracket mirroring/Arabic contextual forms — needs a shaped
+  glyph-run seam); colour emoji are tinted monochrome; no IME
+  candidate window (composition/commit consumed, platform draws
+  it); `poll_events` is a no-op on all current `IRUIBackend`
+  impls (events flow via push-based runners/`App`); `RunnerEvent`
+  duplicated between backend-gpu/cpu runners (unify when runners
+  sit behind the trait); taffy rebuilds its tree per solved frame.
+- Compare-bench methodology caveats live in PERF.md — do not quote
+  its Iced hand-driven whole-frame number without the caveat.
 
 ## Milestones
 

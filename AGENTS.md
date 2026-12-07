@@ -89,6 +89,9 @@ Claude Code tooling in `.claude/`:
 | wgpu renderer + winit runner, signal wakeup user-event | `crates/irui-backend-gpu/src/gpu.rs`, `runner.rs` (feature `window`) |
 | softbuffer CPU runner, tiny-skia/vello_cpu devices | `crates/irui-backend-cpu/src/softbuffer_runner.rs`, `tiny_skia_backend.rs`, `vello_backend.rs` |
 | vello GPU scene backend | `crates/irui-backend-gpu/src/vello_gpu_backend.rs` (feature `vello`) |
+| ANSI terminal device + crossterm runner | `crates/irui-backend-tui/src/terminal.rs`, `runner.rs` |
+| Binary arena-patch protocol (web) | `crates/irui-backend-web/src/lib.rs` |
+| Native OS projector + Win32 host | `crates/irui-backend-os/src/lib.rs`, `windows_host.rs` |
 
 ## Roadmap convention
 
