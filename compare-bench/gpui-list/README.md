@@ -8,9 +8,10 @@ cargo run --locked --release --manifest-path compare-bench/gpui-list/Cargo.toml
 ```
 
 On Debian/Ubuntu, the GPUI Kit headless test build needs development libraries
-such as `libfontconfig-dev` and `libxkbcommon-dev`. Only this comparison crate
-depends on [GPUI Kit 0.12.0](https://github.com/longbridge/gpui-kit/tree/v0.12.0)
-and its pinned GPUI Pre 0.3.15 engine. No window or GPU is needed for the run.
+such as `libfontconfig-dev` and `libxkbcommon-dev`. The comparison uses
+the virtual list from [GPUI Kit 0.12.0](https://github.com/longbridge/gpui-kit/tree/v0.12.0)
+through `gpui-base` and the same GPUI Pre 0.3.15 engine. The benchmark
+depends directly on those crates and the platform adapter. It needs no window or GPU.
 
 Both sides show the same ten labeled rows out of 100,000, in the same 320×280
 layout with 28-pixel rows. A 480-frame trace moves through four 120-frame

@@ -1,11 +1,9 @@
-use gpui_kit::{
+use gpui::{
     AppContext as _, Context, IntoElement, Pixels, Render, ScrollHandle, Size, Styled as _,
-    TestAppContext, TestDispatcher, Window, WindowHandle,
-    base::{VirtualListScrollHandle, v_virtual_list},
-    div, point,
-    prelude::ParentElement as _,
+    TestAppContext, TestDispatcher, Window, WindowHandle, div, point, prelude::ParentElement as _,
     px, size,
 };
+use gpui_base::{VirtualListScrollHandle, v_virtual_list};
 use std::{cell::RefCell, hint::black_box, rc::Rc, time::Instant};
 
 const ROWS: usize = 100_000;
@@ -97,7 +95,7 @@ struct GpuiBench {
 
 impl GpuiBench {
     fn new() -> Self {
-        let text_system = gpui_kit::platform::current_platform(true).text_system();
+        let text_system = gpui_platform::current_platform(true).text_system();
         let mut cx =
             TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
         cx.disable_accessibility();
