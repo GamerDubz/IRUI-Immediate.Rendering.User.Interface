@@ -356,6 +356,7 @@ impl CpuRenderer {
     }
 
     #[cfg(feature = "std")]
+    /// Export to a caller-selected local path using the process's filesystem permissions.
     pub fn write_ppm(&self, path: &str) -> std::io::Result<()> {
         let mut f = std::fs::File::create(path)?;
         write!(f, "P6\n{} {}\n255\n", self.w, self.h)?;

@@ -5,7 +5,7 @@
 //! as `FrameInput` (later P3.2 slice).
 
 use crate::NativeHost;
-use irui_core::core::{FastMap, NodeId};
+use irui_core::core::{FastMap, NodeId, Rect};
 use irui_core::tree::{Kind, NodeSnapshot};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
@@ -80,6 +80,7 @@ fn is_text_kind(kind: Kind) -> bool {
 pub struct Win32Host {
     root: HWND,
     map: FastMap<NodeId, HWND>,
+    origins: FastMap<NodeId, (f32, f32)>,
 }
 
 impl Win32Host {
@@ -110,6 +111,7 @@ impl Win32Host {
         Ok(Self {
             root,
             map: FastMap::default(),
+            origins: FastMap::default(),
         })
     }
 
@@ -117,8 +119,17 @@ impl Win32Host {
         self.map.get(&id).copied()
     }
 
+    fn relative_rect(&self, node: &NodeSnapshot) -> Rect {
+        let (x, y) = node
+            .parent
+            .and_then(|id| self.origins.get(&id))
+            .copied()
+            .unwrap_or_default();
+        Rect::new(node.rect.x - x, node.rect.y - y, node.rect.w, node.rect.h)
+    }
+
     fn apply_state(&self, hwnd: HWND, node: &NodeSnapshot) {
-        let r = node.rect;
+        let r = self.relative_rect(node);
         unsafe {
             let _ = MoveWindow(
                 hwnd,
@@ -146,17 +157,17 @@ impl Win32Host {
                     );
                 }
                 Kind::Slider | Kind::Progress => {
-                    let msg = if node.kind == Kind::Slider {
-                        TBM_SETPOS
+                    let pos = (node.value.clamp(0.0, 1.0) * 100.0) as usize;
+                    let (message, wparam, lparam) = if node.kind == Kind::Slider {
+                        (TBM_SETPOS, 1, pos as isize)
                     } else {
-                        PBM_SETPOS
+                        (PBM_SETPOS, pos, 0)
                     };
-                    let pos = (node.value.clamp(0.0, 1.0) * 100.0) as i32;
                     let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
                         hwnd,
-                        msg,
-                        Some(windows::Win32::Foundation::WPARAM(1)),
-                        Some(windows::Win32::Foundation::LPARAM(pos as isize)),
+                        message,
+                        Some(windows::Win32::Foundation::WPARAM(wparam)),
+                        Some(windows::Win32::Foundation::LPARAM(lparam)),
                     );
                 }
                 _ => {}
@@ -168,6 +179,7 @@ impl Win32Host {
 impl NativeHost for Win32Host {
     fn upsert(&mut self, node: &NodeSnapshot) {
         if let Some(hwnd) = self.map.get(&node.id).copied() {
+            self.origins.insert(node.id, (node.rect.x, node.rect.y));
             self.apply_state(hwnd, node);
             return;
         }
@@ -181,7 +193,7 @@ impl NativeHost for Win32Host {
         let style = windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
             WS_CHILD.0 | WS_VISIBLE.0 | extra_style,
         );
-        let r = node.rect;
+        let r = self.relative_rect(node);
         let hwnd = unsafe {
             CreateWindowExW(
                 Default::default(),
@@ -201,6 +213,7 @@ impl NativeHost for Win32Host {
         match hwnd {
             Ok(h) => {
                 self.map.insert(node.id, h);
+                self.origins.insert(node.id, (node.rect.x, node.rect.y));
                 self.apply_state(h, node);
             }
             Err(e) => eprintln!("irui-backend-os: create {:?} failed: {e}", node.kind),
@@ -208,6 +221,7 @@ impl NativeHost for Win32Host {
     }
 
     fn remove(&mut self, id: NodeId) {
+        self.origins.remove(&id);
         if let Some(hwnd) = self.map.remove(&id) {
             unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -227,13 +241,14 @@ impl Drop for Win32Host {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use irui_core::core::{Rect, Style};
+    use irui_core::core::Style;
     use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
 
     fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str, rect: Rect) -> NodeSnapshot {
         NodeSnapshot {
             id,
             parent,
+            sibling_index: 0,
             kind,
             text: text.to_owned(),
             rect,
@@ -250,6 +265,44 @@ mod tests {
             return String::new();
         }
         String::from_utf16_lossy(&buf[..n as usize])
+    }
+
+    #[test]
+    fn nested_progress_uses_relative_coordinates_and_requested_value() {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SendMessageW};
+
+        const PBM_GETPOS: u32 = 0x0408;
+        let mut host = Win32Host::new("progress test", 320, 200).unwrap();
+        host.upsert(&snap(
+            1,
+            None,
+            Kind::Container,
+            "",
+            Rect::new(16.0, 16.0, 200.0, 100.0),
+        ));
+        let mut progress = snap(
+            2,
+            Some(1),
+            Kind::Progress,
+            "",
+            Rect::new(24.0, 24.0, 100.0, 20.0),
+        );
+        for (x, value, expected) in [(24.0, 0.75, 75), (28.0, 0.5, 50)] {
+            progress.rect.x = x;
+            progress.value = value;
+            host.upsert(&progress);
+            let mut parent_rect = RECT::default();
+            let mut control_rect = RECT::default();
+            let control = host.hwnd_of(2).unwrap();
+            unsafe {
+                GetWindowRect(host.hwnd_of(1).unwrap(), &mut parent_rect).unwrap();
+                GetWindowRect(control, &mut control_rect).unwrap();
+                assert_eq!(SendMessageW(control, PBM_GETPOS, None, None).0, expected);
+            }
+            assert_eq!(control_rect.left - parent_rect.left, x as i32 - 16);
+            assert_eq!(control_rect.top - parent_rect.top, 8);
+        }
     }
 
     #[test]

@@ -73,6 +73,7 @@ fn is_quit(ev: &Event) -> bool {
 struct RawModeGuard;
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
         let _ = crossterm::terminal::disable_raw_mode();
     }
 }
@@ -83,6 +84,7 @@ impl Drop for RawModeGuard {
 pub fn run_tui<P: Program>(model: P::Model) -> Result<(), Box<dyn std::error::Error>> {
     crossterm::terminal::enable_raw_mode()?;
     let _guard = RawModeGuard;
+    crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
     let (cols, rows) = crossterm::terminal::size()?;
     let mut dev = TerminalDevice::new(std::io::stdout(), cols, rows);
     let mut app = App::<P>::new(

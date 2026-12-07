@@ -25,9 +25,9 @@ clipboard = ["dep:arboard"]
 shaped-text = ["irui-layout/shaped-text"]
 
 [dependencies]
-irui-core = { path = "../irui-core" }
-irui-frontends = { path = "../irui-frontends" }
-irui-layout = { path = "../irui-layout" }
+irui-core = { path = "../irui-core", version = "0.1.0" }
+irui-frontends = { path = "../irui-frontends", version = "0.1.0" }
+irui-layout = { path = "../irui-layout", version = "0.1.0" }
 softbuffer = { version = "0.4", optional = true }
 winit = { version = "0.30", optional = true }
 tiny-skia = { version = "0.12", optional = true }

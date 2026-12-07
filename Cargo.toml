@@ -92,16 +92,16 @@ file-dialog = ["dep:rfd"]
 
 [dependencies]
 # Layer 2 core (ROADMAP P1.1); dependency-free itself, see crates/irui-core.
-irui-core = { path = "crates/irui-core" }
+irui-core = { path = "crates/irui-core", version = "0.1.0" }
 # Layer 3 solver plugins (ROADMAP P1.1 slice 2), see crates/irui-layout.
-irui-layout = { path = "crates/irui-layout" }
+irui-layout = { path = "crates/irui-layout", version = "0.1.0" }
 # Layer 1 front-end (ROADMAP P1.1 slice 3), see crates/irui-frontends.
-irui-frontends = { path = "crates/irui-frontends" }
+irui-frontends = { path = "crates/irui-frontends", version = "0.1.0" }
 # Layer 4 backends (ROADMAP P1.1 slice 4), see crates/irui-backend-*.
-irui-backend-gpu = { path = "crates/irui-backend-gpu" }
-irui-backend-cpu = { path = "crates/irui-backend-cpu" }
+irui-backend-gpu = { path = "crates/irui-backend-gpu", version = "0.1.0" }
+irui-backend-cpu = { path = "crates/irui-backend-cpu", version = "0.1.0" }
 # Layer 4 terminal target (ROADMAP P2.2), see crates/irui-backend-tui.
-irui-backend-tui = { path = "crates/irui-backend-tui" }
+irui-backend-tui = { path = "crates/irui-backend-tui", version = "0.1.0" }
 serde_json = { version = "1", optional = true }
 # Kept for examples/vello_windowed.rs direct use (see `window` feature).
 wgpu = { version = "30", optional = true }

@@ -1765,3 +1765,8 @@ fn arena_snapshot_walks_the_retained_tree() {
     assert!(snap.iter().any(|n| n.kind == Kind::Slider));
     assert!(snap.iter().all(|n| n.rect.w >= 0.0 && n.rect.h >= 0.0));
 }
+
+#[test]
+fn terminal_device_remains_available_through_render_module() {
+    let _device = irui::render::TerminalDevice::new(Vec::<u8>::new(), 1, 1);
+}

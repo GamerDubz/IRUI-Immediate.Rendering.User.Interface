@@ -9,16 +9,16 @@
 //! (WebSocket/DOM) is Phase 3 — this slice proves the protocol and
 //! the `no_std` build (`irui-core` with default features off).
 //!
-//! Wire format v1 (all integers little-endian, floats as LE f32 bits):
+//! Wire format v1 (all integers little-endian, IEEE floats in little-endian order):
 //! ```text
 //! magic "IRUI" | version u8 = 1 | flags u8 (bit0: viewport present)
 //! [viewport: w f32, h f32]
 //! damage:  uvarint count, then count × (x, y, w, h) f32
 //! removes: uvarint count, then count × u64 id
 //! upserts: uvarint count, then per node:
-//!   id u64 | parent u64 (u64::MAX = none) | kind u8 (stable map below)
+//!   id u64 | parent u64 (u64::MAX = none) | sibling index uvarint | kind u8 (stable map below)
 //!   text: uvarint byte len + utf8 bytes
-//!   rect: 4 × f32 | value f32 | checked u8
+//!   rect: 4 × f32 | value f64 | checked u8
 //!   style: direction u8 | align u8 | justify u8
 //!          font_size f32 | gap f32 | grow f32 | radius f32
 //!          padding 4×f32 (t,r,b,l) | margin 4×f32
@@ -328,11 +328,12 @@ fn put_style(out: &mut Vec<u8>, s: &Style) {
 fn put_node(out: &mut Vec<u8>, n: &NodeSnapshot) {
     out.extend_from_slice(&n.id.to_le_bytes());
     out.extend_from_slice(&n.parent.unwrap_or(u64::MAX).to_le_bytes());
+    put_uvarint(out, n.sibling_index as u64);
     out.push(kind_to_wire(n.kind));
     put_uvarint(out, n.text.len() as u64);
     out.extend_from_slice(n.text.as_bytes());
     put_rect(out, &n.rect);
-    put_f32(out, n.value as f32);
+    out.extend_from_slice(&n.value.to_le_bytes());
     out.push(if n.checked { 1 } else { 0 });
     put_style(out, &n.style);
 }
@@ -368,6 +369,9 @@ impl Cursor<'_> {
         let mut shift = 0u32;
         loop {
             let b = self.byte()?;
+            if shift == 63 && b > 1 {
+                return Err(DecodeError::InvalidData("varint overflow"));
+            }
             v |= ((b & 0x7f) as u64) << shift;
             if b & 0x80 == 0 {
                 return Ok(v);
@@ -458,7 +462,10 @@ impl Cursor<'_> {
             border: self.opt_color()?,
             grid_cols: match self.byte()? {
                 0 => None,
-                1 => Some(self.uvarint()? as usize),
+                1 => Some(
+                    usize::try_from(self.uvarint()?)
+                        .map_err(|_| DecodeError::InvalidData("grid column count out of range"))?,
+                ),
                 _ => return Err(DecodeError::InvalidData("bad option tag")),
             },
             direction,
@@ -474,12 +481,14 @@ impl Cursor<'_> {
         } else {
             Some(parent_raw)
         };
+        let sibling_index = usize::try_from(self.uvarint()?)
+            .map_err(|_| DecodeError::InvalidData("sibling index out of range"))?;
         let kind = kind_from_wire(self.byte()?)?;
         let len = usize::try_from(self.uvarint()?).map_err(|_| DecodeError::Truncated)?;
         let text_bytes = self.bytes(len)?.to_vec();
         let text = String::from_utf8(text_bytes).map_err(|_| DecodeError::InvalidUtf8)?;
         let rect = self.rect()?;
-        let value = self.f32()? as f64;
+        let value = f64::from_bits(self.u64()?);
         let checked = match self.byte()? {
             0 => false,
             1 => true,
@@ -489,6 +498,7 @@ impl Cursor<'_> {
         Ok(NodeSnapshot {
             id,
             parent,
+            sibling_index,
             kind,
             text,
             rect,
@@ -509,6 +519,7 @@ mod tests {
         NodeSnapshot {
             id,
             parent,
+            sibling_index: 0,
             kind,
             text: text.to_owned(),
             rect,
@@ -526,6 +537,8 @@ mod tests {
             "hello",
             Rect::new(8.0, 8.0, 50.0, 16.0),
         );
+        styled.value = 0.1;
+        styled.sibling_index = 1;
         styled.style = Style::default().width(120.0).gap(4.0).padding_all(6.0);
         styled.style.bg = Some(Color::rgb(10, 20, 30));
         styled.style.grid_cols = Some(2);
@@ -575,6 +588,24 @@ mod tests {
         assert_eq!(p.upserts.len(), 2, "changed button + new styled label");
         apply(&mut state, &p);
         assert_eq!(state, to_state(&new));
+    }
+
+    #[test]
+    fn keyed_reorder_survives_patch_replay_without_geometry_changes() {
+        let (_, old) = sample();
+        let mut new = old.clone();
+        new[1].sibling_index = 1;
+        new[2].sibling_index = 0;
+        new.swap(1, 2);
+        let mut state = to_state(&old);
+        let wire = diff(&old, &new, (300.0, 100.0)).encode();
+        apply(&mut state, &Patch::decode(&wire).unwrap());
+        let mut children: Vec<_> = state.values().filter(|n| n.parent == Some(1)).collect();
+        children.sort_by_key(|n| n.sibling_index);
+        assert_eq!(
+            children.into_iter().map(|n| n.id).collect::<Vec<_>>(),
+            alloc::vec![3, 2]
+        );
     }
 
     #[test]

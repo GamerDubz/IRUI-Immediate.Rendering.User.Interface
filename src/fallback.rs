@@ -14,7 +14,7 @@ use irui_core::Size;
 
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 use irui_backend_cpu::tiny_skia_backend::TinySkiaDevice;
-#[cfg(feature = "window")]
+#[cfg(all(feature = "window", any(feature = "tiny-skia", feature = "softbuffer")))]
 use irui_backend_gpu::gpu::WgpuRenderer;
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 use irui_core::backend::{Frame, IRUIBackend};

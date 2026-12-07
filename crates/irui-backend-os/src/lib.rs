@@ -58,8 +58,16 @@ impl<H: NativeHost> Projector<H> {
         for id in &patch.removes {
             self.host.remove(*id);
         }
-        for n in &patch.upserts {
-            self.host.upsert(n);
+        let current: BTreeMap<_, _> = snapshot.iter().map(|node| (node.id, node)).collect();
+        let parent_origin = |parent: &NodeSnapshot| (parent.rect.x, parent.rect.y);
+        for node in snapshot {
+            let parent_moved = node.parent.is_some_and(|id| {
+                self.state.get(&id).map(parent_origin)
+                    != current.get(&id).map(|parent| parent_origin(parent))
+            });
+            if self.state.get(&node.id) != Some(node) || parent_moved {
+                self.host.upsert(node);
+            }
         }
         irui_backend_web::apply(&mut self.state, &patch);
     }
@@ -91,6 +99,7 @@ mod tests {
         NodeSnapshot {
             id,
             parent,
+            sibling_index: 0,
             kind,
             text: text.to_owned(),
             rect: Rect::new(0.0, 0.0, 10.0, 10.0),
@@ -98,6 +107,20 @@ mod tests {
             value: 0.0,
             checked: false,
         }
+    }
+
+    #[test]
+    fn moving_a_parent_repositions_its_child_at_the_same_absolute_origin() {
+        let mut projector = Projector::new(RecordingHost::default(), (200.0, 100.0));
+        let mut nodes = [
+            snap(1, None, Kind::Container, ""),
+            snap(2, Some(1), Kind::Label, "child"),
+        ];
+        projector.apply_snapshot(&nodes);
+        projector.host().calls.clear();
+        nodes[0].rect.x = 4.0;
+        projector.apply_snapshot(&nodes);
+        assert_eq!(projector.host().calls, ["upsert:1:", "upsert:2:child"]);
     }
 
     #[test]

@@ -111,7 +111,11 @@ pub use irui_backend_cpu::tiny_skia_backend;
 
 // Layer 2 (ROADMAP P1.1 slice 1): moved to the `irui-core` workspace
 // member, re-exported here so every public path is unchanged.
-pub use irui_core::{anim, core, executor, geom, render};
+pub use irui_core::{anim, core, executor, geom};
+pub mod render {
+    pub use irui_backend_tui::TerminalDevice;
+    pub use irui_core::render::*;
+}
 
 // Layer 1 (ROADMAP P1.1 slice 3): immediate/Elm front-end in
 // `irui-frontends` (`input` carries the FrameInput cycle with it).

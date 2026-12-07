@@ -18,7 +18,7 @@ taffy-layout = ["irui-layout/taffy-layout"]
 persistent-arena = ["irui-core/persistent-arena"]
 
 [dependencies]
-irui-core = { path = "../irui-core" }
-irui-layout = { path = "../irui-layout" }
+irui-core = { path = "../irui-core", version = "0.1.0" }
+irui-layout = { path = "../irui-layout", version = "0.1.0" }
 accesskit = { version = "0.25", optional = true }
 ui-events = { version = "0.3", optional = true }

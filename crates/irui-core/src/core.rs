@@ -747,12 +747,6 @@ impl TextEditor {
 
 // ---------------------------------------------------------------- reactive signals (Slint-style properties)
 
-// Registries are process-global by design (signal ids are global).
-// Default `std` feature: thread-locals (exact historical behaviour).
-// no_std fallback: unsynchronized `OnceCell<UnsafeCell<…>>` statics —
-// sound only under the crate's single-threaded contract (MCU/wasm
-// targets have one execution thread); multi-threaded use requires
-// the std feature.
 #[cfg(feature = "std")]
 thread_local! {
     static SIGNAL_VERSIONS: RefCell<FastMap<u64, u64>> = RefCell::new(FastMap::default());
@@ -762,85 +756,28 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
-/// no_std registry cell. `unsafe impl Sync` is sound only under the
-/// single-threaded contract above: on MCU/wasm targets there is one
-/// execution thread, so the cell is never accessed concurrently.
-/// Multi-threaded targets must use the default `std` feature.
-#[cfg(not(feature = "std"))]
-struct NsCell<T>(core::cell::UnsafeCell<T>);
-
-#[cfg(not(feature = "std"))]
-unsafe impl<T> Sync for NsCell<T> {}
-
-#[cfg(not(feature = "std"))]
-impl<T> NsCell<T> {
-    fn get(&self) -> &T {
-        // SAFETY: single-threaded contract (see above).
-        unsafe { &*self.0.get() }
-    }
-}
-
-#[cfg(not(feature = "std"))]
-static SIGNAL_VERSIONS_NS: NsCell<RefCell<FastMap<u64, u64>>> =
-    NsCell(core::cell::UnsafeCell::new(RefCell::new(FastMap::new())));
-#[cfg(not(feature = "std"))]
-static TRACK_STACK_NS: NsCell<RefCell<Vec<Vec<(u64, u64)>>>> =
-    NsCell(core::cell::UnsafeCell::new(RefCell::new(Vec::new())));
-#[cfg(not(feature = "std"))]
-static NEXT_SIGNAL_NS: NsCell<RefCell<u64>> = NsCell(core::cell::UnsafeCell::new(RefCell::new(1)));
-#[cfg(not(feature = "std"))]
-static WAKERS_NS: NsCell<RefCell<Vec<alloc::sync::Arc<dyn Fn() + Send + Sync>>>> =
-    NsCell(core::cell::UnsafeCell::new(RefCell::new(Vec::new())));
-
-fn with_versions<R>(f: impl FnOnce(&RefCell<FastMap<u64, u64>>) -> R) -> R {
-    #[cfg(feature = "std")]
-    return SIGNAL_VERSIONS.with(f);
-    #[cfg(not(feature = "std"))]
-    return f(SIGNAL_VERSIONS_NS.get());
-}
-
-fn with_track_stack<R>(f: impl FnOnce(&RefCell<Vec<Vec<(u64, u64)>>>) -> R) -> R {
-    #[cfg(feature = "std")]
-    return TRACK_STACK.with(f);
-    #[cfg(not(feature = "std"))]
-    return f(TRACK_STACK_NS.get());
-}
-
-fn with_wakers<R>(
-    f: impl FnOnce(&RefCell<Vec<alloc::sync::Arc<dyn Fn() + Send + Sync>>>) -> R,
-) -> R {
-    #[cfg(feature = "std")]
-    return WAKERS.with(f);
-    #[cfg(not(feature = "std"))]
-    return f(WAKERS_NS.get());
-}
-
-fn with_next_signal<R>(f: impl FnOnce(&RefCell<u64>) -> R) -> R {
-    #[cfg(feature = "std")]
-    return NEXT_SIGNAL.with(f);
-    #[cfg(not(feature = "std"))]
-    return f(NEXT_SIGNAL_NS.get());
-}
-
 /// Register a callback invoked whenever any `Signal` actually changes value.
 /// This is the idle-wakeup trigger: a platform loop (see `run_windowed`)
 /// registers a waker that requests a redraw, so the event loop can sleep
 /// (`ControlFlow::Wait`) instead of running view+hash at refresh rate.
 /// Immediate-mode view execution stays the primary model; signals decide
 /// *when* to wake, the structural hash decides *what* to repaint.
+#[cfg(feature = "std")]
 pub fn register_wakeup<F: Fn() + Send + Sync + 'static>(f: F) {
-    with_wakers(|w| w.borrow_mut().push(alloc::sync::Arc::new(f)));
+    WAKERS.with(|w| w.borrow_mut().push(alloc::sync::Arc::new(f)));
 }
 
+#[cfg(feature = "std")]
 fn run_wakeups() {
-    let cbs: Vec<_> = with_wakers(|w| w.borrow().clone());
+    let cbs: Vec<_> = WAKERS.with(|w| w.borrow().clone());
     for cb in cbs {
         cb();
     }
 }
 
+#[cfg(feature = "std")]
 fn next_signal_id() -> u64 {
-    with_next_signal(|n| {
+    NEXT_SIGNAL.with(|n| {
         let mut n = n.borrow_mut();
         let v = *n;
         *n += 1;
@@ -848,19 +785,22 @@ fn next_signal_id() -> u64 {
     })
 }
 
+#[cfg(feature = "std")]
 pub fn signal_version(id: u64) -> u64 {
-    with_versions(|m| m.borrow().get(&id).copied().unwrap_or(0))
+    SIGNAL_VERSIONS.with(|m| m.borrow().get(&id).copied().unwrap_or(0))
 }
 
 /// Run `f` while recording every `Signal::get`. Returns the deps snapshot
 /// `(signal_id, version)` the app compares against next frame.
+#[cfg(feature = "std")]
 pub fn track<T>(f: impl FnOnce() -> T) -> (T, Vec<(u64, u64)>) {
-    with_track_stack(|s| s.borrow_mut().push(Vec::new()));
+    TRACK_STACK.with(|s| s.borrow_mut().push(Vec::new()));
     let out = f();
-    let deps = with_track_stack(|s| s.borrow_mut().pop().unwrap());
+    let deps = TRACK_STACK.with(|s| s.borrow_mut().pop().unwrap());
     (out, deps)
 }
 
+#[cfg(feature = "std")]
 pub fn deps_changed(deps: &[(u64, u64)]) -> bool {
     deps.iter().any(|&(id, v)| signal_version(id) != v)
 }
@@ -870,12 +810,14 @@ pub fn deps_changed(deps: &[(u64, u64)]) -> bool {
 /// equal-value writes never trigger repaint (Slint binding semantics).
 #[derive(Debug)]
 pub struct Signal<T> {
+    #[cfg(feature = "std")]
     id: u64,
     inner: Rc<RefCell<(T, u64)>>,
 }
 impl<T> Clone for Signal<T> {
     fn clone(&self) -> Self {
         Self {
+            #[cfg(feature = "std")]
             id: self.id,
             inner: Rc::clone(&self.inner),
         }
@@ -883,22 +825,26 @@ impl<T> Clone for Signal<T> {
 }
 impl<T: Clone + PartialEq> Signal<T> {
     pub fn new(initial: T) -> Self {
+        #[cfg(feature = "std")]
         let id = next_signal_id();
-        with_versions(|m| {
+        #[cfg(feature = "std")]
+        SIGNAL_VERSIONS.with(|m| {
             m.borrow_mut().insert(id, 0);
         });
         Self {
+            #[cfg(feature = "std")]
             id,
             inner: Rc::new(RefCell::new((initial, 0))),
         }
     }
     pub fn get(&self) -> T {
-        let (v, ver) = self.inner.borrow().clone();
-        with_track_stack(|s| {
+        let (v, _version) = self.inner.borrow().clone();
+        #[cfg(feature = "std")]
+        TRACK_STACK.with(|s| {
             let mut s = s.borrow_mut();
             if let Some(top) = s.last_mut() {
                 if !top.iter().any(|&(i, _)| i == self.id) {
-                    top.push((self.id, ver));
+                    top.push((self.id, _version));
                 }
             }
         });
@@ -914,11 +860,14 @@ impl<T: Clone + PartialEq> Signal<T> {
         }
         inner.0 = v;
         inner.1 += 1;
+        #[cfg(feature = "std")]
         let ver = inner.1;
         drop(inner);
-        with_versions(|m| {
+        #[cfg(feature = "std")]
+        SIGNAL_VERSIONS.with(|m| {
             m.borrow_mut().insert(self.id, ver);
         });
+        #[cfg(feature = "std")]
         run_wakeups();
     }
     pub fn update(&self, f: impl FnOnce(&mut T)) {
@@ -927,17 +876,21 @@ impl<T: Clone + PartialEq> Signal<T> {
         f(&mut inner.0);
         if inner.0 != old {
             inner.1 += 1;
+            #[cfg(feature = "std")]
             let ver = inner.1;
             drop(inner);
-            with_versions(|m| {
+            #[cfg(feature = "std")]
+            SIGNAL_VERSIONS.with(|m| {
                 m.borrow_mut().insert(self.id, ver);
             });
+            #[cfg(feature = "std")]
             run_wakeups();
         }
     }
     pub fn version(&self) -> u64 {
         self.inner.borrow().1
     }
+    #[cfg(feature = "std")]
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -946,6 +899,17 @@ impl<T: Clone + PartialEq> Signal<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "std"))]
+    #[test]
+    fn local_signal_supports_shared_value_and_versions() {
+        let signal = Signal::new(1);
+        let alias = signal.clone();
+        alias.set(1);
+        assert_eq!(signal.version(), 0);
+        alias.update(|value| *value += 1);
+        assert_eq!((signal.get(), signal.version()), (2, 1));
+    }
 
     #[test]
     fn interner_dedups() {
@@ -987,6 +951,7 @@ mod tests {
         assert_eq!(*a.get(z), 3);
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn signal_only_bumps_on_real_change_and_tracks() {
         let s = Signal::new(1i32);
@@ -1000,6 +965,7 @@ mod tests {
         assert!(deps_changed(&deps));
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn signal_change_fires_wakeups_only_on_real_change() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1033,7 +999,7 @@ mod tests {
 
     #[test]
     fn visual_order_bidi_cases() {
-        use std::borrow::Cow;
+        use alloc::borrow::Cow;
         // Pure LTR: borrowed, unchanged.
         let s = "hello 123";
         assert!(matches!(visual_order(s), Cow::Borrowed(_)));

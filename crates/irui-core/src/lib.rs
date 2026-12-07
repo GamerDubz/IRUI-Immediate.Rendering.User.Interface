@@ -13,8 +13,7 @@
 //! `#![no_std]` + `alloc` (P1.2): the default `std` feature adds only
 //! the std-gated surface (thread-local signal registries, `FileDialog`,
 //! PPM/terminal io). `--no-default-features` builds pure no_std+alloc
-//! for single-threaded targets (wasm32/MCU); every workspace consumer
-//! enables the default `std` feature.
+//! with local signals. Dependency tracking and wakeup registration require `std`.
 
 #![no_std]
 
@@ -34,15 +33,14 @@ pub mod tree;
 
 pub use anim::{Easing, Keyframes, Spring};
 pub use backend::{Frame, IRUIBackend};
-#[cfg(feature = "std")]
-pub use core::FileDialog;
 pub use core::{
-    char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, shape_text, signal_version, track,
-    visual_order, wrap_lines, Align, Arena, BuildFastHasher, Clipboard, Color, DefaultTextSystem,
-    Direction, Edges, FastHasher, FastMap, GenHandle, Glyph, GlyphImage, InternId, Interner,
-    Justify, KeyAction, NodeId, OutlineCmd, Point, Rect, ShapedText, Signal, Size, Style,
-    TextCache, TextEditor, TextSystem,
+    char_advance, fnv1a, mix_u64, shape_text, visual_order, wrap_lines, Align, Arena,
+    BuildFastHasher, Clipboard, Color, DefaultTextSystem, Direction, Edges, FastHasher, FastMap,
+    GenHandle, Glyph, GlyphImage, InternId, Interner, Justify, KeyAction, NodeId, OutlineCmd,
+    Point, Rect, ShapedText, Signal, Size, Style, TextCache, TextEditor, TextSystem,
 };
+#[cfg(feature = "std")]
+pub use core::{deps_changed, register_wakeup, signal_version, track, FileDialog};
 pub use executor::{Executor, TaskId};
 pub use render::{batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem};
 pub use tree::{

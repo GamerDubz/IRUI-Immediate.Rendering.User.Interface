@@ -661,6 +661,8 @@ pub struct Retained {
 /// front-ends; diffed/encoded by `irui-backend-web`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeSnapshot {
+    /// Zero-based paint order among children of the same parent.
+    pub sibling_index: usize,
     pub id: NodeId,
     pub parent: Option<NodeId>,
     pub kind: Kind,

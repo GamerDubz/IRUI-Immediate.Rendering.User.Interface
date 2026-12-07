@@ -16,7 +16,7 @@ rope = ["dep:ropey"]
 taffy-layout = ["dep:taffy"]
 
 [dependencies]
-irui-core = { path = "../irui-core" }
+irui-core = { path = "../irui-core", version = "0.1.0" }
 cosmic-text = { version = "0.19", optional = true }
 parley = { version = "0.14", optional = true }
 ropey = { version = "1.6", optional = true }

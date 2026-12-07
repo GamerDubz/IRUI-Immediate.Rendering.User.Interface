@@ -1647,12 +1647,14 @@ impl<P: Program> App<P> {
             app: &App<impl Program>,
             idx: usize,
             parent: Option<NodeId>,
+            sibling_index: usize,
             out: &mut Vec<NodeSnapshot>,
         ) {
             let node = app.arena.get(idx);
             out.push(NodeSnapshot {
                 id: node.id,
                 parent,
+                sibling_index,
                 kind: node.kind,
                 text: app.interner.resolve(node.text).to_owned(),
                 rect: app
@@ -1665,13 +1667,13 @@ impl<P: Program> App<P> {
                 value: node.value,
                 checked: node.checked,
             });
-            for c in children(&app.arena, idx) {
-                walk(app, c, Some(node.id), out);
+            for (index, child) in children(&app.arena, idx).into_iter().enumerate() {
+                walk(app, child, Some(node.id), index, out);
             }
         }
         let mut out = Vec::new();
         if self.arena.alive() > 0 {
-            walk(self, self.last_root, None, &mut out);
+            walk(self, self.last_root, None, 0, &mut out);
         }
         out
     }
