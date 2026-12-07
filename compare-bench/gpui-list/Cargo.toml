@@ -18,3 +18,6 @@ gpui-platform = { package = "gpui-pre-platform", version = "=0.3.15", default-fe
 cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "8195b1160ea3aaa7c0fd1b079158de808dc027fb" }
 gif = { git = "https://github.com/image-rs/image-gif.git", rev = "e60e4dd7708cc50f9371185cefa04273f410f116" }
 tiff = { git = "https://github.com/image-rs/image-tiff.git", rev = "0fdf1e05021983061f3a1029adfd1ace147c7dc6" }
+
+# AIKIDO-2026-173392: use the upstream Wayland scanner migration to quick-xml 0.42.
+wayland-scanner = { git = "https://github.com/smithay/wayland-rs.git", rev = "8de49ccbf5eff398a1313c6869a0e3749904d74c" }

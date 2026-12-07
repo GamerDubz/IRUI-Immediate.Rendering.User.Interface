@@ -13,9 +13,11 @@ the virtual list from [GPUI Kit 0.12.0](https://github.com/longbridge/gpui-kit/t
 through `gpui-base` and the same GPUI Pre 0.3.15 engine. The benchmark
 depends directly on those crates and the platform adapter. It needs no window or GPU.
 
-This standalone crate pins upstream commits in `cosmic-text`, `gif`, and `tiff`
-to use newer HarfRust and Weezl releases. Remove each pin when a compatible
-crates.io release carries the dependency update, then rerun the viewport preflight.
+This standalone crate pins upstream commits for HarfRust, Weezl, and the Linux
+Wayland scanner's quick-xml 0.42 migration. Cargo also records quick-xml 0.41
+for optional XCB support, which the benchmark does not enable. Remove each pin
+when a compatible crates.io release carries the dependency update, then rerun
+the viewport preflight.
 
 Both sides show the same ten labeled rows out of 100,000, in the same 320×280
 layout with 28-pixel rows. A 480-frame trace moves through four 120-frame
