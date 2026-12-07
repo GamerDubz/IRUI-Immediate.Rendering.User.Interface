@@ -501,6 +501,13 @@ mod tests {
             .expect("vello on shared device");
         eprintln!("shared GPU test: submitting draw");
         dev.draw(&[], &items, &inr);
+        eprintln!("shared GPU test: waiting for draw before issuing readback");
+        quad.device()
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .expect("shared draw completes before readback");
         eprintln!("shared GPU test: reading pixels");
         let px = dev.read_rgba8().expect("readback");
         assert_eq!(
