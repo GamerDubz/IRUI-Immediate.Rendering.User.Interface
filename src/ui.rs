@@ -483,13 +483,19 @@ impl<'a, M> Ui<'a, M> {
 
     #[track_caller]
     pub fn checkbox(&mut self, text: &str, value: &mut bool) -> bool {
+        self.checkbox_styled(text, value, Style::default())
+    }
+
+    /// The foreground colors the label and outline. The background contrasts with the checked mark.
+    #[track_caller]
+    pub fn checkbox_styled(&mut self, text: &str, value: &mut bool, style: Style) -> bool {
         let id = self.node_id_peek(Kind::Checkbox, text);
         let hit = self.prev_rect(id).is_some_and(|r| self.clicked_rect(r));
         if hit {
             *value = !*value;
         }
         let v = *value;
-        self.push_node(Kind::Checkbox, text, Style::default(), 0.0, v);
+        self.push_node(Kind::Checkbox, text, style, 0.0, v);
         hit
     }
 
