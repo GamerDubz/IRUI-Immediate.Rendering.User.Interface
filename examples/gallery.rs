@@ -1,10 +1,23 @@
 //! Native component gallery. The default run writes target/gallery.ppm.
-//! Add --features window for the interactive gallery.
+//! Add --features window,clipboard for the interactive gallery with copying.
 use irui::*;
 
-const SIZE: Size = Size { w: 880.0, h: 400.0 };
+const SIZE: Size = Size { w: 880.0, h: 460.0 };
 const ROWS: usize = 100_000;
 const ROW_HEIGHT: f32 = 28.0;
+const PATTERNS: &str = r#"ui.text_input(&mut draft, "Name", style.clone());
+if !draft.trim().is_empty() && ui.button("Save") {
+    saved.clone_from(&draft);
+}
+ui.checkbox("Swap row pairs", &mut swap_pairs);
+
+// In the virtual_list row callback:
+let id = if swap_pairs { i ^ 1 } else { i };
+ui.key(id as u64);
+let edit = edits.entry(id).or_default();
+let prompt = format!("Row {id}");
+ui.text_input(edit, &prompt, style.clone());
+"#;
 
 #[derive(Default)]
 struct Gallery {
@@ -12,6 +25,8 @@ struct Gallery {
     saved: String,
     swap_pairs: bool,
     edits: std::collections::HashMap<usize, String>,
+    clipboard: Option<Box<dyn Clipboard>>,
+    copy_status: &'static str,
 }
 
 enum Demo {}
@@ -53,14 +68,25 @@ impl Program for Demo {
                     });
                 });
             });
-            ui.column(panel, |ui| {
+            ui.column(panel.gap(6.0), |ui| {
                 ui.label("WIDGET PATTERNS");
-                ui.label("ui.text_input(&mut draft, prompt, style);");
-                ui.label("if can_save && ui.button(\"Save\") { ... }");
-                ui.label("ui.checkbox(\"Swap row pairs\", &mut swap_pairs);");
-                ui.label("Inside virtual_list's row callback:");
-                ui.label("ui.key(id as u64); // stable item ID");
-                ui.label("ui.text_input(row_edit, prompt, style);");
+                if let Some(clipboard) = &mut model.clipboard {
+                    ui.row(Style::default().gap(8.0), |ui| {
+                        if ui.button_styled("Copy Rust snippets", field.width(200.0)) {
+                            model.copy_status = if clipboard.set_text(PATTERNS) {
+                                "Copied"
+                            } else {
+                                "Copy failed"
+                            };
+                        }
+                        ui.label(model.copy_status);
+                    });
+                } else {
+                    ui.label("Copy from examples/gallery.rs");
+                }
+                for line in PATTERNS.lines().filter(|line| !line.is_empty()) {
+                    ui.label(line);
+                }
             });
         });
     }
@@ -68,7 +94,13 @@ impl Program for Demo {
 
 #[cfg(feature = "window")]
 fn main() {
-    run_windowed::<Demo>(Gallery::default(), "IRUI Component Gallery", SIZE).expect("open gallery");
+    let model = Gallery {
+        #[cfg(feature = "clipboard")]
+        clipboard: ArboardClipboard::new()
+            .map(|clipboard| Box::new(clipboard) as Box<dyn Clipboard>),
+        ..Gallery::default()
+    };
+    run_windowed::<Demo>(model, "IRUI Component Gallery", SIZE).expect("open gallery");
 }
 
 #[cfg(not(feature = "window"))]
@@ -84,6 +116,38 @@ fn main() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct TestClipboard(String);
+
+    impl Clipboard for TestClipboard {
+        fn get_text(&mut self) -> Option<String> {
+            Some(self.0.clone())
+        }
+
+        fn set_text(&mut self, text: &str) -> bool {
+            self.0 = text.into();
+            true
+        }
+    }
+
+    #[test]
+    fn copies_the_same_snippets_shown_in_the_gallery() {
+        let model = Gallery {
+            clipboard: Some(Box::new(TestClipboard::default())),
+            ..Gallery::default()
+        };
+        let mut gallery = TestHarness::<Demo>::new(model, SIZE);
+        for line in PATTERNS.lines().filter(|line| !line.is_empty()) {
+            let rect = gallery.app.find_rect(line).unwrap();
+            assert!(rect.y + rect.h <= SIZE.h, "{line}");
+        }
+        assert!(gallery.click_text("Copy Rust snippets"));
+        let status = gallery.app.find_rect("Copied").unwrap();
+        assert!(status.y + status.h <= SIZE.h);
+        let clipboard = gallery.app.model.clipboard.as_mut().unwrap();
+        assert_eq!(clipboard.get_text().as_deref(), Some(PATTERNS));
+    }
 
     #[test]
     fn disabled_save_ignores_click_and_enabled_save_works() {
