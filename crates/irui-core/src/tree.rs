@@ -3,7 +3,12 @@
 //! damage rects, and scene building (GPUI's "elements -> scene" step).
 
 use crate::core::*;
+use crate::geom::floorf;
 use crate::render::{DisplayItem, TextItem};
+use alloc::borrow::ToOwned;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -674,10 +679,10 @@ impl SpatialIndex {
             if r.is_empty() {
                 continue;
             }
-            let x0 = (r.x / cell).floor() as i32;
-            let x1 = ((r.right() - 0.01) / cell).floor() as i32;
-            let y0 = (r.y / cell).floor() as i32;
-            let y1 = ((r.bottom() - 0.01) / cell).floor() as i32;
+            let x0 = floorf(r.x / cell) as i32;
+            let x1 = floorf((r.right() - 0.01) / cell) as i32;
+            let y0 = floorf(r.y / cell) as i32;
+            let y1 = floorf((r.bottom() - 0.01) / cell) as i32;
             let ncells = ((x1 - x0 + 1) * (y1 - y0 + 1)).max(0);
             if ncells > 64 {
                 ix.large.push((pos, id));
@@ -694,15 +699,15 @@ impl SpatialIndex {
     /// Candidate node ids containing `p`, topmost (latest paint order) first.
     pub fn query(&self, p: Point, rects: &FastMap<NodeId, Rect>) -> Vec<NodeId> {
         let key = (
-            (p.x / self.cell).floor() as i32,
-            (p.y / self.cell).floor() as i32,
+            floorf(p.x / self.cell) as i32,
+            floorf(p.y / self.cell) as i32,
         );
         let mut cand: Vec<(usize, NodeId)> = Vec::new();
         if let Some(v) = self.map.get(&key) {
             cand.extend(v.iter().copied());
         }
         cand.extend(self.large.iter().copied());
-        cand.sort_by_key(|e| std::cmp::Reverse(e.0));
+        cand.sort_by_key(|e| core::cmp::Reverse(e.0));
         cand.into_iter()
             .map(|(_, id)| id)
             .filter(|id| rects.get(id).is_some_and(|r| r.contains(p)))

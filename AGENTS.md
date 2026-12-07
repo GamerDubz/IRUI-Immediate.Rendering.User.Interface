@@ -39,9 +39,13 @@ Claude Code tooling in `.claude/`:
 
 ## Architecture invariants (do not break)
 
-1. **Core crate is dependency-free.** `wgpu`/`winit`/`pollster` sit behind the
-   `window` feature; `cosmic-text` behind `shaped-text`. Default builds must
-   work anywhere with std only.
+1. **Core crate is dependency-free and `#![no_std]`+alloc.** `wgpu`/`winit`/
+   `pollster` sit behind the `window` feature; `cosmic-text` behind
+   `shaped-text`. Core's default `std` feature gates only thread-local
+   signal registries, `FileDialog`, PPM/terminal io and the OKLab libm
+   fns; `--no-default-features` must keep compiling (check target:
+   `wasm32-unknown-unknown`). Default builds must work anywhere with
+   std only.
 2. **Immediate view execution is the primary model.** The view closure runs
    every frame. Skipping happens at layout/scene/paint level via the
    structural-hash gate — never by skipping view logic (inline hit handling

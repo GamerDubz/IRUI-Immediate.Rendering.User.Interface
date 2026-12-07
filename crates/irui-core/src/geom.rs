@@ -3,6 +3,34 @@
 
 // ---------------------------------------------------------------- geometry
 
+/// `floor` without libm (not in core on this toolchain): exact for
+/// pixel-space magnitudes (`as i32` saturates beyond ±2.1e9, far past
+/// any layout coordinate).
+pub(crate) fn floorf(x: f32) -> f32 {
+    let t = x as i32 as f32;
+    if t > x {
+        t - 1.0
+    } else {
+        t
+    }
+}
+pub(crate) fn ceilf(x: f32) -> f32 {
+    let f = floorf(x);
+    if f == x {
+        x
+    } else {
+        f + 1.0
+    }
+}
+/// Round half away from zero, matching `f32::round`.
+pub(crate) fn roundf(x: f32) -> f32 {
+    if x >= 0.0 {
+        floorf(x + 0.5)
+    } else {
+        ceilf(x - 0.5)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -193,11 +221,7 @@ impl Color {
         Self { a, ..*self }
     }
     pub fn lerp(&self, o: Color, t: f32) -> Color {
-        let c = |a: u8, b: u8| {
-            (a as f32 + (b as f32 - a as f32) * t)
-                .round()
-                .clamp(0.0, 255.0) as u8
-        };
+        let c = |a: u8, b: u8| roundf(a as f32 + (b as f32 - a as f32) * t).clamp(0.0, 255.0) as u8;
         Color {
             r: c(self.r, o.r),
             g: c(self.g, o.g),
@@ -208,6 +232,7 @@ impl Color {
     /// Convert to OKLab (perceptual colour space, as used by Cushy's palette).
     // Constants transcribed from the OKLab reference matrices; grouping and
     // precision lints would mangle them without changing f32 results.
+    #[cfg(feature = "std")]
     #[allow(clippy::inconsistent_digit_grouping, clippy::excessive_precision)]
     pub fn to_oklab(&self) -> [f32; 3] {
         let lin = |v: u8| {
@@ -229,6 +254,7 @@ impl Color {
             0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
         ]
     }
+    #[cfg(feature = "std")]
     #[allow(clippy::inconsistent_digit_grouping, clippy::excessive_precision)]
     pub fn from_oklab(lab: [f32; 3], a: u8) -> Color {
         let (l, a_, b_) = (lab[0], lab[1], lab[2]);
@@ -262,7 +288,8 @@ impl Color {
         }
     }
     /// Perceptually-uniform interpolation via OKLCH (avoids muddy midpoints
-    /// of naive RGB lerp).
+    /// of naive RGB lerp). std-only: powf/cbrt/atan2/cos/sin are libm.
+    #[cfg(feature = "std")]
     pub fn lerp_oklch(&self, o: Color, t: f32) -> Color {
         let to_lch = |c: Color| {
             let [l, a, b] = c.to_oklab();
@@ -271,11 +298,11 @@ impl Color {
         let (l1, c1, h1) = to_lch(*self);
         let (l2, c2, h2) = to_lch(o);
         let mut dh = h2 - h1;
-        while dh > std::f32::consts::PI {
-            dh -= 2.0 * std::f32::consts::PI;
+        while dh > core::f32::consts::PI {
+            dh -= 2.0 * core::f32::consts::PI;
         }
-        while dh < -std::f32::consts::PI {
-            dh += 2.0 * std::f32::consts::PI;
+        while dh < -core::f32::consts::PI {
+            dh += 2.0 * core::f32::consts::PI;
         }
         let (l, c, h) = (l1 + (l2 - l1) * t, c1 + (c2 - c1) * t, h1 + dh * t);
         let alpha = (self.a as f32 + (o.a as f32 - self.a as f32) * t) as u8;

@@ -3,7 +3,12 @@
 //! Damaged regions only are repainted; everything else keeps its pixels.
 
 use crate::core::*;
+use crate::geom::{ceilf, roundf};
 use crate::tree::Damage;
+#[cfg(feature = "std")]
+use alloc::string::String;
+use alloc::vec::Vec;
+#[cfg(feature = "std")]
 use std::io::Write;
 
 // ---------------------------------------------------------------- scene
@@ -93,12 +98,14 @@ pub fn batch(items: &[DisplayItem]) -> Vec<Batch> {
 /// Terminal backend (Ratatui-style): renders the scene as ANSI escapes —
 /// rects become background-coloured cell runs, text is written as real
 /// terminal text at cell coordinates (cell ≈ 8×16px by default).
+#[cfg(feature = "std")]
 #[derive(Clone, PartialEq)]
 struct TermCell {
     ch: &'static str,
     fg: (u8, u8, u8),
     bg: Option<(u8, u8, u8)>,
 }
+#[cfg(feature = "std")]
 impl Default for TermCell {
     fn default() -> Self {
         Self {
@@ -109,6 +116,7 @@ impl Default for TermCell {
     }
 }
 
+#[cfg(feature = "std")]
 pub struct TerminalDevice<W: std::io::Write> {
     pub out: W,
     pub cols: u16,
@@ -118,6 +126,7 @@ pub struct TerminalDevice<W: std::io::Write> {
     prev: Vec<TermCell>,
     drawn_once: bool,
 }
+#[cfg(feature = "std")]
 impl<W: std::io::Write> TerminalDevice<W> {
     pub fn new(out: W, cols: u16, rows: u16) -> Self {
         Self {
@@ -147,6 +156,7 @@ impl<W: std::io::Write> TerminalDevice<W> {
         )
     }
 }
+#[cfg(feature = "std")]
 impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
     fn draw(&mut self, _batches: &[Batch], items: &[DisplayItem], interner: &Interner) {
         let mut grid = vec![TermCell::default(); self.cols as usize * self.rows as usize];
@@ -381,7 +391,7 @@ impl CpuRenderer {
         }
         let d = Color::from_argb(dst);
         let a = src.a as f32 / 255.0;
-        let c = |s: u8, dd: u8| (s as f32 * a + dd as f32 * (1.0 - a)).round() as u8;
+        let c = |s: u8, dd: u8| roundf(s as f32 * a + dd as f32 * (1.0 - a)) as u8;
         Color {
             r: c(src.r, d.r),
             g: c(src.g, d.g),
@@ -398,8 +408,8 @@ impl CpuRenderer {
         }
         let x0 = r.x.max(0.0) as i32;
         let y0 = r.y.max(0.0) as i32;
-        let x1 = (r.right().ceil() as i32).min(self.w as i32);
-        let y1 = (r.bottom().ceil() as i32).min(self.h as i32);
+        let x1 = (ceilf(r.right()) as i32).min(self.w as i32);
+        let y1 = (ceilf(r.bottom()) as i32).min(self.h as i32);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -583,6 +593,7 @@ impl CpuRenderer {
         }
     }
 
+    #[cfg(feature = "std")]
     pub fn write_ppm(&self, path: &str) -> std::io::Result<()> {
         let mut f = std::fs::File::create(path)?;
         write!(f, "P6\n{} {}\n255\n", self.w, self.h)?;

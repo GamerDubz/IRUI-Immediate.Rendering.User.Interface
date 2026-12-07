@@ -4,9 +4,11 @@
 //! interned, signals carry versions so views can be skipped entirely, and text
 //! measurement is cached by (interned string, font size).
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::hash::{BuildHasher, Hasher};
+use alloc::borrow::ToOwned;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use core::hash::{BuildHasher, Hasher};
 
 /// FxHash-style hasher: std SipHash is needlessly slow for our integer-keyed
 /// per-frame maps (node ids, layout keys). Not DoS-resistant; internal only.
@@ -61,8 +63,15 @@ impl BuildHasher for BuildFastHasher {
         FastHasher::default()
     }
 }
-pub type FastMap<K, V> = HashMap<K, V, BuildFastHasher>;
-use std::rc::Rc;
+/// Integer-keyed map for hot paths. std builds: FxHash-style HashMap.
+/// no_std builds: BTreeMap (`alloc::collections::HashMap` is behind an
+/// unstable path on this toolchain) — same API surface we use, sorted
+/// iteration order; std behaviour is unchanged.
+#[cfg(feature = "std")]
+pub type FastMap<K, V> = std::collections::HashMap<K, V, BuildFastHasher>;
+#[cfg(not(feature = "std"))]
+pub type FastMap<K, V> = alloc::collections::BTreeMap<K, V>;
+use alloc::rc::Rc;
 
 pub use crate::geom::*;
 
@@ -70,7 +79,7 @@ pub use crate::geom::*;
 
 /// Generational handle into an `Arena` (slotmap-style): stale handles
 /// (slot reused since issue) resolve to `None` instead of the wrong value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GenHandle {
     pub idx: u32,
     pub gen: u32,
@@ -166,7 +175,7 @@ impl<T> Arena<T> {
 
 // ---------------------------------------------------------------- interner
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct InternId(pub u32);
 
 #[derive(Default)]
@@ -263,8 +272,8 @@ fn bidi_class(ch: char) -> BidiClass {
 /// embedding/override controls and no bracket mirroring — those need the
 /// shaped glyph-run seam (see PLAN M7). Pure-LTR text (the common case)
 /// returns the input unallocated.
-pub fn visual_order(text: &str) -> std::borrow::Cow<'_, str> {
-    use std::borrow::Cow;
+pub fn visual_order(text: &str) -> alloc::borrow::Cow<'_, str> {
+    use alloc::borrow::Cow;
     // Fast path: no RTL/Arabic-Indic digits => no odd levels => no reorder.
     if !text
         .chars()
@@ -316,7 +325,7 @@ pub fn visual_order(text: &str) -> std::borrow::Cow<'_, str> {
         };
         let after = types.get(ti).copied().unwrap_or(para_t);
         let t = if before == after { before } else { para_t };
-        resolved.extend(std::iter::repeat_n(t, i - start));
+        resolved.extend(core::iter::repeat_n(t, i - start));
     }
     let levels: Vec<u8> = classes
         .iter()
@@ -411,7 +420,7 @@ pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec
                     // Single over-long word: break by characters.
                     let mut chunk = String::new();
                     for ch in word.chars() {
-                        let next: String = chunk.chars().chain(std::iter::once(ch)).collect();
+                        let next: String = chunk.chars().chain(core::iter::once(ch)).collect();
                         if measure(&next) <= max_w || chunk.is_empty() {
                             chunk = next;
                         } else {
@@ -424,7 +433,7 @@ pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec
                     cur = candidate;
                 }
             } else {
-                lines.push(std::mem::take(&mut cur));
+                lines.push(core::mem::take(&mut cur));
                 cur = word.to_owned();
             }
         }
@@ -478,6 +487,8 @@ pub trait Clipboard: Send {
 /// Native file-dialog seam (rfd implementation behind the `file-dialog`
 /// feature). Calls block on the platform dialog: invoke from `update`/
 /// event handling, never from `view`. `None` means cancelled/dismissed.
+/// std-only: `PathBuf` has no `alloc` equivalent.
+#[cfg(feature = "std")]
 pub trait FileDialog: Send {
     fn open_file(&self, title: &str) -> Option<std::path::PathBuf>;
     fn save_file(&self, title: &str) -> Option<std::path::PathBuf>;
@@ -736,12 +747,79 @@ impl TextEditor {
 
 // ---------------------------------------------------------------- reactive signals (Slint-style properties)
 
+// Registries are process-global by design (signal ids are global).
+// Default `std` feature: thread-locals (exact historical behaviour).
+// no_std fallback: unsynchronized `OnceCell<UnsafeCell<…>>` statics —
+// sound only under the crate's single-threaded contract (MCU/wasm
+// targets have one execution thread); multi-threaded use requires
+// the std feature.
+#[cfg(feature = "std")]
 thread_local! {
     static SIGNAL_VERSIONS: RefCell<FastMap<u64, u64>> = RefCell::new(FastMap::default());
     static TRACK_STACK: RefCell<Vec<Vec<(u64, u64)>>> = const { RefCell::new(Vec::new()) };
     static NEXT_SIGNAL: RefCell<u64> = const { RefCell::new(1) };
-    static WAKERS: RefCell<Vec<std::sync::Arc<dyn Fn() + Send + Sync>>> =
+    static WAKERS: RefCell<Vec<alloc::sync::Arc<dyn Fn() + Send + Sync>>> =
         const { RefCell::new(Vec::new()) };
+}
+
+/// no_std registry cell. `unsafe impl Sync` is sound only under the
+/// single-threaded contract above: on MCU/wasm targets there is one
+/// execution thread, so the cell is never accessed concurrently.
+/// Multi-threaded targets must use the default `std` feature.
+#[cfg(not(feature = "std"))]
+struct NsCell<T>(core::cell::UnsafeCell<T>);
+
+#[cfg(not(feature = "std"))]
+unsafe impl<T> Sync for NsCell<T> {}
+
+#[cfg(not(feature = "std"))]
+impl<T> NsCell<T> {
+    fn get(&self) -> &T {
+        // SAFETY: single-threaded contract (see above).
+        unsafe { &*self.0.get() }
+    }
+}
+
+#[cfg(not(feature = "std"))]
+static SIGNAL_VERSIONS_NS: NsCell<RefCell<FastMap<u64, u64>>> =
+    NsCell(core::cell::UnsafeCell::new(RefCell::new(FastMap::new())));
+#[cfg(not(feature = "std"))]
+static TRACK_STACK_NS: NsCell<RefCell<Vec<Vec<(u64, u64)>>>> =
+    NsCell(core::cell::UnsafeCell::new(RefCell::new(Vec::new())));
+#[cfg(not(feature = "std"))]
+static NEXT_SIGNAL_NS: NsCell<RefCell<u64>> = NsCell(core::cell::UnsafeCell::new(RefCell::new(1)));
+#[cfg(not(feature = "std"))]
+static WAKERS_NS: NsCell<RefCell<Vec<alloc::sync::Arc<dyn Fn() + Send + Sync>>>> =
+    NsCell(core::cell::UnsafeCell::new(RefCell::new(Vec::new())));
+
+fn with_versions<R>(f: impl FnOnce(&RefCell<FastMap<u64, u64>>) -> R) -> R {
+    #[cfg(feature = "std")]
+    return SIGNAL_VERSIONS.with(f);
+    #[cfg(not(feature = "std"))]
+    return f(SIGNAL_VERSIONS_NS.get());
+}
+
+fn with_track_stack<R>(f: impl FnOnce(&RefCell<Vec<Vec<(u64, u64)>>>) -> R) -> R {
+    #[cfg(feature = "std")]
+    return TRACK_STACK.with(f);
+    #[cfg(not(feature = "std"))]
+    return f(TRACK_STACK_NS.get());
+}
+
+fn with_wakers<R>(
+    f: impl FnOnce(&RefCell<Vec<alloc::sync::Arc<dyn Fn() + Send + Sync>>>) -> R,
+) -> R {
+    #[cfg(feature = "std")]
+    return WAKERS.with(f);
+    #[cfg(not(feature = "std"))]
+    return f(WAKERS_NS.get());
+}
+
+fn with_next_signal<R>(f: impl FnOnce(&RefCell<u64>) -> R) -> R {
+    #[cfg(feature = "std")]
+    return NEXT_SIGNAL.with(f);
+    #[cfg(not(feature = "std"))]
+    return f(NEXT_SIGNAL_NS.get());
 }
 
 /// Register a callback invoked whenever any `Signal` actually changes value.
@@ -751,18 +829,18 @@ thread_local! {
 /// Immediate-mode view execution stays the primary model; signals decide
 /// *when* to wake, the structural hash decides *what* to repaint.
 pub fn register_wakeup<F: Fn() + Send + Sync + 'static>(f: F) {
-    WAKERS.with(|w| w.borrow_mut().push(std::sync::Arc::new(f)));
+    with_wakers(|w| w.borrow_mut().push(alloc::sync::Arc::new(f)));
 }
 
 fn run_wakeups() {
-    let cbs: Vec<_> = WAKERS.with(|w| w.borrow().clone());
+    let cbs: Vec<_> = with_wakers(|w| w.borrow().clone());
     for cb in cbs {
         cb();
     }
 }
 
 fn next_signal_id() -> u64 {
-    NEXT_SIGNAL.with(|n| {
+    with_next_signal(|n| {
         let mut n = n.borrow_mut();
         let v = *n;
         *n += 1;
@@ -771,15 +849,15 @@ fn next_signal_id() -> u64 {
 }
 
 pub fn signal_version(id: u64) -> u64 {
-    SIGNAL_VERSIONS.with(|m| m.borrow().get(&id).copied().unwrap_or(0))
+    with_versions(|m| m.borrow().get(&id).copied().unwrap_or(0))
 }
 
 /// Run `f` while recording every `Signal::get`. Returns the deps snapshot
 /// `(signal_id, version)` the app compares against next frame.
 pub fn track<T>(f: impl FnOnce() -> T) -> (T, Vec<(u64, u64)>) {
-    TRACK_STACK.with(|s| s.borrow_mut().push(Vec::new()));
+    with_track_stack(|s| s.borrow_mut().push(Vec::new()));
     let out = f();
-    let deps = TRACK_STACK.with(|s| s.borrow_mut().pop().unwrap());
+    let deps = with_track_stack(|s| s.borrow_mut().pop().unwrap());
     (out, deps)
 }
 
@@ -806,7 +884,7 @@ impl<T> Clone for Signal<T> {
 impl<T: Clone + PartialEq> Signal<T> {
     pub fn new(initial: T) -> Self {
         let id = next_signal_id();
-        SIGNAL_VERSIONS.with(|m| {
+        with_versions(|m| {
             m.borrow_mut().insert(id, 0);
         });
         Self {
@@ -816,7 +894,7 @@ impl<T: Clone + PartialEq> Signal<T> {
     }
     pub fn get(&self) -> T {
         let (v, ver) = self.inner.borrow().clone();
-        TRACK_STACK.with(|s| {
+        with_track_stack(|s| {
             let mut s = s.borrow_mut();
             if let Some(top) = s.last_mut() {
                 if !top.iter().any(|&(i, _)| i == self.id) {
@@ -838,7 +916,7 @@ impl<T: Clone + PartialEq> Signal<T> {
         inner.1 += 1;
         let ver = inner.1;
         drop(inner);
-        SIGNAL_VERSIONS.with(|m| {
+        with_versions(|m| {
             m.borrow_mut().insert(self.id, ver);
         });
         run_wakeups();
@@ -851,7 +929,7 @@ impl<T: Clone + PartialEq> Signal<T> {
             inner.1 += 1;
             let ver = inner.1;
             drop(inner);
-            SIGNAL_VERSIONS.with(|m| {
+            with_versions(|m| {
                 m.borrow_mut().insert(self.id, ver);
             });
             run_wakeups();

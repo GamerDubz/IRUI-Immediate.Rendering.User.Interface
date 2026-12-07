@@ -2,6 +2,8 @@
 //! easing): a spring integrator and keyframe tracks over `f64`, intended to
 //! be driven by `App::wake_in` at frame rate and read via `Signal`s.
 
+use alloc::vec::Vec;
+
 /// Damped spring toward a target: `a = (target - x) * stiffness - v * damping`.
 #[derive(Debug, Clone, Copy)]
 pub struct Spring {
@@ -63,7 +65,10 @@ impl Easing {
                 if t < 0.5 {
                     2.0 * t * t
                 } else {
-                    1.0 - (-2.0 * t + 2.0).powi(2) / 2.0
+                    {
+                        let d = -2.0 * t + 2.0;
+                        1.0 - d * d / 2.0
+                    }
                 }
             }
             Easing::Smoothstep => t * t * (3.0 - 2.0 * t),

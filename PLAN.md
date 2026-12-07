@@ -6,44 +6,40 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-### ✅ P1.1 — Workspace extraction, behaviour unchanged (complete 2026-12-07)
+### ✅ P1.2 — `irui-core` to `no_std` + `alloc` (complete 2026-12-07)
 
-All four Phase-1 members exist; public API via the `irui` facade is
-unchanged (every test/example passes unmodified) and
-`cargo tree -p irui-core` shows **no dependencies at all**.
-Commits: `0a231a2` (slice 1, irui-core), `cef725d` (slice 2,
-irui-layout), `d0e2487` (slice 3, irui-frontends), slice 4 below.
+`irui-core` is `#![no_std]` + `alloc`, zero dependencies. Default
+feature `std` gates only: signal thread-local registries, `FileDialog`
+(`PathBuf`), `TerminalDevice` + `CpuRenderer::write_ppm` (io), OKLab
+colour conversions (libm powf/cbrt/atan2/cos/sin). Everything else is
+core/alloc — including float helpers `floorf`/`ceilf`/`roundf` in
+`geom.rs` (core has no floor/ceil/round on this toolchain; exact for
+pixel-space magnitudes) used by layout/render in all builds.
+`FastMap` = FxHash HashMap under `std`, BTreeMap under no_std
+(`alloc::collections::HashMap` is unstable-path-only here; `Ord`
+derives added to `InternId`/`GenHandle` for it). Signal registries
+fall back to `NsCell<RefCell<…>>` statics (single-threaded contract
+documented in `core.rs`; std builds keep exact thread-local behaviour).
 
-- Slice 1: `crates/irui-core` (`geom`, `core`, `anim`, `executor`,
-  `tree`, `render`); root manifest became the workspace
-  (`compare-bench` excluded). Facade re-exports keep paths identical.
-- Slice 2: `crates/irui-layout` (`shaping`, `parley_text`,
-  `rope_editor`, `taffy_layout` ex-`tree.rs`); `irui::tree` facade shim
-  keeps `irui::tree::arrange_taffy`.
-- Slice 3: `crates/irui-frontends` (`ui`, `extend`, `input`;
-  `FrameInput` cycle resolved by co-location).
-- Slice 4: `gpu.rs` split into renderer (`irui-backend-gpu::gpu`,
-  windowless-capable) vs runners (`runner`, `softbuffer_runner`), and
-  `irui-backend-gpu`/`irui-backend-cpu` extracted (`vello_gpu_backend`,
-  `tiny_skia_backend`, `vello_backend` moved; built-in `CpuRenderer`
-  stays in `irui-core::render`). `irui::gpu` facade shim keeps paths.
-  The 15-line `RunnerEvent` is duplicated into backend-cpu (marked
-  `shortcut:` in code) so cpu needs no gpu dep; unify at P1.4.
-  Facade keeps optional `wgpu`/`winit`/`pollster`/`accesskit` deps
-  solely for direct use by `examples/vello_windowed.rs` and
-  `tests/integration.rs` (noted in Cargo.toml).
+`IRUIBackend` frozen in `crates/irui-core/src/backend.rs` with
+core-owned types (`render_frame(scene: &[DisplayItem], damage_rects:
+&[Rect])`, `poll_events(&mut Vec<Self::Input>)`) + in-test
+`NullBackend`. Access update parameter deferred to P1.4.
 
-Verified for slice 4 (2026-12-07): `cargo test --workspace` (default),
-`-p irui --features window`, `-p irui --features shaped-text`,
-`--workspace --all-features` — every block `ok`, exit 0; clippy
-`--workspace --all-targets --all-features -D warnings` clean;
-`cargo fmt --all --check` clean; hook self-check passed;
-`counter`/`dashboard` run; `gpu_smoke` pixel parity re-verified after
-the split (GTX 1070, "GPU SMOKE OK"); `cargo tree -p irui-core
---all-features` still empty.
+Verified (2026-12-07):
+- [x] Probe: `cargo check -p irui-frontends --no-default-features
+  --features accesskit,ui-events --target wasm32-unknown-unknown` —
+  both crates are wasm-clean (informational; trait stays frozen as-is).
+- [x] `cargo check -p irui-core --no-default-features --target
+  wasm32-unknown-unknown` clean; same on host, zero warnings.
+- [x] Gates: `--workspace` default, `-p irui` window + shaped-text,
+  `--workspace --all-features` (every block `ok`, exit 0), clippy
+  `-D warnings`, `fmt --check`, hook self-check, `counter` +
+  `dashboard` run, `gpu_smoke` parity OK, `cargo tree -p irui-core
+  --all-features` still empty.
 
-Next: ⏭ **P1.2** (`irui-core` to `no_std` + `alloc`) in ROADMAP.md —
-its plan gets written into this section when picked up.
+Next: ⏭ **P1.3** (`irui-layout` as swappable solver plugins) in
+ROADMAP.md — its plan gets written into this section when picked up.
 
 ### Handoff snapshot (for a fresh session)
 
