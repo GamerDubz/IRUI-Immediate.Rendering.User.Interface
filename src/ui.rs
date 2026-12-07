@@ -17,6 +17,8 @@ pub struct FrameInput {
     pub click_edge: bool,
     /// Pointer currently held down (slider drags, etc.).
     pub mouse_down: bool,
+    /// Vertical wheel movement in physical pixels; positive scrolls down.
+    pub scroll_y: f32,
     pub text: String,
     pub backspace: bool,
     /// Clipboard paste payload for this frame (platform-filled, e.g. Ctrl+V).
@@ -25,19 +27,23 @@ pub struct FrameInput {
     pub ime_composition: Option<String>,
     /// IME committed string to insert at the cursor.
     pub ime_commit: Option<String>,
-    /// Discrete editing key for this frame.
+    /// Discrete key for this frame.
     pub key: Option<KeyAction>,
+    /// An assistive-technology Click action directed to a node by identity.
+    pub access_click: Option<NodeId>,
 }
 impl FrameInput {
     pub fn has_events(&self) -> bool {
         self.click_edge
             || self.mouse_down
+            || self.scroll_y != 0.0
             || !self.text.is_empty()
             || self.backspace
             || self.paste.is_some()
             || self.ime_composition.is_some()
             || self.ime_commit.is_some()
             || self.key.is_some()
+            || self.access_click.is_some()
     }
 }
 
@@ -113,6 +119,7 @@ pub struct Ui<'a, M> {
     motions: &'a mut Vec<(u64, crate::anim::Spring)>,
     focus: &'a mut Option<NodeId>,
     focusables: &'a mut Vec<NodeId>,
+    focused_button: Option<usize>,
     memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
     loc_counts: FastMap<(NodeId, u64, u8), u32>,
     fmt_buf: String,
@@ -220,6 +227,7 @@ impl<'a, M> Ui<'a, M> {
             context,
             focus,
             focusables,
+            focused_button: None,
             memo_templates,
             loc_counts,
             fmt_buf,
@@ -569,6 +577,7 @@ impl<'a, M> Ui<'a, M> {
         self.push_node(Kind::Image, path, style, 0.0, false);
     }
 
+    /// Pointer button. Use [`Self::button_enabled`] for keyboard focus.
     #[track_caller]
     pub fn button(&mut self, text: &str) -> bool {
         self.button_styled(text, Style::default())
@@ -576,24 +585,60 @@ impl<'a, M> Ui<'a, M> {
     #[track_caller]
     #[inline]
     pub fn button_styled(&mut self, text: &str, style: Style) -> bool {
+        self.button_impl(text, true, false, style)
+    }
+
+    /// A button with keyboard focus (Tab, Enter/Space) and a stable identity
+    /// whether enabled or disabled. Disabled buttons cannot take focus or
+    /// activate, but remain in the accessibility tree.
+    #[track_caller]
+    pub fn button_enabled(&mut self, text: &str, enabled: bool) -> bool {
+        self.button_enabled_styled(text, enabled, Style::default())
+    }
+
+    /// Styled variant of [`Self::button_enabled`].
+    #[track_caller]
+    pub fn button_enabled_styled(&mut self, text: &str, enabled: bool, style: Style) -> bool {
+        self.button_impl(text, enabled, true, style)
+    }
+
+    #[track_caller]
+    fn button_impl(&mut self, text: &str, enabled: bool, keyboard: bool, style: Style) -> bool {
         let pad = if style.padding == Edges::ZERO {
             Edges::symmetric(14.0, 7.0)
         } else {
             style.padding
         };
         let style = style.fg(Color::WHITE).padding(pad).radius(6.0);
-        let style = if style.bg.is_none() {
-            style.bg(Color::from_hex(0x2e8bff))
+        let bg = style.bg.unwrap_or(Color::from_hex(0x2e8bff));
+        let style = if enabled {
+            style.bg(bg)
         } else {
-            style
+            style.bg(bg.lerp(Color::from_hex(0x4a4a4a), 0.85))
         };
         let idx = self.push_node(Kind::Button, text, style, 0.0, false);
-        if !self.input.click_edge {
+        let node = self.arena.get_mut(idx);
+        node.disabled = !enabled;
+        node.keyboard_button = enabled && keyboard;
+        let id = node.id;
+        if !enabled {
             return false;
         }
-        let id = self.arena.get(idx).id;
-        self.prev_rect(id).is_some_and(|r| self.clicked_rect(r))
+        let key_target = *self.focus == Some(id);
+        let focused = keyboard && self.focus_register(id);
+        if focused {
+            self.focused_button = Some(idx);
+        }
+        self.activated(id)
+            || (focused
+                && key_target
+                && matches!(self.input.key, Some(KeyAction::Enter | KeyAction::Space)))
     }
+    fn activated(&self, id: NodeId) -> bool {
+        self.input.access_click == Some(id)
+            || (self.input.click_edge && self.prev_rect(id).is_some_and(|r| self.clicked_rect(r)))
+    }
+
     #[track_caller]
     pub fn button_msg(&mut self, text: &str, msg: M) -> bool
     where
@@ -625,12 +670,8 @@ impl<'a, M> Ui<'a, M> {
     /// The foreground colors the label and outline. The background contrasts with the checked mark.
     #[track_caller]
     pub fn checkbox_styled(&mut self, text: &str, value: &mut bool, style: Style) -> bool {
-        let hit = if self.input.click_edge {
-            let id = self.node_id_peek(Kind::Checkbox, text);
-            self.prev_rect(id).is_some_and(|r| self.clicked_rect(r))
-        } else {
-            false
-        };
+        let hit = (self.input.click_edge || self.input.access_click.is_some())
+            && self.activated(self.node_id_peek(Kind::Checkbox, text));
         if hit {
             *value = !*value;
         }
@@ -699,7 +740,7 @@ impl<'a, M> Ui<'a, M> {
     #[track_caller]
     pub fn checkbox_signal(&mut self, text: &str, sig: &Signal<bool>) -> bool {
         let id = self.node_id_peek(Kind::Checkbox, text);
-        let hit = self.prev_rect(id).is_some_and(|r| self.clicked_rect(r));
+        let hit = self.activated(id);
         if hit {
             sig.set(!sig.peek());
         }
@@ -933,7 +974,23 @@ impl<'a, M> Ui<'a, M> {
             dragging,
             released,
         };
-        let handled = if clicked || was_captured {
+        let handled = if self.input.access_click == Some(id)
+            && widget
+                .accessibility()
+                .is_some_and(|info| info.role == AccessRole::Button)
+        {
+            prev.is_some_and(|r| {
+                widget.on_event(
+                    r,
+                    &WidgetEvent {
+                        mouse: Some(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)),
+                        clicked: true,
+                        dragging: false,
+                        released: false,
+                    },
+                )
+            })
+        } else if clicked || was_captured {
             prev.is_some_and(|r| widget.on_event(r, &ev))
         } else {
             false
@@ -945,18 +1002,33 @@ impl<'a, M> Ui<'a, M> {
             self.focus_register(id);
         }
         let damage_key = widget.damage_key();
-        let access_info = widget.accessibility();
         let idx = self.push_node(Kind::Custom, "", style, 0.0, false);
         debug_assert_eq!(self.arena.get(idx).id, id);
         self.arena.get_mut(idx).custom_hash = damage_key;
         if handled {
             self.force_damage.push(id);
         }
-        if let Some(info) = access_info {
+        if let Some(info) = widget.accessibility() {
             self.access.insert(id, info);
         }
         self.customs.insert(id, widget);
         handled
+    }
+
+    /// Wheel movement over the current container's previous bounds.
+    /// Pointer presses take precedence because hit tests use those same bounds.
+    pub fn scroll_y(&self) -> f32 {
+        let id = self.stack.last().expect("ui has a root").parent_id;
+        if !self.input.click_edge
+            && self.input.scroll_y.is_finite()
+            && self
+                .prev_rect(id)
+                .is_some_and(|r| self.input.mouse.is_some_and(|p| r.contains(p)))
+        {
+            self.input.scroll_y
+        } else {
+            0.0
+        }
     }
 
     /// Virtualised list (CPUI's headline case): renders only the rows inside
@@ -1219,7 +1291,9 @@ impl<P: Program> App<P> {
     }
     /// Set keyboard focus by node id (platform adapters / assistive tech).
     pub fn set_focus_by_id(&mut self, id: Option<NodeId>) {
-        self.focus = id;
+        if id.is_none_or(|id| self.focusables.contains(&id)) {
+            self.focus = id;
+        }
     }
     /// Store a typed ambient context readable via `Ui::context::<T>()`.
     pub fn set_context<T: std::any::Any + Send + 'static>(&mut self, ctx: T) {
@@ -1367,6 +1441,15 @@ impl<P: Program> App<P> {
                 root,
             );
             track_into(&mut self.deps, || P::view(&mut self.model, &mut ui));
+            if let Some(idx) = ui.focused_button {
+                let node = ui.arena.get_mut(idx);
+                if *ui.focus == Some(node.id) {
+                    node.style.border = Some(Color::from_hex(0xffe080));
+                }
+            }
+            if ui.focus.is_some_and(|id| !ui.focusables.contains(&id)) {
+                *ui.focus = None;
+            }
             self.loc_counts = ui.loc_counts;
             self.fmt_buf = ui.fmt_buf;
             self.ui_stack = ui.stack;
@@ -1974,6 +2057,13 @@ impl<P: Program> App<P> {
                         label,
                         rect,
                         focused: app.focus == Some(id),
+                        disabled: node.disabled,
+                        focusable: node.keyboard_button
+                            || node.kind == Kind::TextInput
+                            || app
+                                .customs
+                                .get(&id)
+                                .is_some_and(|widget| widget.focusable()),
                     });
                     // Children of an included node parent to it.
                     for c in children(&app.arena, idx) {
@@ -2096,16 +2186,26 @@ impl<P: Program> TestHarness<P> {
             .find(|n| n.role == role && n.label == label)
     }
     pub fn click_access(&mut self, id: NodeId) -> bool {
-        let Some(r) = self
-            .access_nodes()
-            .iter()
-            .find(|n| n.id == id)
-            .map(|n| n.rect)
-            .or_else(|| self.app.rect_of(id))
-        else {
-            return false;
-        };
-        self.click_at(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0));
+        let node = self.access_nodes().into_iter().find(|node| node.id == id);
+        match node {
+            Some(node) if node.disabled => return false,
+            // Built-in buttons have a direct action; other widgets still use
+            // the harness's original pointer path (e.g. sliders need a position).
+            Some(node)
+                if node.role == AccessRole::Button && !self.app.customs.contains_key(&id) =>
+            {
+                self.app.frame(&FrameInput {
+                    access_click: Some(id),
+                    ..FrameInput::default()
+                });
+            }
+            node => {
+                let Some(r) = node.map(|n| n.rect).or_else(|| self.app.rect_of(id)) else {
+                    return false;
+                };
+                self.click_at(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0));
+            }
+        }
         self.app.frame(&FrameInput::default());
         true
     }
@@ -2131,6 +2231,9 @@ impl<P: Program> TestHarness<P> {
             s.push_str(&format!("{:?} {:?}", n.role, n.label));
             if n.focused {
                 s.push_str(" [focused]");
+            }
+            if n.disabled {
+                s.push_str(" [disabled]");
             }
             s.push('\n');
         }
