@@ -1414,6 +1414,7 @@ dependencies = [
  "accesskit_winit",
  "arboard",
  "cosmic-text",
+ "irui-core",
  "kurbo",
  "parley",
  "pollster",
@@ -1421,7 +1422,6 @@ dependencies = [
  "ropey",
  "serde_json",
  "softbuffer",
- "taffy",
  "tiny-skia 0.12.0",
  "ui-events",
  "ui-events-winit",
@@ -1429,6 +1429,13 @@ dependencies = [
  "vello_cpu",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "irui-core"
+version = "0.1.0"
+dependencies = [
+ "taffy",
 ]
 
 [[package]]

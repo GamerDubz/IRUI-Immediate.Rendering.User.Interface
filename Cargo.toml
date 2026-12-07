@@ -8,6 +8,11 @@ repository = "https://github.com/GamerDubz/IRUI-Immediate.Rendering.User.Interfa
 keywords = ["gui", "ui", "immediate-mode", "gpu", "reactive"]
 categories = ["gui"]
 
+[workspace]
+members = ["crates/irui-core"]
+# compare-bench is a standalone crate with its own lockfile and target dir.
+exclude = ["compare-bench"]
+
 [lib]
 name = "irui"
 path = "src/lib.rs"
@@ -36,7 +41,7 @@ accesskit-winit = ["dep:accesskit_winit", "accesskit", "window"]
 # Rope-backed editor buffer (ropey) for large documents.
 rope = ["dep:ropey"]
 # Taffy layout backend (flex/grid/block solver) behind the same Style.
-taffy-layout = ["dep:taffy"]
+taffy-layout = ["irui-core/taffy-layout"]
 # CPU framebuffer presentation. Reuses the window feature’s winit runner.
 softbuffer = ["dep:softbuffer", "window"]
 # Normalized pointer/keyboard/IME input types (winit conversion in runner).
@@ -53,11 +58,13 @@ vello = ["dep:vello", "dep:wgpu", "dep:kurbo", "dep:pollster"]
 tiny-skia = ["dep:tiny-skia"]
 # M10 prototype: reuse retained scene items for subtrees whose hash+rect are
 # unchanged (persistent arena). Off by default; see PLAN.md M10.
-persistent-arena = []
+persistent-arena = ["irui-core/persistent-arena"]
 # Native file dialogs via rfd (FileDialog seam on App).
 file-dialog = ["dep:rfd"]
 
 [dependencies]
+# Layer 2 core (ROADMAP P1.1); dependency-free itself, see crates/irui-core.
+irui-core = { path = "crates/irui-core" }
 serde_json = { version = "1", optional = true }
 wgpu = { version = "30", optional = true }
 winit = { version = "0.30", optional = true }
@@ -67,7 +74,6 @@ arboard = { version = "3", default-features = false, optional = true }
 accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true }
 ropey = { version = "1.6", optional = true }
-taffy = { version = "0.16", optional = true }
 softbuffer = { version = "0.4", optional = true }
 ui-events = { version = "0.3", optional = true }
 parley = { version = "0.14", optional = true }

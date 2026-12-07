@@ -14,11 +14,11 @@ machine-local, not a `rust-toolchain.toml`, so other platforms are unaffected).
 at the first failure, with clippy at `-D warnings`:
 
 ```sh
-cargo +stable-x86_64-pc-windows-msvc test
-cargo +stable-x86_64-pc-windows-msvc test --features window
-cargo +stable-x86_64-pc-windows-msvc test --features shaped-text
-cargo +stable-x86_64-pc-windows-msvc clippy --all-targets --features window   # zero warnings
-cargo +stable-x86_64-pc-windows-msvc fmt
+cargo +stable-x86_64-pc-windows-msvc test --workspace
+cargo +stable-x86_64-pc-windows-msvc test -p irui --features window
+cargo +stable-x86_64-pc-windows-msvc test -p irui --features shaped-text
+cargo +stable-x86_64-pc-windows-msvc clippy --workspace --all-targets --all-features -- -D warnings   # zero warnings
+cargo +stable-x86_64-pc-windows-msvc fmt --all
 ```
 
 Examples: `counter`, `dashboard`, `bench` (headless), `gpu_smoke`
@@ -74,9 +74,10 @@ Claude Code tooling in `.claude/`:
 
 | Area | File |
 |---|---|
-| Geometry, style, arena, interner, signals, text cache/system | `src/core.rs` |
-| Element tree, flex layout + cache, diff/damage, scene build, `CustomWidget` | `src/tree.rs` |
-| Scene items, batching, `GpuDevice`, CPU rasterizer (+5×7 font) | `src/render.rs` |
+| Geometry, style, arena, interner, signals, text cache/system | `crates/irui-core/src/core.rs` (+ `geom.rs`) |
+| Element tree, flex layout + cache, diff/damage, scene build, `CustomWidget` | `crates/irui-core/src/tree.rs` |
+| Scene items, batching, `GpuDevice`, CPU rasterizer (+5×7 font) | `crates/irui-core/src/render.rs` |
+| Animation springs/easing, task executor | `crates/irui-core/src/anim.rs`, `executor.rs` |
 | `Ui` + widgets, `Program`, `App` frame pipeline, stats | `src/ui.rs` |
 | App-shape adapters (`ImmediateApp`, `ViewProgram`) | `src/extend.rs` |
 | cosmic-text shaping/raster backend | `src/shaping.rs` (feature `shaped-text`) |

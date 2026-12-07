@@ -22,10 +22,10 @@
 
 ## Build & test
 
-    cargo +stable-x86_64-pc-windows-msvc test
-    cargo +stable-x86_64-pc-windows-msvc test --features window
-    cargo +stable-x86_64-pc-windows-msvc test --features shaped-text
-    cargo +stable-x86_64-pc-windows-msvc clippy --all-targets --features window
+    cargo +stable-x86_64-pc-windows-msvc test --workspace
+    cargo +stable-x86_64-pc-windows-msvc test -p irui --features window
+    cargo +stable-x86_64-pc-windows-msvc test -p irui --features shaped-text
+    cargo +stable-x86_64-pc-windows-msvc clippy --workspace --all-targets --all-features -- -D warnings
     cargo +stable-x86_64-pc-windows-msvc run --release --features window,shaped-text --example gpu_smoke
     cargo +stable-x86_64-pc-windows-msvc run --release --manifest-path compare-bench/Cargo.toml
 

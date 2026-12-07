@@ -6,18 +6,61 @@ that completes a step. Measurements live in `PERF.md`, never from memory.
 
 ## Current step
 
-**Plan complete.** Every milestone M0–M10 is done; nothing is ⏭.
-What remains is only the 💡 trigger-based evaluations in the M9+
-section (each with its trigger stated) and two platform-owned items
-(IME candidate window, tray) that need a user need to exist at all.
-Verified state (2026-12-07, just run): all-features suite **62/62 green**
-(32 unit + 27 integration + 2 CLI/MCP + doctest, features: window,
-shaped-text, clipboard, accesskit, accesskit-winit, rope, taffy-layout,
-softbuffer, ui-events, ui-events-winit, parley-text, vello-cpu, vello,
-tiny-skia, persistent-arena, mcp, file-dialog), clippy `--all-targets
---all-features -D warnings` clean, `cargo fmt --check` clean; plus
-`gpu_smoke` pixel parity re-verified after the instanced-quad conversion
-(GTX 1070).
+### 🔨 P1.1 — Workspace extraction, behaviour unchanged (ROADMAP Phase 1)
+
+Goal: workspace with Phase-1 members and an unchanged public API via the
+`irui` facade. Why now: it is the single ⏭ item in ROADMAP.md, and every
+later item (P1.2 `no_std`, P1.3 layout plugins, P2.x) is sequenced after it.
+
+Scope findings (verified by grep of `crate::` edges, 2026-12-07):
+- Closed dependency-free set: `geom` ← `core` ← `tree` ⇄ `render`
+  (`tree` builds `render::DisplayItem/TextItem`; `render` reads
+  `tree::Damage` — both stay together in `irui-core`, no cycle break
+  needed), plus standalone `anim` and `executor`.
+- `input.rs` needs `ui::FrameInput` and `extend.rs`'s AccessKit builders
+  need `ui::App` — a core/front-end cycle, so both stay facade-side until
+  a later slice moves `FrameInput` or splits `extend.rs`.
+- `gpu.rs` (2170 lines) mixes the wgpu renderer, the wgpu runner and the
+  softbuffer CPU runner — splitting it across backend-gpu/backend-cpu is
+  a refactor, not the pure move P1.1 promises. Deferred to its own slice.
+- `tree.rs` carries `arrange_taffy` (feature `taffy-layout`): the optional
+  `taffy` dep lands in `irui-core` for slice 1 and moves to
+  `irui-layout` in the P1.3 slice.
+
+Slice 1 steps:
+- [x] Create `crates/irui-core` (`geom`, `core`, `anim`, `executor`,
+  `tree`, `render`); root `Cargo.toml` becomes the workspace
+  (`compare-bench` excluded, it keeps its own lockfile).
+- [x] Facade `irui` re-exports the moved modules (`pub use irui_core::…`)
+  so every public path, test and example is unchanged; facade features
+  `taffy-layout`/`persistent-arena` forward to `irui-core`.
+- [x] Update the dependency guard hook (allow the `irui-core` path dep;
+  its purpose — a dependency-free core — now applies to that crate).
+- [x] Gates, just run: `cargo test --workspace` (default) green,
+  `-p irui --features window` green, `-p irui --features shaped-text`
+  green, `--workspace --all-features` green (every block `ok`, exit 0),
+  clippy `--workspace --all-targets --all-features -D warnings` clean,
+  `cargo fmt --all --check` clean, hook self-check passed;
+  `cargo tree -p irui-core` shows **no dependencies at all** by default
+  (all-features adds only `taffy` — not OS/GPU/windowing — pending the
+  P1.3 layout slice); `counter` and `dashboard` examples run.
+
+Remaining P1.1 slices (in order): extract `irui-layout` (shaping,
+parley, rope, taffy fn out of `tree.rs`) and `irui-frontends` (`ui.rs`,
+`extend.rs`; `input.rs`/`FrameInput` cycle resolved there), split
+`gpu.rs` into renderer-vs-runner and extract `irui-backend-gpu` /
+`irui-backend-cpu`. P1.1 is ✅ only when all Phase-1 members exist.
+
+Out of scope: `no_std` (P1.2), `irui-layout`/`irui-frontends`/
+backend crates, any behaviour change, new dependencies.
+Done when: the gates above are green with tests/examples unmodified.
+Risks: feature unification across the workspace; `compare-bench`
+nesting — both handled by explicit `exclude` + facade forwarding.
+
+Baseline before this step (2026-12-07, previously verified): all-features
+suite **62/62 green** (32 unit + 27 integration + 2 CLI/MCP + doctest),
+clippy `--all-targets --all-features -D warnings` clean, `cargo fmt
+--check` clean; `gpu_smoke` pixel parity verified (GTX 1070).
 Positioning (per AGENTS.md): immediate-mode UI that sleeps when nothing
 changes; borrows one idea each from GPUI/CPUI/egui/Iced/Slint; explicitly
 **not** source-compatible with them and no universal "miles better" claim

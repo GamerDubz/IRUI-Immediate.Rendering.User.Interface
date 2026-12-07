@@ -56,7 +56,14 @@ def check_manifest(text: str) -> None:
                     f"Blocked: '{crate}' in [{label}] of the root Cargo.toml. "
                     "Comparison frameworks live in compare-bench/ only (AGENTS.md)."
                 )
-            if must_be_optional and not (isinstance(spec, dict) and spec.get("optional") is True):
+            # The facade's path dep on the workspace irui-core member is the
+            # one non-optional entry allowed: irui-core itself is checked
+            # dependency-free by its own manifest (no entries at all).
+            if (
+                must_be_optional
+                and name != "irui-core"
+                and not (isinstance(spec, dict) and spec.get("optional") is True)
+            ):
                 block(
                     f"Blocked: [{label}] '{name}' is not `optional = true`. The core crate "
                     "must stay dependency-free; put it behind a feature (AGENTS.md invariant 1)."
