@@ -202,8 +202,7 @@ This example doesn't add a general scroll-view API.
 
 The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/)
 without pulling egui into IRUI. The standalone [Fastframe comparison](compare-bench/fastframe-list/)
-measures fixed-viewport updates; the [GPUI Kit comparison](compare-bench/gpui-list/)
-measures list preparation as the viewport scrolls. Neither adds a core dependency.
+measures fixed-viewport updates without adding a core dependency.
 
 ## Examples & tests
 
