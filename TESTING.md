@@ -30,6 +30,20 @@ explicit smoke runs at the bottom. Toolchain:
    required; skipped fonts would fail loudly, not silently), extend
    adapters in `src/extend.rs`.
 
+## Text redraw parity at 1080p and 4K
+
+```sh
+cargo test --locked --features shaped-text --test text_damage
+cargo test --locked --release --features shaped-text --test text_damage text_damage_timings -- --ignored --nocapture
+```
+
+The editor/log fixture checks incremental CPU output against an independent
+full redraw under the same edit and cursor trace. A synthetic glyph with
+overhang verifies that replacing or removing it clears ink outside the layout
+box, regardless of installed fonts. The shaped editor case uses system
+fonts. The optional timings separate scene preparation, incremental CPU
+raster and full CPU raster; they are not GPU or display measurements.
+
 ## GPU verification without a window
 
 `examples/gpu_smoke.rs` (`--features window[,shaped-text]`): renders the
