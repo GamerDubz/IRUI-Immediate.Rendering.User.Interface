@@ -102,50 +102,71 @@ pub fn compiled_features() -> Vec<&'static str> {
     v
 }
 
-pub mod anim;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
-pub mod core;
-pub mod executor;
-pub mod extend;
 #[cfg(feature = "file-dialog")]
 pub mod file_dialog;
-pub mod geom;
-#[cfg(feature = "window")]
-pub mod gpu;
-#[cfg(feature = "ui-events")]
-pub mod input;
-#[cfg(feature = "parley-text")]
-pub mod parley_text;
-pub mod render;
-#[cfg(feature = "rope")]
-pub mod rope_editor;
-#[cfg(feature = "shaped-text")]
-pub mod shaping;
 #[cfg(feature = "tiny-skia")]
-pub mod tiny_skia_backend;
-pub mod tree;
-pub mod ui;
-#[cfg(feature = "vello-cpu")]
-pub mod vello_backend;
-#[cfg(feature = "vello")]
-pub mod vello_gpu_backend;
+pub use irui_backend_cpu::tiny_skia_backend;
 
-pub use anim::{Easing, Keyframes, Spring};
+// Layer 2 (ROADMAP P1.1 slice 1): moved to the `irui-core` workspace
+// member, re-exported here so every public path is unchanged.
+pub use irui_core::{anim, core, executor, geom};
+pub mod render {
+    pub use irui_backend_tui::TerminalDevice;
+    pub use irui_core::render::*;
+}
+
+// Layer 1 (ROADMAP P1.1 slice 3): immediate/Elm front-end in
+// `irui-frontends` (`input` carries the FrameInput cycle with it).
+#[cfg(feature = "ui-events")]
+pub use irui_frontends::input;
+pub use irui_frontends::{extend, ui};
+
+// Layer 3 (ROADMAP P1.1 slice 2): solver plugins in `irui-layout`.
+#[cfg(feature = "parley-text")]
+pub use irui_layout::parley_text;
+#[cfg(feature = "rope")]
+pub use irui_layout::rope_editor;
+#[cfg(feature = "shaped-text")]
+pub use irui_layout::shaping;
+
+/// `tree` from `irui-core`, plus the taffy solver from `irui-layout`
+/// (P1.1 slice 2) so `irui::tree::arrange_taffy` keeps its path.
+pub mod tree {
+    pub use irui_core::tree::*;
+    #[cfg(feature = "taffy-layout")]
+    pub use irui_layout::taffy_layout::arrange_taffy;
+}
+#[cfg(feature = "vello-cpu")]
+pub use irui_backend_cpu::vello_backend;
+#[cfg(feature = "vello")]
+pub use irui_backend_gpu::vello_gpu_backend;
+
+/// Automatic GPU→CPU fallback (P1.5): device-level composition and
+/// the runtime-choice windowed runner. Items are individually gated.
+#[cfg(feature = "window")]
+pub mod fallback;
+#[cfg(feature = "window")]
+pub use fallback::run;
+#[cfg(all(feature = "window", feature = "softbuffer"))]
+pub use fallback::run_windowed_auto;
+#[cfg(all(feature = "window", feature = "tiny-skia"))]
+pub use fallback::FallbackDevice;
+
+/// `gpu` shim (ROADMAP P1.1 slice 4): renderer + wgpu runner from
+/// `irui-backend-gpu`, softbuffer CPU runner from `irui-backend-cpu`,
+/// so `irui::gpu::*` keeps its path.
+#[cfg(feature = "window")]
+pub mod gpu {
+    #[cfg(feature = "softbuffer")]
+    pub use irui_backend_cpu::softbuffer_runner::run_windowed_cpu;
+    pub use irui_backend_gpu::gpu::*;
+    pub use irui_backend_gpu::runner::*;
+}
+
 #[cfg(feature = "clipboard")]
 pub use clipboard::ArboardClipboard;
-pub use core::GlyphImage;
-pub use core::{
-    char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, shape_text, signal_version, track,
-    visual_order, wrap_lines, Align, Arena, BuildFastHasher, Clipboard, Color, DefaultTextSystem,
-    Direction, Edges, FastHasher, FastMap, FileDialog, GenHandle, Glyph, InternId, Interner,
-    Justify, KeyAction, NodeId, OutlineCmd, Point, Rect, ShapedText, Signal, Size, Style,
-    TextCache, TextEditor, TextSystem,
-};
-pub use executor::{Executor, TaskId};
-#[cfg(feature = "accesskit")]
-pub use extend::{build_accesskit_tree, build_accesskit_tree_update, to_accesskit_node};
-pub use extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, ViewProgramApp};
 #[cfg(feature = "file-dialog")]
 pub use file_dialog::RfdFileDialog;
 #[cfg(feature = "softbuffer")]
@@ -155,30 +176,48 @@ pub use gpu::run_windowed_cpu;
 pub use gpu::FusionWake;
 #[cfg(feature = "window")]
 pub use gpu::{run_windowed, IruiWake, WgpuRenderer};
-#[cfg(feature = "ui-events")]
-pub use input::UiEventsInput;
-#[cfg(feature = "parley-text")]
-pub use parley_text::ParleyTextSystem;
-pub use render::{
-    batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TerminalDevice, TextItem,
-};
-#[cfg(feature = "rope")]
-pub use rope_editor::RopeEditor;
-#[cfg(feature = "shaped-text")]
-pub use shaping::CosmicTextSystem;
 #[cfg(feature = "tiny-skia")]
-pub use tiny_skia_backend::TinySkiaDevice;
-pub use tree::{
+pub use irui_backend_cpu::tiny_skia_backend::TinySkiaDevice;
+#[cfg(feature = "vello-cpu")]
+pub use irui_backend_cpu::vello_backend::VelloCpuDevice;
+#[cfg(feature = "vello")]
+pub use irui_backend_gpu::vello_gpu_backend::VelloDevice;
+#[cfg(feature = "tui")]
+pub use irui_backend_tui::run_tui;
+pub use irui_backend_tui::TerminalDevice;
+pub use irui_core::anim::{Easing, Keyframes, Spring};
+pub use irui_core::core::GlyphImage;
+pub use irui_core::core::{
+    char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, shape_text, signal_version, track,
+    visual_order, wrap_lines, Align, Arena, BuildFastHasher, Clipboard, Color, DefaultTextSystem,
+    Direction, Edges, FastHasher, FastMap, FileDialog, GenHandle, Glyph, InternId, Interner,
+    Justify, KeyAction, NodeId, OutlineCmd, Point, Rect, ShapedText, Signal, Size, Style,
+    TextCache, TextEditor, TextSystem,
+};
+pub use irui_core::executor::{Executor, TaskId};
+pub use irui_core::render::{
+    batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem,
+};
+pub use irui_core::tree::{
     arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,
-    AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node, Retained,
-    SpatialIndex, WidgetEvent, WidgetRegistry,
+    AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,
+    NodeSnapshot, Retained, SpatialIndex, WidgetEvent, WidgetRegistry,
 };
 #[cfg(feature = "persistent-arena")]
-pub use tree::{build_scene_persistent, PrevScene};
-pub use ui::{
+pub use irui_core::tree::{build_scene_persistent, PrevScene};
+#[cfg(feature = "accesskit")]
+pub use irui_frontends::extend::{
+    build_accesskit_tree, build_accesskit_tree_update, to_accesskit_node,
+};
+pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, ViewProgramApp};
+#[cfg(feature = "ui-events")]
+pub use irui_frontends::input::UiEventsInput;
+pub use irui_frontends::ui::{
     App, BoundValue, FlightRecord, FrameInput, FrameStats, Program, Stats, TestHarness, Ui, ROOT_ID,
 };
-#[cfg(feature = "vello-cpu")]
-pub use vello_backend::VelloCpuDevice;
-#[cfg(feature = "vello")]
-pub use vello_gpu_backend::VelloDevice;
+#[cfg(feature = "parley-text")]
+pub use irui_layout::parley_text::ParleyTextSystem;
+#[cfg(feature = "rope")]
+pub use irui_layout::rope_editor::RopeEditor;
+#[cfg(feature = "shaped-text")]
+pub use irui_layout::shaping::CosmicTextSystem;

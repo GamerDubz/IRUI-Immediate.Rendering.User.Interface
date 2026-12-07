@@ -1,0 +1,24 @@
+[package]
+name = "irui-frontends"
+version = "0.1.0"
+edition = "2021"
+description = "IRUI Layer 1 front-end: the immediate/Elm Rust API (Ui/App/Program, app-shape adapters, normalized ui-events input) over irui-core."
+license = "MIT OR Apache-2.0"
+
+[features]
+# AccessKit conversion for CustomWidget::accessibility() (extend.rs).
+accesskit = ["dep:accesskit"]
+# Normalized pointer input from ui-events types (input.rs).
+ui-events = ["dep:ui-events"]
+# Rope-backed editor buffer in text widgets (ui.rs cfg rope).
+rope = ["irui-layout/rope"]
+# Taffy whole-tree solver in the frame pipeline (ui.rs cfg taffy-layout).
+taffy-layout = ["irui-layout/taffy-layout"]
+# Persistent-arena scene build in the frame pipeline (ui.rs cfg).
+persistent-arena = ["irui-core/persistent-arena"]
+
+[dependencies]
+irui-core = { path = "../irui-core", version = "0.1.0" }
+irui-layout = { path = "../irui-layout", version = "0.1.0" }
+accesskit = { version = "0.25", optional = true }
+ui-events = { version = "0.3", optional = true }

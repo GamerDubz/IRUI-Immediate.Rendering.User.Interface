@@ -14,11 +14,11 @@ machine-local, not a `rust-toolchain.toml`, so other platforms are unaffected).
 at the first failure, with clippy at `-D warnings`:
 
 ```sh
-cargo +stable-x86_64-pc-windows-msvc test
-cargo +stable-x86_64-pc-windows-msvc test --features window
-cargo +stable-x86_64-pc-windows-msvc test --features shaped-text
-cargo +stable-x86_64-pc-windows-msvc clippy --all-targets --features window   # zero warnings
-cargo +stable-x86_64-pc-windows-msvc fmt
+cargo +stable-x86_64-pc-windows-msvc test --workspace
+cargo +stable-x86_64-pc-windows-msvc test -p irui --features window
+cargo +stable-x86_64-pc-windows-msvc test -p irui --features shaped-text
+cargo +stable-x86_64-pc-windows-msvc clippy --workspace --all-targets --all-features -- -D warnings   # zero warnings
+cargo +stable-x86_64-pc-windows-msvc fmt --all
 ```
 
 Examples: `counter`, `dashboard`, `bench` (headless), `gpu_smoke`
@@ -32,16 +32,21 @@ Claude Code tooling in `.claude/`:
   non-optional `[dependencies]` entry, and egui/eframe/iced/slint in the root
   `Cargo.toml`. `format_rust.py` runs rustfmt on each edited `.rs` file.
   Their self-check is `python .claude/hooks/test_hooks.py`.
-- **Skills:** `/gates`, `/irui-perf-review` (review or fix a performance regression), and `/perf-run` (repeated release bench runs, then
+- **Skills:** `/gates`, `/irui-perf-review` (review a performance PR or diagnose and fix a regression), and
+  `/perf-run` (repeated release bench runs, then
   proposed `PERF.md` ranges; it asks before editing).
 - **Agent:** `invariant-reviewer` checks a core change against the
   invariants below.
 
 ## Architecture invariants (do not break)
 
-1. **Core crate is dependency-free.** `wgpu`/`winit`/`pollster` sit behind the
-   `window` feature; `cosmic-text` behind `shaped-text`. Default builds must
-   work anywhere with std only.
+1. **Core crate is dependency-free and `#![no_std]`+alloc.** `wgpu`/`winit`/
+   `pollster` sit behind the `window` feature; `cosmic-text` behind
+   `shaped-text`. Core's default `std` feature gates only thread-local
+   signal registries, `FileDialog`, PPM/terminal io and the OKLab libm
+   fns; `--no-default-features` must keep compiling (check target:
+   `wasm32-unknown-unknown`). Default builds must work anywhere with
+   std only.
 2. **Immediate view execution is the primary model.** The view closure runs
    every frame. Skipping happens at layout/scene/paint level via the
    structural-hash gate — never by skipping view logic (inline hit handling
@@ -51,7 +56,7 @@ Claude Code tooling in `.claude/`:
 3. **Ordering contract.** Queued `Msg`s drain into `update` *after the whole
    view completes*, in order; inline mutations during the view are visible to
    `update` in the same frame. Widget hit-testing uses last frame's rects
-   (known before the view runs). Documented on `Program` in `src/ui.rs` and
+   (known before the view runs). Documented on `Program` in `crates/irui-frontends/src/ui.rs` and
    covered by `queued_msgs_run_after_view_and_see_inline_mutations`.
 4. **Identity excludes dynamic text.** Node id = `hash(parent, kind, sibling
    index)` or `hash(parent, kind, key)` when keyed. Never hash display text
@@ -67,20 +72,26 @@ Claude Code tooling in `.claude/`:
    `damage_key()` is the repaint-request protocol (mixed into own-hash),
    pointer capture delivers drags outside the rect until release, and
    `accessibility()` should be implemented for interactive widgets.
-7. **Internal maps use `FastMap`** (FxHash-style, `src/core.rs`) — SipHash on
+7. **Internal maps use `FastMap`** (FxHash-style, `crates/irui-core/src/core.rs`) — SipHash on
    integer keys was measured in the hot path. Not for untrusted input.
 
 ## Where things live
 
 | Area | File |
 |---|---|
-| Geometry, style, arena, interner, signals, text cache/system | `src/core.rs` |
-| Element tree, flex layout + cache, diff/damage, scene build, `CustomWidget` | `src/tree.rs` |
-| Scene items, batching, `GpuDevice`, CPU rasterizer (+5×7 font) | `src/render.rs` |
-| `Ui` + widgets, `Program`, `App` frame pipeline, stats | `src/ui.rs` |
-| App-shape adapters (`ImmediateApp`, `ViewProgram`) | `src/extend.rs` |
-| cosmic-text shaping/raster backend | `src/shaping.rs` (feature `shaped-text`) |
-| wgpu renderer + winit runner, signal wakeup user-event | `src/gpu.rs` (feature `window`) |
+| Geometry, style, arena, interner, signals, text cache/system | `crates/irui-core/src/core.rs` (+ `geom.rs`) |
+| Element tree, flex layout + cache, diff/damage, scene build, `CustomWidget` | `crates/irui-core/src/tree.rs` |
+| Scene items, batching, `GpuDevice`, CPU rasterizer (+5×7 font) | `crates/irui-core/src/render.rs` |
+| Animation springs/easing, task executor | `crates/irui-core/src/anim.rs`, `executor.rs` |
+| `Ui` + widgets, `Program`, `App` frame pipeline, stats | `crates/irui-frontends/src/ui.rs` |
+| App-shape adapters (`ImmediateApp`, `ViewProgram`), AccessKit builders, normalized input | `crates/irui-frontends/src/extend.rs`, `input.rs` |
+| cosmic-text shaping, parley measurement, ropey buffer, taffy solver | `crates/irui-layout/src/shaping.rs`, `parley_text.rs`, `rope_editor.rs`, `taffy_layout.rs` |
+| wgpu renderer + winit runner, signal wakeup user-event | `crates/irui-backend-gpu/src/gpu.rs`, `runner.rs` (feature `window`) |
+| softbuffer CPU runner, tiny-skia/vello_cpu devices | `crates/irui-backend-cpu/src/softbuffer_runner.rs`, `tiny_skia_backend.rs`, `vello_backend.rs` |
+| vello GPU scene backend | `crates/irui-backend-gpu/src/vello_gpu_backend.rs` (feature `vello`) |
+| ANSI terminal device + crossterm runner | `crates/irui-backend-tui/src/terminal.rs`, `runner.rs` |
+| Binary arena-patch protocol (web) | `crates/irui-backend-web/src/lib.rs` |
+| Native OS projector + Win32 host | `crates/irui-backend-os/src/lib.rs`, `windows_host.rs` |
 
 ## Roadmap convention
 

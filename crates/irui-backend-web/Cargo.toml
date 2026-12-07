@@ -1,0 +1,11 @@
+[package]
+name = "irui-backend-web"
+version = "0.1.0"
+edition = "2021"
+description = "IRUI Layer 4 web target (first slice): the binary arena-patch protocol — snapshot diffs over irui-core nodes, no_std+alloc. LiveView/DOM transport is Phase 3."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# Pure no_std+alloc: the protocol layer must compile for
+# wasm32-unknown-unknown with no std surface (P2.3 proof).
+irui-core = { path = "../irui-core", version = "0.1.0", default-features = false }
