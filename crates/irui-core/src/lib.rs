@@ -7,7 +7,7 @@
 //! slice 1 (behaviour unchanged); the `irui` facade re-exports every item
 //! here at its original path.
 //!
-//! Dependency-free (AGENTS.md invariant 1): no dependencies at all —
+//! Dependency-free: no dependencies at all —
 //! solver plugins live in `irui-layout` (P1.1 slice 2).
 //!
 //! `#![no_std]` + `alloc` (P1.2): the default `std` feature adds only
@@ -16,6 +16,7 @@
 //! with local signals. Dependency tracking and wakeup registration require `std`.
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 #[cfg_attr(not(feature = "std"), macro_use)]
 extern crate alloc;

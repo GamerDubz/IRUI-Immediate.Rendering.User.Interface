@@ -245,8 +245,11 @@ fields differed) and converting the quad pipeline to instanced drawing:
 
 ## How to reproduce
 
+`python scripts/benchmark.py 5 all` runs both headless workloads,
+records raw results in `target/perf-runs/`, and summarizes each
+metric across repetitions.
+
 ```sh
-cargo +stable-x86_64-pc-windows-msvc run --release --example bench
 cargo +stable-x86_64-pc-windows-msvc run --release --features window,shaped-text --example gpu_smoke
 cargo +stable-x86_64-pc-windows-msvc run --release --manifest-path compare-bench/Cargo.toml
 ```

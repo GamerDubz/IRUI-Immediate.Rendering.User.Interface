@@ -143,6 +143,9 @@ fn location_hash(loc: &'static std::panic::Location<'static>) -> u64 {
 }
 
 impl<'a, M> Ui<'a, M> {
+    /// Builds one view. Pass the last view's focusable IDs in `focusables`
+    /// alongside its rectangles. The constructor resolves focus from them and
+    /// clears the list for this view to repopulate.
     #[allow(clippy::too_many_arguments)] // one context bundle per collaborator; mirrors App fields
     pub fn new(
         arena: &'a mut Arena<Node>,
@@ -207,6 +210,33 @@ impl<'a, M> Ui<'a, M> {
         memo_misses: &'a mut u64,
         root: usize,
     ) -> Self {
+        // Resolve before the first widget can consume this frame's input.
+        let clicked = input
+            .mouse
+            .filter(|_| input.click_edge)
+            .and_then(|pointer| {
+                focusables.iter().rev().copied().find(|id| {
+                    prev_rects
+                        .get(id)
+                        .is_some_and(|rect| rect.contains(pointer))
+                })
+            });
+        if let Some(id) = clicked {
+            *focus = Some(id);
+        } else if matches!(input.key, Some(KeyAction::Tab | KeyAction::BackTab))
+            && !focusables.is_empty()
+        {
+            let count = focusables.len();
+            let current = focus.and_then(|id| focusables.iter().position(|&entry| entry == id));
+            let next = match (input.key, current) {
+                (Some(KeyAction::Tab), Some(index)) => (index + 1) % count,
+                (Some(KeyAction::Tab), None) => 0,
+                (Some(KeyAction::BackTab), Some(index)) => (index + count - 1) % count,
+                _ => count - 1,
+            };
+            *focus = Some(focusables[next]);
+        }
+        focusables.clear();
         if !loc_counts.is_empty() {
             loc_counts.clear();
         }
@@ -281,20 +311,10 @@ impl<'a, M> Ui<'a, M> {
         self.context.as_deref().and_then(|b| b.downcast_ref::<T>())
     }
 
-    /// Register a focusable widget id; returns whether it currently has
-    /// keyboard focus. First focusable auto-focuses (so single-input apps
-    /// work without a click); clicking a focusable widget focuses it;
-    /// Tab/BackTab cycle (handled by `App` before the view).
+    /// The first focusable widget takes focus when there is no previous owner.
     fn focus_register(&mut self, id: NodeId) -> bool {
         if self.focus.is_none() {
             *self.focus = Some(id);
-        }
-        if self.input.click_edge {
-            if let Some(r) = self.prev_rect(id) {
-                if self.input.mouse.is_some_and(|m| r.contains(m)) {
-                    *self.focus = Some(id);
-                }
-            }
         }
         self.focusables.push(id);
         *self.focus == Some(id)
@@ -447,7 +467,7 @@ impl<'a, M> Ui<'a, M> {
 
     #[track_caller]
     #[inline]
-    fn node_id_peek(&self, kind: Kind, _text: &str) -> NodeId {
+    fn node_id_peek(&self, kind: Kind) -> NodeId {
         // Must mirror push_node's id computation for the *next* child.
         let top = self.stack.last().unwrap();
         let parent_id = top.parent_id;
@@ -671,7 +691,7 @@ impl<'a, M> Ui<'a, M> {
     #[track_caller]
     pub fn checkbox_styled(&mut self, text: &str, value: &mut bool, style: Style) -> bool {
         let hit = (self.input.click_edge || self.input.access_click.is_some())
-            && self.activated(self.node_id_peek(Kind::Checkbox, text));
+            && self.activated(self.node_id_peek(Kind::Checkbox));
         if hit {
             *value = !*value;
         }
@@ -686,7 +706,7 @@ impl<'a, M> Ui<'a, M> {
         let mut v = value.clamp(0.0, 1.0);
         let mut changed = false;
         if self.input.mouse_down {
-            let id = self.node_id_peek(Kind::Slider, "");
+            let id = self.node_id_peek(Kind::Slider);
             if let Some(r) = self.prev_rect(id) {
                 if let Some(m) = self.input.mouse {
                     if r.inflate(6.0).contains(m) {
@@ -716,7 +736,7 @@ impl<'a, M> Ui<'a, M> {
     }
     #[track_caller]
     pub fn label_signal_styled(&mut self, sig: &Signal<String>, style: Style) {
-        let id = self.node_id_peek(Kind::Label, "");
+        let id = self.node_id_peek(Kind::Label);
         let initial = sig.peek();
         self.push_node(Kind::Label, &initial, style, 0.0, false);
         self.bindings.push((id, BoundValue::Text(sig.clone())));
@@ -729,7 +749,7 @@ impl<'a, M> Ui<'a, M> {
         self.label_derived_styled(compute, Style::default());
     }
     pub fn label_derived_styled(&mut self, compute: impl Fn() -> String + 'static, style: Style) {
-        let id = self.node_id_peek(Kind::Label, "");
+        let id = self.node_id_peek(Kind::Label);
         let initial = compute();
         self.push_node(Kind::Label, &initial, style, 0.0, false);
         self.bindings
@@ -739,7 +759,7 @@ impl<'a, M> Ui<'a, M> {
     /// Signal-bound checkbox: writes back to the signal on click.
     #[track_caller]
     pub fn checkbox_signal(&mut self, text: &str, sig: &Signal<bool>) -> bool {
-        let id = self.node_id_peek(Kind::Checkbox, text);
+        let id = self.node_id_peek(Kind::Checkbox);
         let hit = self.activated(id);
         if hit {
             sig.set(!sig.peek());
@@ -806,7 +826,7 @@ impl<'a, M> Ui<'a, M> {
     /// mutating the buffer until commit.
     #[track_caller]
     pub fn text_editor(&mut self, ed: &mut TextEditor, placeholder: &str, style: Style) -> bool {
-        let id = self.node_id_peek(Kind::TextInput, "");
+        let id = self.node_id_peek(Kind::TextInput);
         let focused = self.focus_register(id);
         let before = ed.clone();
         if focused {
@@ -830,33 +850,7 @@ impl<'a, M> Ui<'a, M> {
             }
         }
         let changed = *ed != before;
-        let shown = if ed.text.is_empty() {
-            match &self.input.ime_composition {
-                Some(comp) if !comp.is_empty() => comp.clone(),
-                _ => placeholder.to_owned(),
-            }
-        } else {
-            match &self.input.ime_composition {
-                Some(comp) if !comp.is_empty() => {
-                    let cur = ed.text.floor_char_boundary(ed.cursor);
-                    format!("{}{}{}", &ed.text[..cur], comp, &ed.text[cur..])
-                }
-                _ => ed.text.clone(),
-            }
-        };
-        let st = if ed.text.is_empty()
-            && self
-                .input
-                .ime_composition
-                .as_deref()
-                .unwrap_or("")
-                .is_empty()
-        {
-            style.fg(Color::from_hex(0x8a8a95))
-        } else {
-            style
-        };
-        self.push_node(Kind::TextInput, &shown, st, 0.0, false);
+        self.push_text_field(&ed.text, ed.cursor, placeholder, style, focused);
         changed
     }
 
@@ -865,20 +859,10 @@ impl<'a, M> Ui<'a, M> {
     /// auto-focuses — see `focus_register`).
     #[track_caller]
     pub fn text_input(&mut self, buf: &mut String, placeholder: &str, style: Style) -> bool {
-        let id = self.node_id_peek(Kind::TextInput, "");
+        let id = self.node_id_peek(Kind::TextInput);
         let focused = self.focus_register(id);
         let changed = if focused { self.apply_edit(buf) } else { false };
-        let comp = if focused {
-            self.input.ime_composition.clone().unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let (shown, st) = if buf.is_empty() && comp.is_empty() {
-            (placeholder.to_owned(), style.fg(Color::from_hex(0x8a8a95)))
-        } else {
-            (format!("{buf}{comp}"), style)
-        };
-        self.push_node(Kind::TextInput, &shown, st, 0.0, false);
+        self.push_text_field(buf, buf.len(), placeholder, style, focused);
         changed
     }
 
@@ -892,7 +876,7 @@ impl<'a, M> Ui<'a, M> {
         placeholder: &str,
         style: Style,
     ) -> bool {
-        let id = self.node_id_peek(Kind::TextInput, "");
+        let id = self.node_id_peek(Kind::TextInput);
         let focused = self.focus_register(id);
         let before = ed.text();
         if focused {
@@ -917,26 +901,7 @@ impl<'a, M> Ui<'a, M> {
         }
         let text = ed.text();
         let changed = text != before;
-        let shown = if text.is_empty() {
-            match &self.input.ime_composition {
-                Some(comp) if focused && !comp.is_empty() => comp.clone(),
-                _ => placeholder.to_owned(),
-            }
-        } else {
-            match &self.input.ime_composition {
-                Some(comp) if focused && !comp.is_empty() => {
-                    let cur = text.floor_char_boundary(ed.cursor);
-                    format!("{}{}{}", &text[..cur], comp, &text[cur..])
-                }
-                _ => text,
-            }
-        };
-        let st = if shown == placeholder {
-            style.fg(Color::from_hex(0x8a8a95))
-        } else {
-            style
-        };
-        self.push_node(Kind::TextInput, &shown, st, 0.0, false);
+        self.push_text_field(&text, ed.cursor, placeholder, style, focused);
         changed
     }
 
@@ -945,16 +910,38 @@ impl<'a, M> Ui<'a, M> {
     /// semantics as `text_input`; `\n` in typed/pasted text breaks lines.
     #[track_caller]
     pub fn text_area(&mut self, buf: &mut String, placeholder: &str, style: Style) -> bool {
-        let id = self.node_id_peek(Kind::TextInput, "");
+        let id = self.node_id_peek(Kind::TextInput);
         let focused = self.focus_register(id);
         let changed = if focused { self.apply_edit(buf) } else { false };
-        let (shown, st) = if buf.is_empty() {
-            (placeholder.to_owned(), style.fg(Color::from_hex(0x8a8a95)))
-        } else {
-            (buf.clone(), style)
-        };
-        self.push_node(Kind::TextInput, &shown, st, 0.0, false);
+        self.push_text_field(buf, buf.len(), placeholder, style, focused);
         changed
+    }
+
+    #[track_caller]
+    fn push_text_field(
+        &mut self,
+        text: &str,
+        cursor: usize,
+        placeholder: &str,
+        style: Style,
+        focused: bool,
+    ) {
+        let composition = self.input.ime_composition.as_deref().unwrap_or("");
+        if focused && !composition.is_empty() {
+            let cursor = text.floor_char_boundary(cursor);
+            let preview = format!("{}{composition}{}", &text[..cursor], &text[cursor..]);
+            self.push_node(Kind::TextInput, &preview, style, 0.0, false);
+        } else if text.is_empty() {
+            self.push_node(
+                Kind::TextInput,
+                placeholder,
+                style.fg(Color::from_hex(0x8a8a95)),
+                0.0,
+                false,
+            );
+        } else {
+            self.push_node(Kind::TextInput, text, style, 0.0, false);
+        }
     }
 
     /// Host a foreign/custom widget (measured, painted, evented through the
@@ -965,7 +952,7 @@ impl<'a, M> Ui<'a, M> {
     /// node hash) plus forced damage when an event is handled.
     #[track_caller]
     pub fn custom(&mut self, widget: Box<dyn CustomWidget>, style: Style) -> bool {
-        let id = self.node_id_peek(Kind::Custom, "");
+        let id = self.node_id_peek(Kind::Custom);
         let prev = self.prev_rect(id);
         let clicked = prev.is_some_and(|r| self.clicked_rect(r));
         let was_captured = *self.capture == Some(id);
@@ -1401,28 +1388,11 @@ impl<P: Program> App<P> {
         let root = self.arena.alloc(root_node);
         self.last_root = root;
 
-        // Tab cycling uses last frame's focusable list, before it is rebuilt.
-        if matches!(input.key, Some(KeyAction::Tab) | Some(KeyAction::BackTab))
-            && !self.focusables.is_empty()
-        {
-            let n = self.focusables.len();
-            let cur = self
-                .focus
-                .and_then(|f| self.focusables.iter().position(|&x| x == f));
-            let next = match (input.key, cur) {
-                (Some(KeyAction::Tab), Some(i)) => (i + 1) % n,
-                (Some(KeyAction::Tab), None) => 0,
-                (Some(KeyAction::BackTab), Some(i)) => (i + n - 1) % n,
-                _ => n - 1,
-            };
-            self.focus = Some(self.focusables[next]);
-        }
         self.customs.clear();
         self.access_info.clear();
         self.bindings.clear();
         self.motions_pending.clear();
         self.last_damage.clear();
-        self.focusables.clear();
         let prev_rects = std::mem::take(&mut self.retained.rects);
         let (pending, forced) = {
             let mut ui = Ui::new_pooled(

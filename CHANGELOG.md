@@ -17,6 +17,10 @@ milestone labels (M0–M9) match `PLAN.md`.
 
 ### Fixed
 
+- IME preedit and commits follow the focused text field when click or Tab
+  changes focus in the same frame. Multiline text areas display composition
+  before it is committed.
+
 - `Color::lerp_oklch` from or to a grey (white, black, any neutral) no longer
   swings through an unrelated hue: white→blue passed through green and
   white→red through orange, because a grey's hue is `atan2` of rounding noise.

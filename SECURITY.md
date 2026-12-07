@@ -23,8 +23,5 @@ count as security-relevant reports here.
 
 ## Scope notes
 
-- The core crate is dependency-free and `unsafe`-free in its own code;
-  optional features (`wigpu`/`winit`/`cosmic-text`) inherit their upstream
-  policies.
 - `FrameInput` and interner inputs are treated as untrusted: no
   length-prefixed parsing of external data exists in the core today.
