@@ -1,17 +1,21 @@
 //! Win32 native host (feature `windows`, Windows targets only):
 //! maps arena snapshots onto live HWND controls — changed
 //! properties only (the projector diffs; this host just applies).
-//! Render-only in this slice: native events are not yet fed back
-//! as `FrameInput` (later P3.2 slice).
+//! Button activations and opt-in native text edits are reported by node ID.
 
 use crate::NativeHost;
 use irui_core::core::{FastMap, NodeId, Rect};
 use irui_core::tree::{Kind, NodeSnapshot};
+use std::{cell::RefCell, collections::VecDeque};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{GetLastError, SetLastError, HWND, WIN32_ERROR};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, MoveWindow, RegisterClassW, SetWindowTextW,
-    ShowWindow, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    AppendMenuW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, GetAncestor, GetMenu, GetWindowTextLengthW, GetWindowTextW, IsChild,
+    IsDialogMessageW, MoveWindow, RegisterClassW, SetMenu, SetWindowTextW, ShowWindow, BN_CLICKED,
+    EN_CHANGE, GA_ROOT, HMENU, MF_POPUP, MF_STRING, MSG, WINDOW_STYLE, WM_COMMAND, WM_KEYDOWN,
+    WNDCLASSW, WS_CHILD, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 const CLASS_NAME: &str = "IRUIProjectorWindow\0";
@@ -23,8 +27,66 @@ const TBM_SETPOS: u32 = 0x0405;
 const PBM_SETPOS: u32 = 0x0402;
 const BM_SETCHECK: u32 = 0x00F1;
 
+const VK_TAB: usize = 0x09;
+const MAX_PENDING_CLICKS: usize = 64;
+const MAX_MENU_COMMANDS: usize = 64;
+
+#[derive(Default)]
+struct Input {
+    buttons: FastMap<usize, NodeId>,
+    pending: VecDeque<NodeId>,
+    edits: FastMap<usize, Edit>,
+    changed: VecDeque<HWND>,
+    menu: Option<Box<MenuCommands>>,
+}
+
+struct MenuCommands {
+    ids: Vec<u16>,
+    pending: VecDeque<u16>,
+}
+
+// An attached submenu belongs to its parent menu; an installed bar belongs
+// to its window. This guard owns the handle until Win32 accepts ownership.
+struct UnattachedMenu(HMENU);
+
+impl Drop for UnattachedMenu {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyMenu(self.0) };
+    }
+}
+
+struct Edit {
+    id: NodeId,
+    bound: bool,
+}
+
+// Win32 invokes the parent procedure on its owning UI thread. Keep input
+// state outside the host so synchronous Win32 calls cannot alias &mut self.
+thread_local! {
+    static INPUT: RefCell<FastMap<usize, Input>> = RefCell::default();
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(core::iter::once(0)).collect()
+}
+
+fn read_edit(hwnd: HWND) -> Option<String> {
+    unsafe {
+        SetLastError(WIN32_ERROR(0));
+        let len = GetWindowTextLengthW(hwnd);
+        if len == 0 && GetLastError() != WIN32_ERROR(0) {
+            return None;
+        }
+        let mut buffer = vec![0; len as usize + 1];
+        SetLastError(WIN32_ERROR(0));
+        let read = GetWindowTextW(hwnd, &mut buffer);
+        if read == 0 && GetLastError() != WIN32_ERROR(0) {
+            return None;
+        }
+        // If Win32 notified between a UTF-16 surrogate pair and the
+        // application drained immediately, don't publish a replacement char.
+        String::from_utf16(&buffer[..read as usize]).ok()
+    }
 }
 
 fn register_class_once() {
@@ -54,6 +116,46 @@ unsafe extern "system" fn def_wndproc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
+    let code = (wparam.0 >> 16) as u16 as u32;
+    if msg == WM_COMMAND && code == 0 && lparam.0 == 0 {
+        // A menu command has no child HWND, and is sent to the root.
+        // Accelerators instead carry a notification code of 1.
+        let id = wparam.0 as u16;
+        INPUT.with(|input| {
+            if let Some(menu) = input
+                .borrow_mut()
+                .get_mut(&(hwnd.0 as usize))
+                .and_then(|input| input.menu.as_mut())
+            {
+                if menu.pending.len() < MAX_MENU_COMMANDS && menu.ids.contains(&id) {
+                    menu.pending.push_back(id);
+                }
+            }
+        });
+    } else if msg == WM_COMMAND && matches!(code, BN_CLICKED | EN_CHANGE) && lparam.0 != 0 {
+        let root = GetAncestor(hwnd, GA_ROOT).0 as usize;
+        let child = HWND(lparam.0 as _);
+        INPUT.with(|input| {
+            if let Some(input) = input.borrow_mut().get_mut(&root) {
+                if code == BN_CLICKED {
+                    if let Some(&id) = input.buttons.get(&(child.0 as usize)) {
+                        if input.pending.len() < MAX_PENDING_CLICKS {
+                            input.pending.push_back(id);
+                        }
+                    }
+                } else if input
+                    .edits
+                    .get(&(child.0 as usize))
+                    .is_some_and(|edit| edit.bound)
+                    && !input.changed.contains(&child)
+                {
+                    // Keep one notification per live control; read the final
+                    // text after dispatch, not during a synchronous callback.
+                    input.changed.push_back(child);
+                }
+            }
+        });
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
@@ -108,6 +210,11 @@ impl Win32Host {
         unsafe {
             let _ = ShowWindow(root, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
         }
+        INPUT.with(|clicks| {
+            clicks
+                .borrow_mut()
+                .insert(root.0 as usize, Input::default())
+        });
         Ok(Self {
             root,
             map: FastMap::default(),
@@ -117,6 +224,151 @@ impl Win32Host {
 
     pub fn hwnd_of(&self, id: NodeId) -> Option<HWND> {
         self.map.get(&id).copied()
+    }
+
+    /// Report this host's focused projected control on the owning UI thread.
+    /// Call after a native focus change and pass the result to the app's
+    /// `set_focus_by_id`. No focus, foreign windows, and unmapped HWNDs return `None`.
+    pub fn focused_node(&self) -> Option<NodeId> {
+        let hwnd = unsafe { GetFocus() };
+        if hwnd.is_invalid() || !unsafe { IsChild(self.root, hwnd) }.as_bool() {
+            return None;
+        }
+        self.map
+            .iter()
+            .find_map(|(&id, &child)| (child == hwnd).then_some(id))
+    }
+
+    /// Offer queued messages to the host before TranslateMessage/DispatchMessage.
+    /// If this returns true, do not translate or dispatch that message again.
+    /// Tab order follows native child creation order.
+    pub fn handle_tab(&self, message: &MSG) -> bool {
+        if message.message != WM_KEYDOWN || message.wParam.0 != VK_TAB {
+            return false;
+        }
+        // Only a Tab key message targeting this live root or its children
+        // reaches dialog processing; unrelated windows keep their own loop.
+        unsafe {
+            (message.hwnd == self.root || IsChild(self.root, message.hwnd).as_bool())
+                && IsDialogMessageW(self.root, message).as_bool()
+        }
+    }
+
+    /// Take the oldest pending Win32 button-class activation (push button or
+    /// checkbox) after dispatching messages. Feed the ID into `access_click`.
+    /// The queue keeps the first 64 pending clicks when full.
+    pub fn next_button_click(&mut self) -> Option<NodeId> {
+        self.with_input(|input| input.pending.pop_front())
+    }
+
+    /// Install one native menu group. The labels must be nonempty and NUL-free,
+    /// and the 1–64 command IDs must be distinct and nonzero. Call before laying
+    /// out controls: the menu changes the client area. Replacement is not supported.
+    pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
+        if self.with_input(|input| Some(input.menu.is_none())) != Some(true)
+            || !unsafe { GetMenu(self.root) }.is_invalid()
+        {
+            return Err("a menu is already installed or the host is unavailable".into());
+        }
+        let valid_label = |label: &str| !label.is_empty() && !label.contains('\0');
+        if !valid_label(title) || commands.is_empty() || commands.len() > MAX_MENU_COMMANDS {
+            return Err("expected a menu title and 1–64 commands".into());
+        }
+        for (i, &(id, label)) in commands.iter().enumerate() {
+            if id == 0 || !valid_label(label) || commands[..i].iter().any(|&(prior, _)| prior == id)
+            {
+                return Err("menu commands require distinct nonzero IDs and valid labels".into());
+            }
+        }
+
+        let bar = UnattachedMenu(unsafe { CreateMenu() }.map_err(|e| e.to_string())?);
+        let popup = UnattachedMenu(unsafe { CreatePopupMenu() }.map_err(|e| e.to_string())?);
+        for &(id, label) in commands {
+            let label = wide(label);
+            unsafe { AppendMenuW(popup.0, MF_STRING, usize::from(id), PCWSTR(label.as_ptr())) }
+                .map_err(|e| e.to_string())?;
+        }
+        let title = wide(title);
+        let submenu = popup.0;
+        unsafe { AppendMenuW(bar.0, MF_POPUP, submenu.0 as usize, PCWSTR(title.as_ptr())) }
+            .map_err(|e| e.to_string())?;
+        core::mem::forget(popup);
+        unsafe { SetMenu(self.root, Some(bar.0)) }.map_err(|e| e.to_string())?;
+        core::mem::forget(bar);
+        self.with_input(|input| {
+            input.menu = Some(Box::new(MenuCommands {
+                ids: commands.iter().map(|&(id, _)| id).collect(),
+                pending: VecDeque::new(),
+            }));
+            Some(())
+        });
+        Ok(())
+    }
+
+    /// Take the oldest menu command after message dispatch. Only this host's
+    /// registered native menu IDs are returned. The queue keeps the first 64
+    /// pending commands when full; accelerators and child controls are separate.
+    pub fn next_menu_command(&mut self) -> Option<u16> {
+        self.with_input(|input| input.menu.as_mut()?.pending.pop_front())
+    }
+
+    /// Bind an EDIT control to its raw app value, not its snapshot display
+    /// text (which may contain a placeholder or preview). Call after the first
+    /// snapshot and again when the app changes the value. Echoing the current
+    /// value leaves the native caret and selection alone; a different value
+    /// replaces the contents and any pending edit for this control.
+    pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
+        let hwnd = self.hwnd_of(id).ok_or("unknown node")?;
+        if value.contains('\0') {
+            return Err("native EDIT values cannot contain NUL".into());
+        }
+        let key = hwnd.0 as usize;
+        let same = read_edit(hwnd).as_deref() == Some(value);
+        let was_bound = self
+            .with_input(|input| {
+                let edit = input.edits.get_mut(&key)?;
+                // Temporarily unbind during synchronous WM_SETTEXT.
+                let was_bound = core::mem::replace(&mut edit.bound, same);
+                if same {
+                    input.changed.retain(|&child| child != hwnd);
+                }
+                Some(was_bound)
+            })
+            .ok_or("node is not a text input")?;
+        if same {
+            return Ok(());
+        }
+        let text = wide(value);
+        let result = unsafe { SetWindowTextW(hwnd, PCWSTR(text.as_ptr())) };
+        self.with_input(|input| {
+            input.edits.get_mut(&key)?.bound = result.is_ok() || was_bound;
+            if result.is_ok() {
+                input.changed.retain(|&child| child != hwnd);
+            }
+            Some(())
+        });
+        result.map_err(|error| error.to_string())
+    }
+
+    /// Drain the latest native value for one changed bound EDIT control.
+    /// Forward the value to the app model by node ID before syncing it back.
+    /// Changes coalesce per control until drained after Win32 dispatch.
+    /// Drain after each message if ordering relative to button clicks matters.
+    /// Win32 owns the caret and selection; this is not an IME event stream.
+    pub fn next_text_edit(&mut self) -> Option<(NodeId, String)> {
+        loop {
+            let (hwnd, id) = self.with_input(|input| {
+                let hwnd = input.changed.pop_front()?;
+                Some((hwnd, input.edits.get(&(hwnd.0 as usize))?.id))
+            })?;
+            if let Some(text) = read_edit(hwnd) {
+                return Some((id, text));
+            }
+        }
+    }
+
+    fn with_input<T>(&self, f: impl FnOnce(&mut Input) -> Option<T>) -> Option<T> {
+        INPUT.with(|input| f(input.borrow_mut().get_mut(&(self.root.0 as usize))?))
     }
 
     fn relative_rect(&self, node: &NodeSnapshot) -> Rect {
@@ -139,7 +391,11 @@ impl Win32Host {
                 r.h.max(0.0) as i32,
                 true,
             );
-            if is_text_kind(node.kind) {
+            let bound_edit = node.kind == Kind::TextInput
+                && self
+                    .with_input(|input| input.edits.get(&(hwnd.0 as usize)).map(|edit| edit.bound))
+                    == Some(true);
+            if is_text_kind(node.kind) && !bound_edit {
                 let text = wide(&node.text);
                 let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
             }
@@ -190,13 +446,22 @@ impl NativeHost for Win32Host {
         let (class_name, extra_style) = kind_class(node.kind);
         let class = wide(class_name);
         let text = wide(&node.text);
-        let style = windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
-            WS_CHILD.0 | WS_VISIBLE.0 | extra_style,
-        );
+        let mut style = WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | extra_style);
+        if matches!(
+            node.kind,
+            Kind::Button | Kind::Checkbox | Kind::TextInput | Kind::Slider
+        ) {
+            style |= WS_TABSTOP;
+        }
+        let ex_style = if matches!(node.kind, Kind::Container | Kind::Custom) {
+            WS_EX_CONTROLPARENT
+        } else {
+            Default::default()
+        };
         let r = self.relative_rect(node);
         let hwnd = unsafe {
             CreateWindowExW(
-                Default::default(),
+                ex_style,
                 PCWSTR(class.as_ptr()),
                 PCWSTR(text.as_ptr()),
                 style,
@@ -213,6 +478,24 @@ impl NativeHost for Win32Host {
         match hwnd {
             Ok(h) => {
                 self.map.insert(node.id, h);
+                self.with_input(|input| {
+                    match node.kind {
+                        Kind::Button | Kind::Checkbox => {
+                            input.buttons.insert(h.0 as usize, node.id);
+                        }
+                        Kind::TextInput => {
+                            input.edits.insert(
+                                h.0 as usize,
+                                Edit {
+                                    id: node.id,
+                                    bound: false,
+                                },
+                            );
+                        }
+                        _ => {}
+                    }
+                    Some(())
+                });
                 self.origins.insert(node.id, (node.rect.x, node.rect.y));
                 self.apply_state(h, node);
             }
@@ -223,6 +506,13 @@ impl NativeHost for Win32Host {
     fn remove(&mut self, id: NodeId) {
         self.origins.remove(&id);
         if let Some(hwnd) = self.map.remove(&id) {
+            self.with_input(|input| {
+                input.buttons.remove(&(hwnd.0 as usize));
+                input.pending.retain(|&pending| pending != id);
+                input.edits.remove(&(hwnd.0 as usize));
+                input.changed.retain(|&child| child != hwnd);
+                Some(())
+            });
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -232,6 +522,7 @@ impl NativeHost for Win32Host {
 
 impl Drop for Win32Host {
     fn drop(&mut self) {
+        INPUT.with(|clicks| clicks.borrow_mut().remove(&(self.root.0 as usize)));
         unsafe {
             let _ = DestroyWindow(self.root);
         }
@@ -242,8 +533,6 @@ impl Drop for Win32Host {
 mod tests {
     use super::*;
     use irui_core::core::Style;
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
-
     fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str, rect: Rect) -> NodeSnapshot {
         NodeSnapshot {
             id,
@@ -265,6 +554,240 @@ mod tests {
             return String::new();
         }
         String::from_utf16_lossy(&buf[..n as usize])
+    }
+
+    #[test]
+    fn native_checkbox_updates_frontend_once_per_click() {
+        use crate::Projector;
+        use irui_core::core::Size;
+        use irui_frontends::ui::{FrameInput, Program, TestHarness, Ui};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, BM_CLICK, BM_GETCHECK};
+
+        struct Form;
+        impl Program for Form {
+            type Model = bool;
+            type Msg = ();
+            fn update(_: &mut bool, _: ()) {}
+            fn view(checked: &mut bool, ui: &mut Ui<'_, ()>) {
+                ui.checkbox("Remember", checked);
+            }
+        }
+
+        let mut app = TestHarness::<Form>::new(false, Size::new(320.0, 200.0));
+        let tree = app.app.arena_snapshot();
+        let id = tree
+            .iter()
+            .find(|node| node.kind == Kind::Checkbox)
+            .unwrap()
+            .id;
+        let mut projector = Projector::new(
+            Win32Host::new("checkbox test", 320, 200).unwrap(),
+            (320.0, 200.0),
+        );
+        projector.apply_snapshot(&tree);
+        let hwnd = projector.host().hwnd_of(id).unwrap();
+        let native_checked = || unsafe { SendMessageW(hwnd, BM_GETCHECK, None, None).0 != 0 };
+        assert!(!native_checked());
+
+        for checked in [true, false] {
+            unsafe { SendMessageW(hwnd, BM_CLICK, None, None) };
+            assert_eq!(native_checked(), checked);
+            assert_ne!(app.app.model, checked);
+            let activation = projector.host().next_button_click();
+            assert_eq!(activation, Some(id));
+            app.frame(&FrameInput {
+                access_click: activation,
+                ..FrameInput::default()
+            });
+            projector.apply_snapshot(&app.app.arena_snapshot());
+            assert_eq!(app.app.model, checked);
+            assert_eq!(native_checked(), checked);
+            assert_eq!(projector.host().next_button_click(), None);
+            app.frame(&FrameInput::default());
+            assert_eq!(app.app.model, checked);
+        }
+    }
+
+    #[test]
+    fn native_edit_updates_frontend_without_replay_or_caret_reset() {
+        use crate::Projector;
+        use irui_core::core::Size;
+        use irui_frontends::ui::{FrameInput, Program, TestHarness, Ui};
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::{
+                Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL},
+                Input::KeyboardAndMouse::SetFocus,
+                WindowsAndMessaging::{SendMessageW, WM_CHAR},
+            },
+        };
+
+        struct Form;
+        impl Program for Form {
+            type Model = String;
+            type Msg = String;
+            fn update(model: &mut String, value: String) {
+                *model = value;
+            }
+            fn view(model: &mut String, ui: &mut Ui<'_, String>) {
+                ui.text_input(model, "Placeholder", Style::default());
+            }
+        }
+
+        let mut app = TestHarness::<Form>::new(String::new(), Size::new(320.0, 200.0));
+        let tree = app.app.arena_snapshot();
+        let mut field = tree
+            .iter()
+            .find(|node| node.kind == Kind::TextInput)
+            .unwrap()
+            .clone();
+        let id = field.id;
+        let mut projector = Projector::new(
+            Win32Host::new("edit test", 320, 200).unwrap(),
+            (320.0, 200.0),
+        );
+        projector.apply_snapshot(&tree);
+        let hwnd = projector.host().hwnd_of(id).unwrap();
+        assert_eq!(window_text(hwnd), "Placeholder");
+
+        projector.host().set_text_input_value(id, "").unwrap();
+        assert_eq!(window_text(hwnd), "");
+        assert_eq!(projector.host().next_text_edit(), None);
+        projector.host().set_text_input_value(id, "AB").unwrap();
+        assert!(projector
+            .host()
+            .set_text_input_value(id, "bad\0value")
+            .is_err());
+        assert_eq!(projector.host().next_text_edit(), None);
+        app.app.set_focus_by_id(None);
+        let selection = || unsafe { SendMessageW(hwnd, EM_GETSEL, None, None).0 };
+        unsafe {
+            let _ = SetFocus(Some(hwnd));
+            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(1)), Some(LPARAM(2)));
+        }
+        assert_eq!(selection(), 0x0002_0001);
+        let focused = projector.host().focused_node();
+        assert_eq!(focused, Some(id));
+        app.app.set_focus_by_id(focused);
+        assert!(app
+            .app
+            .accessibility_tree()
+            .iter()
+            .any(|node| node.id == id && node.focused));
+        // Size-only snapshot changes must not reset native selection or
+        // replace raw app text with the empty-field display placeholder.
+        field.rect.w += 8.0;
+        let updated: Vec<_> = tree
+            .into_iter()
+            .map(|n| if n.id == id { field.clone() } else { n })
+            .collect();
+        projector.apply_snapshot(&updated);
+        projector.host().set_text_input_value(id, "AB").unwrap();
+        assert_eq!(window_text(hwnd), "AB");
+        assert_eq!(selection(), 0x0002_0001);
+        assert_eq!(projector.host().next_text_edit(), None);
+
+        let utf16 = wide("é🙂");
+        unsafe {
+            SendMessageW(
+                hwnd,
+                EM_REPLACESEL,
+                Some(WPARAM(1)),
+                Some(LPARAM(utf16.as_ptr() as isize)),
+            );
+            SendMessageW(hwnd, WM_CHAR, Some(WPARAM(b'!' as usize)), Some(LPARAM(1)));
+        }
+        assert_eq!(selection(), 0x0005_0005);
+        let (changed, value) = projector.host().next_text_edit().unwrap();
+        assert_eq!(changed, id);
+        assert_eq!(value, "Aé🙂!");
+        assert_eq!(projector.host().next_text_edit(), None);
+
+        app.app.dispatch(value);
+        app.frame(&FrameInput::default());
+        assert_eq!(app.app.model, "Aé🙂!");
+        projector.apply_snapshot(&app.app.arena_snapshot());
+        projector
+            .host()
+            .set_text_input_value(id, &app.app.model)
+            .unwrap();
+        assert_eq!(selection(), 0x0005_0005);
+        assert_eq!(projector.host().next_text_edit(), None);
+
+        // A pending native edit must be purged when its HWND is removed.
+        unsafe {
+            SendMessageW(hwnd, WM_CHAR, Some(WPARAM(b'?' as usize)), Some(LPARAM(1)));
+        }
+        projector.apply_snapshot(&[]);
+        assert_eq!(projector.host().next_text_edit(), None);
+    }
+
+    #[test]
+    fn native_menu_routes_only_registered_root_commands() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetSubMenu, SendMessageW,
+        };
+
+        let mut host = Win32Host::new("menu test", 320, 200).unwrap();
+        let mut other = Win32Host::new("other menu test", 320, 200).unwrap();
+        let items = [(7, "Open"), (9, "Exit")];
+        assert!(host
+            .install_menu("File", &[(7, "One"), (7, "Two")])
+            .is_err());
+        assert!(host.install_menu("File", &[(0, "Invalid")]).is_err());
+        assert!(host.install_menu("File", &[(7, "bad\0label")]).is_err());
+        assert!(unsafe { GetMenu(host.root) }.is_invalid());
+        host.install_menu("&File", &items).unwrap();
+        other.install_menu("&Other", &[(42, "Different")]).unwrap();
+        assert!(host.install_menu("Replacement", &items).is_err());
+        let bar = unsafe { GetMenu(host.root) };
+        let submenu = unsafe { GetSubMenu(bar, 0) };
+        assert_eq!(unsafe { GetMenuItemCount(Some(bar)) }, 1);
+        assert_eq!(unsafe { GetMenuItemCount(Some(submenu)) }, 2);
+        assert_eq!(unsafe { GetMenuItemID(submenu, 0) }, 7);
+        assert_eq!(unsafe { GetMenuItemID(submenu, 1) }, 9);
+
+        let rect = Rect::new(8.0, 8.0, 100.0, 24.0);
+        host.upsert(&snap(1, None, Kind::Container, "", rect));
+        host.upsert(&snap(2, Some(1), Kind::Button, "Open", rect));
+        host.upsert(&snap(3, Some(1), Kind::TextInput, "", rect));
+        host.set_text_input_value(3, "").unwrap();
+        let container = host.hwnd_of(1).unwrap();
+        let button = host.hwnd_of(2).unwrap();
+        let edit = host.hwnd_of(3).unwrap();
+
+        let send = |hwnd, id: u16, code: u32, child: HWND| unsafe {
+            SendMessageW(
+                hwnd,
+                WM_COMMAND,
+                Some(WPARAM((code as usize) << 16 | usize::from(id))),
+                Some(LPARAM(child.0 as isize)),
+            );
+        };
+        send(host.root, 7, 1, HWND::default()); // accelerator
+        send(host.root, 42, 0, HWND::default()); // another host's item
+        send(other.root, 7, 0, HWND::default());
+        send(container, 7, 0, HWND::default()); // not the root
+        send(host.root, 7, BN_CLICKED, button); // child notification
+        send(host.root, 9, EN_CHANGE, edit);
+        assert_eq!(host.next_menu_command(), None);
+        assert_eq!(other.next_menu_command(), None);
+        assert_eq!(host.next_button_click(), Some(2));
+        assert_eq!(host.next_text_edit(), Some((3, String::new())));
+
+        send(host.root, 9, 0, HWND::default());
+        for _ in 0..MAX_MENU_COMMANDS {
+            send(host.root, 7, 0, HWND::default());
+        }
+        assert_eq!(host.next_menu_command(), Some(9));
+        for _ in 1..MAX_MENU_COMMANDS {
+            assert_eq!(host.next_menu_command(), Some(7));
+        }
+        assert_eq!(host.next_menu_command(), None);
+        assert_eq!(other.next_menu_command(), None);
+        assert_eq!(host.next_button_click(), None);
+        assert_eq!(host.next_text_edit(), None);
     }
 
     #[test]
@@ -303,6 +826,106 @@ mod tests {
             assert_eq!(control_rect.left - parent_rect.left, x as i32 - 16);
             assert_eq!(control_rect.top - parent_rect.top, 8);
         }
+    }
+
+    #[test]
+    fn tab_traverses_nested_controls_and_skips_disabled_windows() {
+        use windows::Win32::{
+            Foundation::WPARAM,
+            UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus},
+        };
+
+        let mut host = Win32Host::new("Tab test", 320, 200).unwrap();
+        let rect = Rect::new(8.0, 8.0, 100.0, 20.0);
+        host.upsert(&snap(1, None, Kind::Button, "First", rect));
+        host.upsert(&snap(
+            2,
+            None,
+            Kind::Container,
+            "",
+            Rect::new(8.0, 40.0, 240.0, 100.0),
+        ));
+        host.upsert(&snap(3, Some(2), Kind::Label, "Label", rect));
+        host.upsert(&snap(4, Some(2), Kind::Button, "Disabled", rect));
+        host.upsert(&snap(5, Some(2), Kind::TextInput, "Nested", rect));
+        let first = host.hwnd_of(1).unwrap();
+        let nested = host.hwnd_of(5).unwrap();
+        // Disable the actual HWND; the current snapshot has no disabled field.
+        unsafe {
+            let _ = EnableWindow(host.hwnd_of(4).unwrap(), false);
+            let _ = SetFocus(Some(first));
+            assert_eq!(GetFocus(), first);
+        }
+        let mut tab = MSG {
+            hwnd: first,
+            message: WM_KEYDOWN,
+            wParam: WPARAM(VK_TAB),
+            ..Default::default()
+        };
+        assert!(host.handle_tab(&tab));
+        assert_eq!(unsafe { GetFocus() }, nested);
+        assert_eq!(host.focused_node(), Some(5));
+        tab.hwnd = nested;
+        assert!(host.handle_tab(&tab));
+        assert_eq!(unsafe { GetFocus() }, first);
+        assert_eq!(host.focused_node(), Some(1));
+        // A native child outside the projected map must not become app focus.
+        assert_eq!(host.map.remove(&1), Some(first));
+        assert_eq!(host.focused_node(), None);
+        host.map.insert(1, first);
+        tab.wParam = WPARAM(0x20); // Space remains on normal dispatch.
+        assert!(!host.handle_tab(&tab));
+        tab.wParam = WPARAM(VK_TAB);
+        tab.hwnd = HWND::default();
+        assert!(!host.handle_tab(&tab));
+
+        let mut other = Win32Host::new("Other Tab test", 320, 200).unwrap();
+        other.upsert(&snap(1, None, Kind::Button, "Other", rect));
+        unsafe {
+            let _ = SetFocus(other.hwnd_of(1));
+            assert_eq!(other.focused_node(), Some(1));
+            assert_eq!(host.focused_node(), None);
+
+            let _ = SetFocus(Some(host.root));
+            assert_eq!(GetFocus(), host.root);
+            assert_eq!(host.focused_node(), None);
+
+            let _ = SetFocus(None);
+            assert!(GetFocus().is_invalid());
+            assert_eq!(host.focused_node(), None);
+        }
+    }
+
+    #[test]
+    fn nested_native_button_queues_a_click_for_its_own_host() {
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, BM_CLICK};
+
+        let mut host = Win32Host::new("button test", 320, 200).unwrap();
+        let mut other = Win32Host::new("other window", 320, 200).unwrap();
+        let rect = Rect::new(8.0, 8.0, 100.0, 20.0);
+        host.upsert(&snap(
+            1,
+            None,
+            Kind::Container,
+            "",
+            Rect::new(0.0, 0.0, 200.0, 100.0),
+        ));
+        host.upsert(&snap(2, Some(1), Kind::Button, "Click", rect));
+        let button = host.hwnd_of(2).unwrap();
+
+        for _ in 0..MAX_PENDING_CLICKS + 3 {
+            // BM_CLICK exercises the control's native WM_COMMAND notification.
+            unsafe { SendMessageW(button, BM_CLICK, None, None) };
+        }
+        assert_eq!(other.next_button_click(), None);
+        for _ in 0..MAX_PENDING_CLICKS {
+            assert_eq!(host.next_button_click(), Some(2));
+        }
+        assert_eq!(host.next_button_click(), None);
+
+        unsafe { SendMessageW(button, BM_CLICK, None, None) };
+        host.remove(2);
+        assert_eq!(host.next_button_click(), None);
     }
 
     #[test]

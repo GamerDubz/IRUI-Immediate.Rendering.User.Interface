@@ -1486,6 +1486,7 @@ name = "irui-backend-os"
 version = "0.1.0"
 dependencies = [
  "irui-core",
+ "irui-frontends",
  "windows",
 ]
 
