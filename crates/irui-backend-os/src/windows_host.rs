@@ -10,9 +10,10 @@ use std::{cell::RefCell, collections::VecDeque};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, MoveWindow, RegisterClassW,
-    SetWindowTextW, ShowWindow, BN_CLICKED, GA_ROOT, WM_COMMAND, WNDCLASSW, WS_CHILD,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, IsChild, IsDialogMessageW,
+    MoveWindow, RegisterClassW, SetWindowTextW, ShowWindow, BN_CLICKED, GA_ROOT, MSG, WINDOW_STYLE,
+    WM_COMMAND, WM_KEYDOWN, WNDCLASSW, WS_CHILD, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 const CLASS_NAME: &str = "IRUIProjectorWindow\0";
@@ -24,6 +25,7 @@ const TBM_SETPOS: u32 = 0x0405;
 const PBM_SETPOS: u32 = 0x0402;
 const BM_SETCHECK: u32 = 0x00F1;
 
+const VK_TAB: usize = 0x09;
 const MAX_PENDING_CLICKS: usize = 64;
 
 #[derive(Default)]
@@ -152,6 +154,21 @@ impl Win32Host {
         self.map.get(&id).copied()
     }
 
+    /// Offer queued messages to the host before TranslateMessage/DispatchMessage.
+    /// If this returns true, do not translate or dispatch that message again.
+    /// Tab order follows native child creation order.
+    pub fn handle_tab(&self, message: &MSG) -> bool {
+        if message.message != WM_KEYDOWN || message.wParam.0 != VK_TAB {
+            return false;
+        }
+        // Only a Tab key message targeting this live root or its children
+        // reaches dialog processing; unrelated windows keep their own loop.
+        unsafe {
+            (message.hwnd == self.root || IsChild(self.root, message.hwnd).as_bool())
+                && IsDialogMessageW(self.root, message).as_bool()
+        }
+    }
+
     /// Take the oldest pending button activation after dispatching Win32
     /// messages. Feed the returned ID into the frontend's `access_click`.
     /// The queue keeps the first 64 pending clicks when full.
@@ -236,13 +253,22 @@ impl NativeHost for Win32Host {
         let (class_name, extra_style) = kind_class(node.kind);
         let class = wide(class_name);
         let text = wide(&node.text);
-        let style = windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
-            WS_CHILD.0 | WS_VISIBLE.0 | extra_style,
-        );
+        let mut style = WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | extra_style);
+        if matches!(
+            node.kind,
+            Kind::Button | Kind::Checkbox | Kind::TextInput | Kind::Slider
+        ) {
+            style |= WS_TABSTOP;
+        }
+        let ex_style = if matches!(node.kind, Kind::Container | Kind::Custom) {
+            WS_EX_CONTROLPARENT
+        } else {
+            Default::default()
+        };
         let r = self.relative_rect(node);
         let hwnd = unsafe {
             CreateWindowExW(
-                Default::default(),
+                ex_style,
                 PCWSTR(class.as_ptr()),
                 PCWSTR(text.as_ptr()),
                 style,
@@ -363,6 +389,52 @@ mod tests {
             assert_eq!(control_rect.left - parent_rect.left, x as i32 - 16);
             assert_eq!(control_rect.top - parent_rect.top, 8);
         }
+    }
+
+    #[test]
+    fn tab_traverses_nested_controls_and_skips_disabled_windows() {
+        use windows::Win32::{
+            Foundation::WPARAM,
+            UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus},
+        };
+
+        let mut host = Win32Host::new("Tab test", 320, 200).unwrap();
+        let rect = Rect::new(8.0, 8.0, 100.0, 20.0);
+        host.upsert(&snap(1, None, Kind::Button, "First", rect));
+        host.upsert(&snap(
+            2,
+            None,
+            Kind::Container,
+            "",
+            Rect::new(8.0, 40.0, 240.0, 100.0),
+        ));
+        host.upsert(&snap(3, Some(2), Kind::Label, "Label", rect));
+        host.upsert(&snap(4, Some(2), Kind::Button, "Disabled", rect));
+        host.upsert(&snap(5, Some(2), Kind::TextInput, "Nested", rect));
+        let first = host.hwnd_of(1).unwrap();
+        let nested = host.hwnd_of(5).unwrap();
+        // Disable the actual HWND; the current snapshot has no disabled field.
+        unsafe {
+            let _ = EnableWindow(host.hwnd_of(4).unwrap(), false);
+            let _ = SetFocus(Some(first));
+            assert_eq!(GetFocus(), first);
+        }
+        let mut tab = MSG {
+            hwnd: first,
+            message: WM_KEYDOWN,
+            wParam: WPARAM(VK_TAB),
+            ..Default::default()
+        };
+        assert!(host.handle_tab(&tab));
+        assert_eq!(unsafe { GetFocus() }, nested);
+        tab.hwnd = nested;
+        assert!(host.handle_tab(&tab));
+        assert_eq!(unsafe { GetFocus() }, first);
+        tab.wParam = WPARAM(0x20); // Space remains on normal dispatch.
+        assert!(!host.handle_tab(&tab));
+        tab.wParam = WPARAM(VK_TAB);
+        tab.hwnd = HWND::default();
+        assert!(!host.handle_tab(&tab));
     }
 
     #[test]
