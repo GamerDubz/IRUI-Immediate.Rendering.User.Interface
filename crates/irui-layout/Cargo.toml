@@ -3,7 +3,8 @@ name = "irui-layout"
 version = "0.1.0"
 edition = "2021"
 description = "IRUI Layer 3: swappable layout/text solver plugins (taffy whole-tree solver, cosmic-text shaping, parley measurement, ropey editor buffer) over irui-core types."
-license = "MIT OR Apache-2.0"
+license-file.workspace = true
+repository.workspace = true
 
 [features]
 # cosmic-text shaping/rasterization plugin.

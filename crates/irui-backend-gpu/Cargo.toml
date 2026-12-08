@@ -3,7 +3,8 @@ name = "irui-backend-gpu"
 version = "0.1.0"
 edition = "2021"
 description = "IRUI Layer 4 GPU targets: wgpu instanced-quad renderer + winit runner, and the vello scene backend, over irui-core's batched scene."
-license = "MIT OR Apache-2.0"
+license-file.workspace = true
+repository.workspace = true
 
 [features]
 # wgpu renderer only (offscreen/windowless-capable): no winit.

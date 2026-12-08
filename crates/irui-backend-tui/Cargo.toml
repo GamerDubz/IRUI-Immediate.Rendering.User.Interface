@@ -3,7 +3,8 @@ name = "irui-backend-tui"
 version = "0.1.0"
 edition = "2021"
 description = "IRUI Layer 4 terminal target: ANSI TerminalDevice with UAX#14 wrapping and a crossterm input runner over the same scene/layout tree."
-license = "MIT OR Apache-2.0"
+license-file.workspace = true
+repository.workspace = true
 
 [features]
 # Crossterm terminal input runner (run_tui). Off by default so the
