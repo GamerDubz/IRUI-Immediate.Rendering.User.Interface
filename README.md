@@ -63,6 +63,9 @@ And with Slint-style reactivity: keep state in a `Signal<i32>`, read it with
 `.get()` in the view — `signal.set(2)` marks dependent frames dirty
 automatically (equal-value `set` is a no-op).
 
+Optional `svg-icons` supports small bundled SVG icons via
+[`SvgIcon`](src/svg.rs). Rasterize once and keep the icon in your app model.
+
 ## CLI and agent tooling
 
 Build the optional CLI with `cargo build --release --features mcp --bin irui`.
@@ -77,6 +80,9 @@ snapshot as JSON. The trace is a JSON array of up to 256 events and 64 KiB,
 such as `[{"key":"Tab"},{"key":"Enter"}]`. Supported keys are `Tab`,
 `BackTab`, `Enter`, and `Space`. A pointer event uses `{"click":[x,y]}`
 with coordinates inside the 400 × 300 viewport.
+
+Build with `--features png-output` instead of `mcp` to also enable PNG.
+Pass a `.png` output path to either `render` or `replay`; PPM remains the default.
 
 For MCP, point your client's stdio command at the built `irui` executable
 and pass `["mcp"]` as its arguments. Run a read-only inspection using the tools listed by the server.
