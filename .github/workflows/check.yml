@@ -46,6 +46,11 @@ jobs:
       - run: cargo +stable install cargo-hack --version 0.6.47 --locked
       - run: cargo +stable hack check --locked -p irui --no-default-features --features window,shaped-text,clipboard --all-targets
       - run: cargo +stable hack test --locked -p irui --no-default-features --features png-output,svg-icons
+      - name: Verify projected GTK4 controls on Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev xvfb xauth
+          xvfb-run -a cargo +stable test --locked -p irui-backend-os --features gtk --lib -- --test-threads=1
 
   gpu:
     name: Windows GPU tests (Server 2022)
