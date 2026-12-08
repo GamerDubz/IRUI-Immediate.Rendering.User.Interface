@@ -231,7 +231,7 @@ impl Program for Viewport {
     fn view(model: &mut Model, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().padding_all(16.0).gap(10.0), |ui| {
             ui.label(model.mode);
-            if ui.button_enabled("Switch camera", true) {
+            if ui.button_enabled_styled("Switch camera", true, Style::default().height(44.0)) {
                 model.camera = !model.camera;
             }
             ui.custom(
@@ -326,6 +326,10 @@ mod tests {
     #[test]
     fn ray_frame_reaches_the_viewport_and_idle_does_no_work() {
         let mut host = TestHarness::<Viewport>::new(Model::cpu(), SIZE);
+        let switch = host
+            .find_access(AccessRole::Button, "Switch camera")
+            .unwrap();
+        assert!(switch.rect.w >= 44.0 && switch.rect.h >= 44.0);
         let before = host.app.renderer.fb.clone();
         let preview = Rc::clone(&host.app.model.frames[0]);
         assert_eq!(preview.iter().map(|run| run.2).sum::<usize>(), W * H);
