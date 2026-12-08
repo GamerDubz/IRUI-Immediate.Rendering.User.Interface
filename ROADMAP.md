@@ -66,7 +66,9 @@ evaluation recorded in PLAN.md.
 
 Evaluate kasuari alongside Taffy. Evaluate baseview when an embedding host
 requires it. Consider glyphon and etagere if measurements justify changing
-the current atlas.
+the current atlas. First slice: kasuari per-container constraint solver
+behind `kasuari-layout` (taffy precedence kept; built-in fallback for
+grid/margins) — the full facade suite passes under it alone.
 
 ### P3.6 — Shader and XR engine
 

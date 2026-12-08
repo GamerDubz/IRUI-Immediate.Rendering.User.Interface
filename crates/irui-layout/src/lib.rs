@@ -17,6 +17,8 @@
 use irui_core::core::{Arena, FastMap, Interner, NodeId, Rect, TextCache};
 use irui_core::tree::{LayoutCache, Node, WidgetRegistry};
 
+#[cfg(feature = "kasuari-layout")]
+pub mod kasuari_layout;
 #[cfg(feature = "parley-text")]
 pub mod parley_text;
 #[cfg(feature = "rope")]
@@ -27,7 +29,8 @@ pub mod shaping;
 pub mod taffy_layout;
 
 /// Whether this build uses the built-in layout solver.
-pub const USES_BUILT_IN_LAYOUT: bool = !cfg!(feature = "taffy-layout");
+pub const USES_BUILT_IN_LAYOUT: bool =
+    !cfg!(any(feature = "taffy-layout", feature = "kasuari-layout"));
 
 /// Arrange the subtree at `idx` into absolute `rects`/`order` (DFS paint
 /// order). The single layout entry point for front-ends: taffy
@@ -47,11 +50,17 @@ pub fn arrange(
     order: &mut Vec<NodeId>,
     customs: Option<&WidgetRegistry>,
 ) {
+    // Precedence: taffy > kasuari > built-in (all-features builds keep
+    // taffy's tested behaviour; kasuari-only builds exercise it).
     #[cfg(feature = "taffy-layout")]
     taffy_layout::arrange_taffy(
         arena, interner, text, cache, idx, rect, rects, order, customs,
     );
-    #[cfg(not(feature = "taffy-layout"))]
+    #[cfg(all(feature = "kasuari-layout", not(feature = "taffy-layout")))]
+    kasuari_layout::arrange_kasuari(
+        arena, interner, text, cache, idx, rect, rects, order, customs,
+    );
+    #[cfg(not(any(feature = "taffy-layout", feature = "kasuari-layout")))]
     irui_core::tree::arrange_ex(
         arena, interner, text, cache, idx, rect, rects, order, customs,
     );

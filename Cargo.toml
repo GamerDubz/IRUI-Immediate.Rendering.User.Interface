@@ -64,6 +64,8 @@ accesskit-winit = [
 rope = ["irui-layout/rope", "irui-frontends/rope"]
 # Taffy layout backend (flex/grid/block solver) behind the same Style.
 taffy-layout = ["irui-layout/taffy-layout", "irui-frontends/taffy-layout"]
+# kasuari constraint layout backend (P3.5 evaluation; taffy wins when both on).
+kasuari-layout = ["irui-layout/kasuari-layout"]
 # CPU framebuffer presentation. Reuses the window feature’s winit runner.
 softbuffer = ["irui-backend-cpu/softbuffer", "window"]
 # Normalized pointer/keyboard/IME input types (winit conversion in runner).

@@ -69,6 +69,24 @@ errors, input persistence, click routing) plus the full `check.py`
 gates. CSS cascade, external stylesheets, and Stylo/Lightning CSS remain
 open evaluations.
 
+### P3.5 — Constraint solver evaluation (first slice)
+
+Scope: evaluate kasuari (Cassowary-style linear constraints) alongside
+Taffy and the built-in solver. New `kasuari-layout` feature in
+`irui-layout`: per-container constraint solving (direction, gap, padding,
+explicit/measured sizes, grow distribution, justify, align) behind the
+same `arrange` seam, with the built-in solver as fallback for grid and
+margined containers. Precedence: taffy > kasuari > built-in, so
+all-features builds keep today's tested behaviour while kasuari-only
+builds exercise the new solver. baseview (embedding host) and
+glyphon/etagere (atlas) stay unevaluated until a measurement or embedding
+host requires them.
+
+Verification: kasuari unit tests (row/column placement, grow split,
+center/end/space-between justify, stretch, padding/gap) matched against
+built-in rects on canonical cases, plus the facade test suite run under
+`--features kasuari-layout` in `scripts/check.py`, plus the full gates.
+
 ## Milestones
 
 | Milestone | Completed work |

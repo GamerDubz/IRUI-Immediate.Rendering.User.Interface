@@ -32,7 +32,7 @@ def main() -> None:
         run(*cargo, "check", "--locked", "-p", "irui-core", "-p", "irui-backend-web",
             "-p", "irui-backend-baremetal", "--no-default-features", "--target", target)
     run(*cargo, "test", "--locked", "--workspace")
-    for feature in ("window", "shaped-text"):
+    for feature in ("window", "shaped-text", "kasuari-layout"):
         run(*cargo, "test", "--locked", "-p", "irui", "--features", feature)
     all_features = ["--workspace", "--all-features"]
     if args.separate_gpu_job:
