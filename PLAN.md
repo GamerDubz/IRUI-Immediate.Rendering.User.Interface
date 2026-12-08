@@ -235,13 +235,13 @@ painted-item counts and pixel-identical output on a synthetic
 10k-item scene. Build-time wiring: pruning against the root rect alone
 breaks `virtual_list` (rows at scroll-offset coordinates outside it),
 so the content viewport is defined as **root rect ∪ damage bounds** —
-items outside both cannot paint this frame, and anything entering the
-visible region changes layout/damage and is rebuilt. The frame
-pipeline passes it at every build site (slots patch falls back to a
-full rebuild on count mismatch; persistent reuse requires the same
-computed content viewport as the previous build).
+items with paint bounded by their layout rect can be skipped outside
+both. Text, slider thumbs, and custom paint can extend beyond their
+layout rect and remain in the scene. The frame pipeline passes the
+viewport at every build site. Incremental slot reuse requires the same
+viewport as the previous build and falls back on a count mismatch.
 
-Verification: cull counts (10k synthetic items → 641 visible), batch
+Verification: cull counts (10k synthetic items → 642 retained), batch
 count before/after, framebuffer pixel equality with/without culling,
 plus full `check.py` gates. Finding: damage clipping already limits
 paint work to visible items, so culling's win is iteration/batching —
@@ -255,6 +255,8 @@ above the core: `unicode-segmentation` behind the `grapheme` feature in
 `irui-layout`, exposed as a `GraphemeEdit` trait implemented for both
 editor types; `irui-frontends` forwards the feature and dispatches
 cursor keys through it when enabled. Default builds unchanged.
+When an edit begins inside a cluster, Backspace and Delete remove that
+whole cluster.
 Single-line `text_input` (cursor pinned at end) follows suit: its
 Backspace pops the trailing grapheme cluster instead of one char.
 
@@ -266,11 +268,12 @@ flags, ZWJ emoji, and CRLF for both editors; facade suite under
 
 Scope: complete the remote-UI loop in `irui-backend-web` — a
 consumer-side `LiveView` session that decodes wire patches, applies
-them to its node map, and projects the tree to HTML (kind→tag mapping,
-absolute-position inline styles, escaped text/attributes, sibling
-ordering). This is the concrete use case the trigger waited for:
-server diff → encode → client apply → DOM/HTML. Real WebSocket/DOM
-transport stays with the embedding app; FFI evaluation remains open.
+them to its node map, and projects the tree to HTML with parent-relative
+positions, escaped text and attributes, and stable sibling ordering.
+Each projected node exposes its numeric ID as decimal `data-irui-id`
+text for routing client events. The embedding app provides WebSocket
+transport and applies the projected HTML to the DOM. FFI evaluation
+remains open.
 
 Verification: round-trip tests (diff→wire→LiveView→HTML contents,
 escaping of hostile text, checkbox/slider attributes, garbage wire
