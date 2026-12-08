@@ -32,11 +32,15 @@ def main() -> None:
         run(*cargo, "check", "--locked", "-p", "irui-core", "-p", "irui-backend-web",
             "-p", "irui-backend-baremetal", "--no-default-features", "--target", target)
     run(*cargo, "test", "--locked", "--workspace")
+    run(*cargo, "check", "--locked", "-p", "irui", "--no-default-features",
+        "--features", "window,shaped-text,clipboard", "--all-targets")
+    run(*cargo, "test", "--locked", "-p", "irui", "--no-default-features",
+        "--features", "png-output,svg-icons")
     for feature in ("window", "shaped-text", "kasuari-layout", "grapheme"):
         run(*cargo, "test", "--locked", "-p", "irui", "--features", feature)
     # GPU-less renderer tests (WGSL validation, instancing): GPU-dependent
     # tests skip themselves unless IRUI_REQUIRE_GPU is set (separate job).
-    run(*cargo, "test", "--locked", "-p", "irui-backend-gpu", "--features", "renderer")
+    run(*cargo, "test", "--locked", "-p", "irui-backend-gpu", "--features", "renderer,shaped-text,etagere,glyphon-eval")
     all_features = ["--workspace", "--all-features"]
     if args.separate_gpu_job:
         all_features.extend(["--exclude", "irui-backend-gpu"])

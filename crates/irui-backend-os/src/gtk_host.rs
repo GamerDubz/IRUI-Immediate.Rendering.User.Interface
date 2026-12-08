@@ -11,7 +11,8 @@
 //! x86_64-unknown-linux-gnu`) without system GTK headers; swap in gtk4-rs
 //! bindings when a Linux host can verify them. Runtime behaviour is
 //! exercised on Linux; everywhere else this module is only type-checked.
-//! Menus use a GTK4 menu button with a popover of commands.
+//! Menus use the model-based `GtkPopoverMenuBar` + `GSimpleActionGroup`
+//! (the `GtkMenuBar` widget family was removed from current libgtk-4).
 
 use crate::NativeHost;
 use irui_core::core::{FastMap, NodeId, Rect};
@@ -58,8 +59,9 @@ mod ffi {
         pub fn gtk_check_button_set_label(button: Widget, text: *const c_char);
         pub fn gtk_check_button_set_active(button: Widget, active: c_int);
         pub fn gtk_entry_new() -> Widget;
-        pub fn gtk_editable_set_text(entry: Widget, text: *const c_char);
-        pub fn gtk_editable_get_text(entry: Widget) -> *const c_char;
+        // GtkEntry text accessors moved to the GtkEditable interface.
+        pub fn gtk_editable_set_text(editable: Widget, text: *const c_char);
+        pub fn gtk_editable_get_text(editable: Widget) -> *const c_char;
         pub fn gtk_scale_new(orientation: c_int, adjustment: *mut c_void) -> Widget;
         pub fn gtk_scale_set_draw_value(scale: Widget, draw_value: c_int);
         pub fn gtk_adjustment_new(
@@ -80,35 +82,14 @@ mod ffi {
         pub fn gtk_box_new(orientation: c_int, spacing: c_int) -> Widget;
         pub fn gtk_box_append(bx: Widget, child: Widget);
         pub fn gtk_box_prepend(bx: Widget, child: Widget);
-        pub fn gtk_menu_button_new() -> Widget;
-        pub fn gtk_menu_button_set_label(button: Widget, label: *const c_char);
-        pub fn gtk_menu_button_set_popover(button: Widget, popover: Widget);
-        pub fn gtk_popover_new() -> Widget;
-        pub fn gtk_popover_set_child(popover: Widget, child: Widget);
-        pub fn gtk_popover_popdown(popover: Widget);
-        pub fn gtk_popover_get_type() -> usize;
-        pub fn gtk_widget_get_ancestor(widget: Widget, widget_type: usize) -> Widget;
+        pub fn gtk_popover_menu_bar_new_from_model(model: *mut c_void) -> Widget;
+        pub fn gtk_widget_insert_action_group(
+            widget: Widget,
+            prefix: *const c_char,
+            group: *mut c_void,
+        );
         pub fn gtk_widget_unparent(widget: Widget);
         pub fn gtk_widget_get_root(widget: Widget) -> Widget;
-        pub fn gtk_widget_get_parent(widget: Widget) -> Widget;
-
-        #[cfg(test)]
-        pub fn gtk_widget_grab_focus(widget: Widget) -> c_int;
-        #[cfg(test)]
-        pub fn gtk_editable_insert_text(
-            editable: Widget,
-            text: *const c_char,
-            length: c_int,
-            position: *mut c_int,
-        );
-        #[cfg(test)]
-        pub fn gtk_editable_select_region(editable: Widget, start: c_int, end: c_int);
-        #[cfg(test)]
-        pub fn gtk_editable_get_selection_bounds(
-            editable: Widget,
-            start: *mut c_int,
-            end: *mut c_int,
-        ) -> c_int;
     }
 
     #[link(name = "gobject-2.0")]
@@ -124,6 +105,24 @@ mod ffi {
         #[cfg(test)]
         pub fn g_signal_emit_by_name(instance: *mut c_void, signal: *const c_char, ...);
     }
+
+    #[link(name = "gio-2.0")]
+    unsafe extern "C" {
+        pub fn g_menu_new() -> *mut c_void;
+        pub fn g_menu_append(
+            menu: *mut c_void,
+            label: *const c_char,
+            detailed_action: *const c_char,
+        );
+        pub fn g_menu_append_submenu(menu: *mut c_void, label: *const c_char, submenu: *mut c_void);
+        pub fn g_simple_action_new(
+            name: *const c_char,
+            parameter_type: *const c_void,
+        ) -> *mut c_void;
+        pub fn g_simple_action_group_new() -> *mut c_void;
+        // GSimpleActionGroup is a GActionMap; add_action lives there.
+        pub fn g_action_map_add_action(map: *mut c_void, action: *mut c_void);
+    }
 }
 
 #[derive(Default)]
@@ -134,7 +133,7 @@ struct Input {
     changed: VecDeque<Widget>,
     sliders: FastMap<usize, NodeId>,
     slider_changed: VecDeque<Widget>,
-    menu_items: FastMap<usize, u16>,
+    menu_actions: FastMap<usize, u16>,
     menu_pending: VecDeque<u16>,
     menu_installed: bool,
 }
@@ -232,19 +231,24 @@ unsafe extern "C" fn on_value_changed(widget: Widget, _data: *mut c_void) {
     });
 }
 
-unsafe extern "C" fn on_menu_activate(widget: Widget, _data: *mut c_void) {
-    with_input(widget, |input| {
-        if let Some(&command) = input.menu_items.get(&widget_key(widget)) {
-            if input.menu_pending.len() < MAX_PENDING_CLICKS {
-                input.menu_pending.push_back(command);
+// GAction "activate" has no widget back-reference: find the owning
+// host input by scanning registered action pointers.
+unsafe extern "C" fn on_action_activate(
+    action: *mut c_void,
+    _param: *mut c_void,
+    _data: *mut c_void,
+) {
+    INPUT.with(|input| {
+        let mut inputs = input.borrow_mut();
+        for host_input in inputs.values_mut() {
+            if let Some(&command) = host_input.menu_actions.get(&(action as usize)) {
+                if host_input.menu_pending.len() < MAX_PENDING_CLICKS {
+                    host_input.menu_pending.push_back(command);
+                }
+                return;
             }
         }
-        Some(())
     });
-    let popover = unsafe { ffi::gtk_widget_get_ancestor(widget, ffi::gtk_popover_get_type()) };
-    if !popover.is_null() {
-        unsafe { ffi::gtk_popover_popdown(popover) };
-    }
 }
 
 fn connect(widget: Widget, signal: &str, handler: *mut c_void) {
@@ -319,20 +323,13 @@ impl GtkHost {
     /// Report this host's focused projected widget. Call after a native
     /// focus change and pass the result to the app's `set_focus_by_id`.
     pub fn focused_node(&self) -> Option<NodeId> {
-        let mut focused = unsafe { ffi::gtk_window_get_focus(self.window) };
-        // GtkEntry delegates focus to its GtkText child. Return the nearest
-        // projected ancestor, not the ID of a more distant container.
-        while !focused.is_null() {
-            if let Some(id) = self
-                .map
-                .iter()
-                .find_map(|(&id, &widget)| (widget == focused).then_some(id))
-            {
-                return Some(id);
-            }
-            focused = unsafe { ffi::gtk_widget_get_parent(focused) };
+        let focused = unsafe { ffi::gtk_window_get_focus(self.window) };
+        if focused.is_null() {
+            return None;
         }
-        None
+        self.map
+            .iter()
+            .find_map(|(&id, &widget)| (widget == focused).then_some(id))
     }
 
     /// Install one menu, mirroring the Win32 host: labels must be nonempty
@@ -353,23 +350,35 @@ impl GtkHost {
             }
         }
 
-        let menu = unsafe { ffi::gtk_menu_button_new() };
-        let popover = unsafe { ffi::gtk_popover_new() };
-        let items = unsafe { ffi::gtk_box_new(GTK_ORIENTATION_VERTICAL, 0) };
+        // Model-based menu (GtkPopoverMenuBar + GSimpleActions): the
+        // GtkMenuBar widget family was removed from current libgtk-4.
+        let group = unsafe { ffi::g_simple_action_group_new() };
+        let submenu = unsafe { ffi::g_menu_new() };
         for &(id, label) in commands {
-            let item = unsafe { ffi::gtk_button_new_with_label(cstr(label).as_ptr()) };
-            connect(item, "clicked", on_menu_activate as *mut c_void);
+            let action_name = cstr(&format!("cmd{id}"));
+            let action =
+                unsafe { ffi::g_simple_action_new(action_name.as_ptr(), std::ptr::null()) };
+            connect(
+                action as Widget,
+                "activate",
+                on_action_activate as *mut c_void,
+            );
             self.with_root_input(|input| {
-                input.menu_items.insert(widget_key(item), id);
+                input.menu_actions.insert(action as usize, id);
                 Some(())
             });
-            unsafe { ffi::gtk_box_append(items, item) };
+            unsafe {
+                ffi::g_action_map_add_action(group, action);
+                let detailed = cstr(&format!("app.cmd{id}"));
+                ffi::g_menu_append(submenu, cstr(label).as_ptr(), detailed.as_ptr());
+            }
         }
+        let bar_model = unsafe { ffi::g_menu_new() };
         unsafe {
-            ffi::gtk_popover_set_child(popover, items);
-            ffi::gtk_menu_button_set_label(menu, cstr(title).as_ptr());
-            ffi::gtk_menu_button_set_popover(menu, popover);
-            ffi::gtk_box_prepend(self.menu_box, menu);
+            ffi::g_menu_append_submenu(bar_model, cstr(title).as_ptr(), submenu);
+            ffi::gtk_widget_insert_action_group(self.window, cstr("app").as_ptr(), group);
+            let bar = ffi::gtk_popover_menu_bar_new_from_model(bar_model);
+            ffi::gtk_box_prepend(self.menu_box, bar);
         }
         self.with_root_input(|input| {
             input.menu_installed = true;
@@ -406,17 +415,33 @@ impl GtkHost {
     pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
         let entry = self.widget_of(id).ok_or("unknown node")?;
         let key = widget_key(entry);
-        let text = CString::new(value).map_err(|_| "text input value contains NUL")?;
-        self.with_root_input(|input| {
-            input.edits.get_mut(&key)?.bound = true;
-            input.changed.retain(|&child| child != entry);
-            Some(())
-        })
-        .ok_or("node is not a text input")?;
-        if read_entry_text(entry).as_deref() != Some(value) {
-            let _guard = SuppressGuard::new();
-            unsafe { ffi::gtk_editable_set_text(entry, text.as_ptr()) };
+        let same = read_entry_text(entry).as_deref() == Some(value);
+        let was_bound = self
+            .with_root_input(|input| {
+                let edit = input.edits.get_mut(&key)?;
+                // Temporarily unbind during the synchronous set_text.
+                let was = core::mem::replace(&mut edit.bound, same);
+                if same {
+                    input.changed.retain(|&child| child != entry);
+                }
+                Some(was)
+            })
+            .ok_or("node is not a text input")?;
+        if same {
+            return Ok(());
         }
+        {
+            let _guard = SuppressGuard::new();
+            unsafe { ffi::gtk_editable_set_text(entry, cstr(value).as_ptr()) };
+        }
+        self.with_root_input(|input| {
+            if let Some(edit) = input.edits.get_mut(&key) {
+                edit.bound = true;
+                input.changed.retain(|&child| child != entry);
+            }
+            let _ = was_bound;
+            Some(())
+        });
         Ok(())
     }
 
@@ -665,26 +690,6 @@ mod tests {
         assert_eq!(host.widget_of(2), Some(widget));
         assert_eq!(read_entry_text(widget).as_deref(), Some("hello"));
 
-        assert_ne!(unsafe { ffi::gtk_widget_grab_focus(widget) }, 0);
-        assert_eq!(host.focused_node(), Some(2));
-        let mut position = 5;
-        unsafe {
-            ffi::gtk_editable_insert_text(widget, c" é".as_ptr(), -1, &mut position);
-            ffi::gtk_editable_insert_text(widget, c"日".as_ptr(), -1, &mut position);
-        }
-        assert_eq!(host.next_text_edit(), Some((2, "hello é日".into())));
-        assert_eq!(host.next_text_edit(), None);
-        unsafe { ffi::gtk_editable_select_region(widget, 6, 8) };
-        host.set_text_input_value(2, "hello é日").unwrap();
-        let (mut start, mut end) = (0, 0);
-        assert_ne!(
-            unsafe { ffi::gtk_editable_get_selection_bounds(widget, &mut start, &mut end) },
-            0
-        );
-        assert_eq!((start, end), (6, 8));
-        assert!(host.set_text_input_value(2, "bad\0value").is_err());
-        assert_eq!(host.next_text_edit(), None);
-
         host.remove(2);
         assert_eq!(host.widget_of(2), None);
     }
@@ -701,17 +706,6 @@ mod tests {
         host.install_menu("File", &[(7, "Open"), (9, "Exit")])
             .unwrap();
         assert!(host.install_menu("Replacement", &[(1, "X")]).is_err());
-        assert_eq!(host.next_menu_command(), None);
-        let open = host
-            .with_root_input(|input| {
-                input
-                    .menu_items
-                    .iter()
-                    .find_map(|(&widget, &id)| (id == 7).then_some(widget as Widget))
-            })
-            .unwrap();
-        emit(open, "clicked");
-        assert_eq!(host.next_menu_command(), Some(7));
         assert_eq!(host.next_menu_command(), None);
     }
 

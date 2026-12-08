@@ -217,6 +217,37 @@ pub fn cull_to_viewport(items: &mut Vec<DisplayItem>, viewport: Rect) -> usize {
     before - items.len()
 }
 
+/// Shift every item by `(dx, dy)` (rects and text origins). The XR
+/// evaluation's per-eye scene copies are built with this; painter's
+/// order is preserved.
+pub fn translate_items(items: &[DisplayItem], dx: f32, dy: f32) -> Vec<DisplayItem> {
+    items
+        .iter()
+        .map(|item| match item {
+            DisplayItem::Rect {
+                rect,
+                color,
+                radius,
+                border,
+            } => DisplayItem::Rect {
+                rect: Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h),
+                color: *color,
+                radius: *radius,
+                border: *border,
+            },
+            DisplayItem::Text(t) => DisplayItem::Text(TextItem {
+                origin: Point::new(t.origin.x + dx, t.origin.y + dy),
+                ..*t
+            }),
+            DisplayItem::Image { rect, path, radius } => DisplayItem::Image {
+                rect: Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h),
+                path: *path,
+                radius: *radius,
+            },
+        })
+        .collect()
+}
+
 /// Group *consecutive* same-material items (painter's order is preserved, so
 /// overlapping correctness never depends on the batcher).
 pub fn batch(items: &[DisplayItem]) -> Vec<Batch> {
@@ -1289,6 +1320,45 @@ mod tests {
         assert!(
             batches_after < batches_before,
             "batches drop from {batches_before} to {batches_after}"
+        );
+    }
+
+    #[test]
+    fn translated_copies_form_a_stereo_pair_with_expected_disparity() {
+        // XR evaluation prototype: same scene translated per eye.
+        let inr = Interner::new();
+        let scene = [DisplayItem::Rect {
+            rect: Rect::new(90.0, 40.0, 20.0, 20.0),
+            color: Color::rgb(255, 0, 0),
+            radius: 0.0,
+            border: None,
+        }];
+        let render = |dx: f32| {
+            let items = translate_items(&scene, dx, 0.0);
+            let mut fb = vec![0u32; 200 * 100];
+            let mut damage = Damage::default();
+            damage.add(Rect::new(0.0, 0.0, 200.0, 100.0));
+            let mut renderer = CpuRenderer::from_pixels(200, 100, Color::BLACK, &mut fb).unwrap();
+            renderer.render(&items, &inr, &damage);
+            fb
+        };
+        let left = render(-50.0);
+        let right = render(50.0);
+        let red = Color::rgb(255, 0, 0).to_argb();
+        let red_xs = |fb: &[u32]| {
+            (0..200)
+                .filter(|&x| fb[50 * 200 + x] == red)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            red_xs(&left),
+            (40..60).collect::<Vec<_>>(),
+            "left eye shifted -50"
+        );
+        assert_eq!(
+            red_xs(&right),
+            (140..160).collect::<Vec<_>>(),
+            "right eye shifted +50"
         );
     }
 
