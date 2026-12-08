@@ -87,6 +87,22 @@ center/end/space-between justify, stretch, padding/gap) matched against
 built-in rects on canonical cases, plus the facade test suite run under
 `--features kasuari-layout` in `scripts/check.py`, plus the full gates.
 
+### P3.6 — Shader/XR engine (first slice: OKLCH tokens)
+
+Scope: evaluate OKLCH color tokens against the existing conversions
+(`to_oklab`/`from_oklab`/`lerp_oklch` in `irui-core`). The conversions
+already cover interpolation; the missing token surface is
+`to_oklch`/`from_oklch` (CSS hue degrees, powerless hue = 0) and
+`parse_oklch` for `oklch(L C H / A)` design-token strings, so themes can
+be authored perceptually and compiled to the same `Color`. Custom WGSL
+rendering, animation drivers, and spatial culling stay evaluations
+against the current wgpu/Spring/scene implementations; XR has no host
+surface yet and remains unevaluated until one exists.
+
+Verification: round-trip and CSS-reference-value tests in `geom.rs`
+(red/blue spec anchors, achromatic hue, hue wrap, alpha, parse rejects),
+plus the full `check.py` gates.
+
 ## Milestones
 
 | Milestone | Completed work |

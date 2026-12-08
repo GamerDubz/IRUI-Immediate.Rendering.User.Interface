@@ -316,6 +316,74 @@ impl Color {
             .clamp(0.0, 255.0) as u8;
         Color::from_oklab([l, c * h.cos(), c * h.sin()], alpha)
     }
+    /// OKLCH channels `[L, C, H]`: lightness 0..1, chroma ≥ 0, hue in CSS
+    /// degrees normalized to 0..360. Achromatic colours report hue 0
+    /// (CSS "powerless hue" serialized), like [`lerp_oklch`](Self::lerp_oklch)
+    /// treats them internally. std-only (libm via OKLab).
+    #[cfg(feature = "std")]
+    pub fn to_oklch(&self) -> [f32; 3] {
+        let [l, a, b] = self.to_oklab();
+        let c = (a * a + b * b).sqrt();
+        let h = if c < ACHROMATIC_CHROMA {
+            0.0
+        } else {
+            b.atan2(a).to_degrees().rem_euclid(360.0)
+        };
+        [l, c, h]
+    }
+    /// Build from OKLCH `[L, C, H]` (hue degrees, any sign or magnitude —
+    /// wraps). Negative chroma clamps to 0; out-of-gamut channels clamp
+    /// through the sRGB conversion. Inverse of [`to_oklch`](Self::to_oklch).
+    #[cfg(feature = "std")]
+    pub fn from_oklch(lch: [f32; 3], alpha: u8) -> Color {
+        let (l, c, h) = (lch[0], lch[1].max(0.0), lch[2].to_radians());
+        Color::from_oklab([l, c * h.cos(), c * h.sin()], alpha)
+    }
+    /// Parse a CSS `oklch()` token: `oklch(L C H)` or with alpha
+    /// `oklch(L C H / A)`. L accepts 0..1 or percent, C a plain number or
+    /// percent (100% = 0.4, per CSS Color 4), H degrees with optional
+    /// `deg` suffix, A 0..1 or percent. Returns `None` on any mismatch.
+    #[cfg(feature = "std")]
+    pub fn parse_oklch(token: &str) -> Option<Color> {
+        let inner = token.trim().strip_prefix("oklch(")?.strip_suffix(')')?;
+        let (channels, alpha) = match inner.split_once('/') {
+            Some((channels, alpha)) => (channels, Some(alpha.trim())),
+            None => (inner, None),
+        };
+        fn percent(raw: &str, scale: f32) -> Option<f32> {
+            let raw = raw.trim();
+            match raw.strip_suffix('%') {
+                Some(p) => p.parse::<f32>().ok().map(|v| v / 100.0 * scale),
+                None => raw.parse().ok(),
+            }
+        }
+        let mut parts = channels.split_whitespace();
+        let lightness = percent(parts.next()?, 1.0)?;
+        let chroma = percent(parts.next()?, 0.4)?;
+        let hue_token = parts.next()?;
+        let hue: f32 = hue_token
+            .trim()
+            .strip_suffix("deg")
+            .unwrap_or_else(|| hue_token.trim())
+            .parse()
+            .ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let alpha = match alpha {
+            None => 255,
+            Some(raw) => {
+                let raw = raw.trim();
+                let (digits, scale) = match raw.strip_suffix('%') {
+                    Some(p) => (p, 0.01),
+                    None => (raw, 1.0),
+                };
+                let v: f32 = digits.parse().ok()?;
+                ((v * scale).clamp(0.0, 1.0) * 255.0).round() as u8
+            }
+        };
+        Some(Color::from_oklch([lightness, chroma, hue], alpha))
+    }
 
     /// Packed 0xAARRGGBB as stored in the CPU framebuffer.
     pub fn to_argb(&self) -> u32 {
@@ -556,6 +624,66 @@ mod tests {
             mid.r > mid.g && mid.g.abs_diff(mid.b) < 24,
             "grey→red midpoint {mid:?}"
         );
+    }
+
+    #[test]
+    fn oklch_roundtrip_preserves_colour_within_one_step() {
+        for expected in [
+            Color::rgb(255, 0, 0),
+            Color::rgb(0, 0, 255),
+            Color::rgb(30, 200, 120),
+            Color::rgb(128, 128, 128),
+            Color::from_hex(0x2e8bff),
+        ] {
+            let got = Color::from_oklch(expected.to_oklch(), expected.a);
+            for (a, b) in [
+                (got.r, expected.r),
+                (got.g, expected.g),
+                (got.b, expected.b),
+            ] {
+                assert!(a.abs_diff(b) <= 1, "{expected:?} round-tripped to {got:?}");
+            }
+            assert_eq!(got.a, expected.a);
+        }
+    }
+
+    #[test]
+    fn oklch_grey_reports_powerless_hue_zero() {
+        let [l, c, h] = Color::rgb(128, 128, 128).to_oklch();
+        assert!(c < 1e-4, "grey chroma {c}");
+        assert_eq!(h, 0.0);
+        assert!(l > 0.59 && l < 0.61, "mid grey lightness {l}");
+    }
+
+    #[test]
+    fn parse_oklch_matches_css_reference_primaries() {
+        let red = Color::parse_oklch("oklch(62.8% 0.2577 29.23)").unwrap();
+        assert!(red.r > 250 && red.g < 6 && red.b < 6, "red anchor {red:?}");
+        let blue = Color::parse_oklch("oklch(45.2% 0.313 264.05)").unwrap();
+        assert!(
+            blue.b > 250 && blue.r < 6 && blue.g < 6,
+            "blue anchor {blue:?}"
+        );
+        let faded = Color::parse_oklch("oklch(70% 0.15 240deg / 50%)").unwrap();
+        assert_eq!(faded.a, 128);
+        // Hue wraps in both directions.
+        assert_eq!(
+            Color::from_oklch([0.7, 0.15, 370.0], 255),
+            Color::from_oklch([0.7, 0.15, 10.0], 255)
+        );
+        assert_eq!(
+            Color::from_oklch([0.7, 0.15, -10.0], 255),
+            Color::from_oklch([0.7, 0.15, 350.0], 255)
+        );
+    }
+
+    #[test]
+    fn parse_oklch_rejects_garbage() {
+        assert_eq!(Color::parse_oklch("oklch(foo)"), None);
+        assert_eq!(Color::parse_oklch("#ff0000"), None);
+        assert_eq!(Color::parse_oklch("oklch(0.7 0.15)"), None);
+        assert_eq!(Color::parse_oklch("oklch(0.7 0.15 240 9)"), None);
+        assert_eq!(Color::parse_oklch("rgb(255 0 0)"), None);
     }
 
     #[test]
