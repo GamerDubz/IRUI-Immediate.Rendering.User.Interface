@@ -21,5 +21,5 @@ jobs:
           python-version: '3.11'
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown,thumbv7em-none-eabi
       - name: Verify native button delivery on Windows
-        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p irui-backend-os --features windows nested_native_button_queues_a_click_for_its_own_host
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p irui-backend-os --features windows
       - run: python scripts/check.py
