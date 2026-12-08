@@ -46,14 +46,16 @@ vulnerabilities using [the security policy](SECURITY.md).
    [Release workflow](.github/workflows/release.yml) checks the tag and builds
    the workspace packages before creating a GitHub release draft. Review the
    notes and assets, then publish the draft.
-3. For the first crates.io release, a registry owner runs
-   `cargo +stable publish --workspace --dry-run` and then
-   `cargo +stable publish --workspace` from the clean, tagged checkout with a
-   crates.io token configured locally. Register `publish.yml` from this
-   repository as a [Trusted Publisher](https://crates.io/docs/trusted-publishing)
-   for every crate, with the `crates-io` environment. For subsequent versions,
-   run `gh workflow run publish.yml --ref vMAJOR.MINOR.PATCH` after the GitHub
-   release is published. A maintainer approves the environment deployment.
+3. Publishing the GitHub release starts the
+   [crates.io workflow](.github/workflows/publish.yml) automatically.
+   The workflow verifies the published tag and uses
+   [Trusted Publishing](https://crates.io/docs/trusted-publishing) to upload
+   the workspace crates through the `crates-io` environment. To retry a
+   failed upload, run `gh workflow run publish.yml --ref vMAJOR.MINOR.PATCH`.
+
+For a brand-new workspace crate, a registry owner uploads its first version
+with a local crates.io token, then registers this repository's `publish.yml`
+workflow and the `crates-io` environment as its Trusted Publisher.
 
 The registry archives resolve dependencies from crates.io. The source
 checkout applies the pins in [Native dependency pins](docs/dependency-triage.md).
