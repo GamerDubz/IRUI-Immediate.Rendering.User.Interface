@@ -1,7 +1,13 @@
 #![cfg(feature = "mcp")]
 
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf, process::Command, time::SystemTime};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::SystemTime,
+};
 
 fn irui() -> Command {
     Command::new(env!("CARGO_BIN_EXE_irui"))
@@ -53,11 +59,20 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Self {
-        let stamp = SystemTime::now()
+        Self::new_at(SystemTime::now())
+    }
+
+    fn new_at(time: SystemTime) -> Self {
+        static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
+        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
+        let stamp = time
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("irui-cli-{}-{stamp}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "irui-cli-{}-{stamp}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -67,6 +82,14 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn temporary_directories_are_distinct_with_the_same_clock_tick() {
+    let time = SystemTime::now();
+    let first = TempDir::new_at(time);
+    let second = TempDir::new_at(time);
+    assert_ne!(first.0, second.0);
 }
 
 #[test]
