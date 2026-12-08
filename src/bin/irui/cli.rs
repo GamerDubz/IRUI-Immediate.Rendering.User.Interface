@@ -1,4 +1,4 @@
-use super::{demo, mcp};
+use super::{demo, mcp, replay};
 use serde_json::json;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -10,9 +10,13 @@ const USAGE: &str = "usage: irui <command>
   features [--json]           List the compiled features
   inspect [--json]            Inspect the built-in counter scene without writing a file
   render [--json] [--] [path]  Write the counter scene to a PPM (default: irui.ppm)
+  replay <trace.json> <new.ppm> Replay the built-in counter; print its accessibility tree as JSON
   mcp                         Run the read-only MCP server over stdio
   -h, --help                  Show this help
-  -V, --version               Alias for version";
+  -V, --version               Alias for version
+
+Replay trace: a JSON array of up to 256 events (64 KiB maximum).
+Events: {\"click\":[x,y]} in viewport pixels, or {\"key\":\"Tab\"} (also BackTab, Enter, Space).";
 
 fn json_option(args: &[OsString]) -> Result<bool, String> {
     match args {
@@ -93,6 +97,7 @@ fn dispatch(args: &[OsString]) -> Result<(), (u8, String)> {
                 output(format_args!("wrote {path}\n{}", demo::stats_line(&app)))
             }
         }
+        "replay" => output(replay::run(args)?),
         "mcp" if args.is_empty() => mcp::serve().map_err(|e| (1, format!("mcp server: {e}"))),
         "mcp" | "help" | "-h" | "--help" => {
             Err((2, format!("{command} does not accept arguments")))
