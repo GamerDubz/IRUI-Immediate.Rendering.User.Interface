@@ -36,8 +36,9 @@ P3.1 established which hosts can live above the core.
 ### ⏭ P3.2 — Native OS projector
 
 Project changed arena properties onto Win32, AppKit/UIKit, and GTK4
-controls. Keep each host behind its platform feature. The Win32 slice
-landed. Complete native input, IME, menus, and platform verification.
+controls. Keep each host behind its platform feature. Win32 projects controls
+and delivers activations, text edits, menu commands, and keyboard focus.
+Verify physical IME and assistive technology, and implement the other hosts.
 
 Candidate dependencies include `windows-rs`, `objc2`, `muda`, and `rfd`.
 

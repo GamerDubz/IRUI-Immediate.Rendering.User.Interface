@@ -71,6 +71,13 @@ Run `./target/release/irui --help` from the checkout (on Windows,
 the built-in counter's viewport, text, and frame counters without writing
 a file. Use `render preview.ppm` to export an image locally.
 
+Run `irui replay trace.json new.ppm` to replay input on the built-in counter
+and write a PPM image to a new path. The command prints a stable accessibility
+snapshot as JSON. The trace is a JSON array of up to 256 events and 64 KiB,
+such as `[{"key":"Tab"},{"key":"Enter"}]`. Supported keys are `Tab`,
+`BackTab`, `Enter`, and `Space`. A pointer event uses `{"click":[x,y]}`
+with coordinates inside the 400 × 300 viewport.
+
 For MCP, point your client's stdio command at the built `irui` executable
 and pass `["mcp"]` as its arguments. Run a read-only inspection using the tools listed by the server.
 

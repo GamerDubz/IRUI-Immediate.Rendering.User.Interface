@@ -1,14 +1,9 @@
 //! # irui-backend-os — IRUI Layer 4, native OS projector
 //!
-//! Diff arena snapshots onto live native widgets, changed
-//! properties only (ROADMAP P3.2, slice 1): the platform-neutral
-//! [`Projector`] drives a [`NativeHost`] by comparing arena snapshots; the Win32 host (feature `windows`) is the first concrete
-//! host. macOS (objc2/AppKit) and GTK4 hosts, the native event
-//! back-channel, IME and menus (muda) are later slices — all deps
-//! verified in-plan (see PLAN.md P3.2) before adoption.
-//!
-//! The projector is render-only in this slice: native → arena
-//! events (clicks, edits) are not yet fed back as `FrameInput`.
+//! The platform-neutral [`Projector`] compares arena snapshots and forwards
+//! changes to a [`NativeHost`]. The Win32 host (feature `windows`) projects
+//! controls and exposes native events for the application to consume.
+//! See PLAN.md P3.2 for the remaining platform work.
 
 use irui_core::core::NodeId;
 use irui_core::tree::NodeSnapshot;

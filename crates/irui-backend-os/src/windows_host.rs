@@ -1,7 +1,10 @@
 //! Win32 native host (feature `windows`, Windows targets only):
 //! maps arena snapshots onto live HWND controls — changed
 //! properties only (the projector diffs; this host just applies).
-//! Button activations and opt-in native text edits are reported by node ID.
+//! Offer Tab messages to [`Win32Host::handle_tab`] before normal dispatch.
+//! After dispatch, hosts can drain button and checkbox activations for
+//! `FrameInput::access_click`, send text edits and menu commands to their
+//! app model, and mirror [`Win32Host::focused_node`] into app focus.
 
 use crate::NativeHost;
 use irui_core::core::{FastMap, NodeId, Rect};
