@@ -12,6 +12,10 @@ use irui_core::render::*;
 #[path = "glyph_atlas.rs"]
 mod glyph_atlas;
 
+#[cfg_attr(not(feature = "shaped-text"), allow(dead_code))]
+#[path = "glyph_atlas_shelf.rs"]
+mod shelf;
+
 const SHADER: &str = r#"
 struct Uniforms { viewport: vec2<f32> };
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -143,7 +147,7 @@ fn push_quad(
 }
 
 const ATLAS_W: u32 = 512;
-const ATLAS_H: u32 = 7;
+const ATLAS_H: u32 = shelf::BITMAP_ATLAS_H;
 
 /// Coverage and layout metrics of a packed glyph.
 #[derive(Debug, Clone, Copy)]
@@ -698,7 +702,7 @@ impl WgpuRenderer {
             ..Default::default()
         });
         self.bind_atlas(&atlas.texture, &sampler);
-        self.atlas_size = glyph_atlas::ATLAS_SIZE;
+        self.atlas_size = shelf::ATLAS_SIZE;
         self.shaped = None;
         self.dynamic = Some(atlas);
     }

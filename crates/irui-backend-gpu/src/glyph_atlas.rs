@@ -1,9 +1,8 @@
 use super::*;
 use std::rc::Rc;
 
-pub(super) const ATLAS_SIZE: [u32; 2] = [1024, 1024];
-const MAX_GLYPH_PX: u32 = 128;
-const MAX_ENTRIES: usize = 4096;
+use shelf::{Shelf, ATLAS_SIZE, MAX_ENTRIES, MAX_GLYPH_PX};
+
 type GlyphKey = (char, u32);
 
 #[derive(Clone, Copy)]
@@ -11,44 +10,6 @@ enum Slot {
     Placed(AtlasGlyph),
     Missing,
     Full,
-}
-
-struct Shelf {
-    x: u32,
-    y: u32,
-    height: u32,
-}
-
-impl Default for Shelf {
-    fn default() -> Self {
-        Self {
-            x: 0,
-            y: ATLAS_H + 1,
-            height: 0,
-        }
-    }
-}
-
-impl Shelf {
-    fn allocate(&mut self, width: u32, height: u32) -> Option<[u32; 2]> {
-        // A trailing row and column keep neighbouring masks independent.
-        let (w, h) = (width + 1, height + 1);
-        let [tw, th] = ATLAS_SIZE;
-        let new_row = self.x + w > tw;
-        let x = if new_row { 0 } else { self.x };
-        let y = if new_row {
-            self.y + self.height
-        } else {
-            self.y
-        };
-        if w > tw || y + h > th {
-            return None;
-        }
-        self.x = x + w;
-        self.y = y;
-        self.height = if new_row { h } else { self.height.max(h) };
-        Some([x, y])
-    }
 }
 
 pub(super) struct DynamicAtlas {
