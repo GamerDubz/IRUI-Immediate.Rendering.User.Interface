@@ -139,10 +139,11 @@ impl Program for History {
         ));
         ui.row(Style::default().gap(8.0), |ui| {
             let i = chart.selected.get();
-            if ui.button_enabled("Previous frame", i > 0) {
+            let navigation = Style::default().height(44.0);
+            if ui.button_enabled_styled("Previous frame", i > 0, navigation.clone()) {
                 chart.selected.set(i - 1);
             }
-            if ui.button_enabled("Next frame", i + 1 < chart.frames.len()) {
+            if ui.button_enabled_styled("Next frame", i + 1 < chart.frames.len(), navigation) {
                 chart.selected.set(i + 1);
             }
         });
@@ -249,6 +250,7 @@ mod tests {
         assert!(app.app.find_rect("Layout + damage: 12 us").is_some());
         app.frame(&FrameInput::default()); // Release the chart click.
         let next = app.find_access(AccessRole::Button, "Next frame").unwrap();
+        assert!(next.rect.w >= 44.0 && next.rect.h >= 44.0);
         app.app.set_focus_by_id(Some(next.id));
         app.press(KeyAction::Enter);
         assert!(app.app.find_rect("Frame 15: 3 us (skipped)").is_some());
