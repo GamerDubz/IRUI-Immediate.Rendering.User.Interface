@@ -87,7 +87,10 @@ conversions, with CSS-reference round-trip tests. Spatial culling next:
 `cull_to_viewport` prototype measured (paint work already damage-clipped;
 win is iteration/batching); build-time pruning wired into the pipeline
 against root ∪ damage bounds (overflow content inside damage survives).
-WGSL/XR/animation-driver evaluations remain open.
+Animation-driver evaluation: exact closed-form spring step prototyped
+(`Spring::step_exact`, std-gated) — stable at dt=0.25 s where Euler
+diverges, consistent under step splitting; Euler remains default.
+WGSL/XR evaluations remain open.
 
 ### Trigger-based work
 

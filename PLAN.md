@@ -134,6 +134,21 @@ Verification: round-trip and CSS-reference-value tests in `geom.rs`
 (red/blue spec anchors, achromatic hue, hue wrap, alpha, parse rejects),
 plus the full `check.py` gates.
 
+### P3.6 — Animation-driver evaluation (slice 3)
+
+Scope: the existing driver is semi-implicit Euler (`Spring::step`),
+driven by `wake_in` durations — accurate at steady frame rates but
+unstable when dt spikes (frame hiccup). Prototype an exact integrator
+(`Spring::step_exact`, closed-form damped-oscillator solution for
+under/critical/over-damped cases) and measure against Euler: settle
+behaviour at 60 Hz, stability at dt=0.25 s, and step-splitting
+consistency under irregular dt. No new dependency; Euler stays as the
+default until the measurements say otherwise.
+
+Verification: analytic-consistency tests (split-step equality,
+critical-damping agreement with Euler at 60 Hz, big-dt stability where
+Euler diverges, underdamped overshoot preserved), plus full gates.
+
 ### P3.6 — Spatial culling evaluation (slice 2)
 
 Audit of the current path: scene build (`build_scene_*`) emits every
