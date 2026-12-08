@@ -9,6 +9,7 @@ use irui_core::tree::{Kind, NodeSnapshot};
 use std::{cell::RefCell, collections::VecDeque};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GetLastError, SetLastError, HWND, WIN32_ERROR};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, GetAncestor, GetMenu, GetWindowTextLengthW, GetWindowTextW, IsChild,
@@ -223,6 +224,19 @@ impl Win32Host {
 
     pub fn hwnd_of(&self, id: NodeId) -> Option<HWND> {
         self.map.get(&id).copied()
+    }
+
+    /// Report this host's focused projected control on the owning UI thread.
+    /// Call after a native focus change and pass the result to the app's
+    /// `set_focus_by_id`. No focus, foreign windows, and unmapped HWNDs return `None`.
+    pub fn focused_node(&self) -> Option<NodeId> {
+        let hwnd = unsafe { GetFocus() };
+        if hwnd.is_invalid() || !unsafe { IsChild(self.root, hwnd) }.as_bool() {
+            return None;
+        }
+        self.map
+            .iter()
+            .find_map(|(&id, &child)| (child == hwnd).then_some(id))
     }
 
     /// Offer queued messages to the host before TranslateMessage/DispatchMessage.
@@ -645,12 +659,21 @@ mod tests {
             .set_text_input_value(id, "bad\0value")
             .is_err());
         assert_eq!(projector.host().next_text_edit(), None);
+        app.app.set_focus_by_id(None);
         let selection = || unsafe { SendMessageW(hwnd, EM_GETSEL, None, None).0 };
         unsafe {
             let _ = SetFocus(Some(hwnd));
             SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(1)), Some(LPARAM(2)));
         }
         assert_eq!(selection(), 0x0002_0001);
+        let focused = projector.host().focused_node();
+        assert_eq!(focused, Some(id));
+        app.app.set_focus_by_id(focused);
+        assert!(app
+            .app
+            .accessibility_tree()
+            .iter()
+            .any(|node| node.id == id && node.focused));
         // Size-only snapshot changes must not reset native selection or
         // replace raw app text with the empty-field display placeholder.
         field.rect.w += 8.0;
@@ -841,14 +864,36 @@ mod tests {
         };
         assert!(host.handle_tab(&tab));
         assert_eq!(unsafe { GetFocus() }, nested);
+        assert_eq!(host.focused_node(), Some(5));
         tab.hwnd = nested;
         assert!(host.handle_tab(&tab));
         assert_eq!(unsafe { GetFocus() }, first);
+        assert_eq!(host.focused_node(), Some(1));
+        // A native child outside the projected map must not become app focus.
+        assert_eq!(host.map.remove(&1), Some(first));
+        assert_eq!(host.focused_node(), None);
+        host.map.insert(1, first);
         tab.wParam = WPARAM(0x20); // Space remains on normal dispatch.
         assert!(!host.handle_tab(&tab));
         tab.wParam = WPARAM(VK_TAB);
         tab.hwnd = HWND::default();
         assert!(!host.handle_tab(&tab));
+
+        let mut other = Win32Host::new("Other Tab test", 320, 200).unwrap();
+        other.upsert(&snap(1, None, Kind::Button, "Other", rect));
+        unsafe {
+            let _ = SetFocus(other.hwnd_of(1));
+            assert_eq!(other.focused_node(), Some(1));
+            assert_eq!(host.focused_node(), None);
+
+            let _ = SetFocus(Some(host.root));
+            assert_eq!(GetFocus(), host.root);
+            assert_eq!(host.focused_node(), None);
+
+            let _ = SetFocus(None);
+            assert!(GetFocus().is_invalid());
+            assert_eq!(host.focused_node(), None);
+        }
     }
 
     #[test]
