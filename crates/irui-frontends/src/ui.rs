@@ -124,6 +124,14 @@ pub trait Program {
     type Msg: Clone;
     fn update(model: &mut Self::Model, msg: Self::Msg);
     fn view(model: &mut Self::Model, ui: &mut Ui<'_, Self::Msg>);
+
+    /// Observe the completed frame, including skipped frames. Model changes
+    /// made here can be shown on the next frame with `App::wake_in`.
+    fn after_frame(_app: &mut App<Self>, _input: &FrameInput)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 // ---------------------------------------------------------------- Ui
@@ -168,6 +176,7 @@ pub struct Ui<'a, M> {
     interner: &'a mut Interner,
     prev_rects: &'a FastMap<NodeId, Rect>,
     input: &'a FrameInput,
+    viewport: Option<Size>,
     customs: &'a mut WidgetRegistry,
     access: &'a mut FastMap<NodeId, AccessInfo>,
     capture: &'a mut Option<NodeId>,
@@ -308,6 +317,7 @@ impl<'a, M> Ui<'a, M> {
             interner,
             prev_rects,
             input,
+            viewport: None,
             customs,
             access,
             capture,
@@ -361,9 +371,15 @@ impl<'a, M> Ui<'a, M> {
     /// Animate the *next* widget's rect toward its layout target with a
     /// spring (blit-style motion): layout still solves the target rect each
     /// frame; the springs (fixed 1/60 step per frame) interpolate the
-    /// rendered rect from last frame's. First sight of a key snaps to target.
+    /// rendered rect from last frame's. The app schedules frames while a
+    /// spring is moving. A new or reintroduced key snaps to its target.
     pub fn motion(&mut self, key: u64, spring: irui_core::anim::Spring) {
         self.next_motion = Some((key, spring));
+    }
+
+    /// Current viewport when the view is driven by an `App`.
+    pub fn viewport(&self) -> Option<Size> {
+        self.viewport
     }
 
     /// Typed ambient context set via `App::set_context` (blit-style `C`
@@ -1357,6 +1373,7 @@ pub struct App<P: Program> {
     deps: Vec<(u64, u64)>,
     last_root_hash: Option<u64>,
     wake_at: Option<std::time::Instant>,
+    motion_wake_at: Option<std::time::Instant>,
     last_root: usize,
     last_hover: Option<NodeId>,
     new_rects: FastMap<NodeId, Rect>,
@@ -1433,6 +1450,7 @@ impl<P: Program> App<P> {
             deps: Vec::new(),
             last_root_hash: None,
             wake_at: None,
+            motion_wake_at: None,
             last_root: 0,
             last_hover: None,
             new_rects: FastMap::default(),
@@ -1492,7 +1510,7 @@ impl<P: Program> App<P> {
         self.wake_at = None;
     }
     pub fn wake_deadline(&self) -> Option<std::time::Instant> {
-        self.wake_at
+        self.wake_at.into_iter().chain(self.motion_wake_at).min()
     }
     /// Spawn a cooperative task stepped once per frame (before the view).
     pub fn spawn_task(
@@ -1619,14 +1637,34 @@ impl<P: Program> App<P> {
     pub fn frame(&mut self, input: &FrameInput) -> FrameStats {
         // Default device is the counting NullGpu (CPU renderer still paints).
         let mut dev = std::mem::take(&mut self.gpu);
-        let s = self.frame_with(input, &mut dev);
+        let s = self.render_frame(input, &mut dev);
         self.gpu = dev;
+        self.finish_frame(input);
         s
     }
 
     /// Frame with an explicit GPU device (e.g. the wgpu backend). The device
     /// receives the batched scene exactly when damage exists.
     pub fn frame_with(&mut self, input: &FrameInput, device: &mut dyn GpuDevice) -> FrameStats {
+        let stats = self.render_frame(input, device);
+        self.finish_frame(input);
+        stats
+    }
+
+    fn finish_frame(&mut self, input: &FrameInput) {
+        self.motion_wake_at = self
+            .has_active_motion()
+            .then(|| std::time::Instant::now() + std::time::Duration::from_millis(16));
+        P::after_frame(self, input);
+    }
+
+    fn has_active_motion(&self) -> bool {
+        self.motion_states
+            .values()
+            .any(|springs| springs.iter().any(|spring| !spring.is_settled()))
+    }
+
+    fn render_frame(&mut self, input: &FrameInput, device: &mut dyn GpuDevice) -> FrameStats {
         let started = std::time::Instant::now();
         let mut marks = [None; 4];
         let trace_enabled = self.perfetto.is_some();
@@ -1670,6 +1708,7 @@ impl<P: Program> App<P> {
                 &mut self.memo_misses,
                 root,
             );
+            ui.viewport = Some(self.viewport);
             track_into(&mut self.deps, || P::view(&mut self.model, &mut ui));
             if let Some(idx) = ui.focused_button {
                 let node = ui.arena.get_mut(idx);
@@ -1741,15 +1780,23 @@ impl<P: Program> App<P> {
         // Active motion springs and externally requested repaints must also
         // block skipping: view output can be identical while rendered rects
         // are still moving (or an external invalidation is pending).
-        let motions_active = self
-            .motion_states
-            .values()
-            .any(|ss| ss.iter().any(|s| !s.is_settled()));
+        let previous_motions = self.motion_states.len();
+        if previous_motions != 0 {
+            let live: std::collections::HashSet<_, BuildFastHasher> = self
+                .arena
+                .iter_alive()
+                .map(|(_, node)| node.motion_key)
+                .filter(|&key| key != 0)
+                .collect();
+            self.motion_states.retain(|key, _| live.contains(key));
+        }
+        let motion_removed = previous_motions != self.motion_states.len();
         if !had_msgs
             && !input.has_events()
             && !hover_changed
             && identical
-            && !motions_active
+            && !motion_removed
+            && !self.has_active_motion()
             && self.pending_force.is_empty()
             && forced.is_empty()
         {
@@ -1774,6 +1821,7 @@ impl<P: Program> App<P> {
             irui_layout::USES_BUILT_IN_LAYOUT && !cfg!(feature = "persistent-arena");
         let used_incremental = if INCREMENTAL_LAYOUT
             && self.customs.is_empty()
+            && !motion_removed
             && self.motion_states.is_empty()
             && self.motions_pending.is_empty()
             && !self.prev_slots.is_empty()

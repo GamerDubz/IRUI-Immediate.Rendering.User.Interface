@@ -551,8 +551,11 @@ fn motion_spring_interpolates_rect_between_frames() {
         .find(|r| r.h == 20.0)
         .unwrap();
     assert_eq!(r0.w, 40.0);
+    app.wake_in(std::time::Duration::from_secs(60));
+    let timer = app.wake_deadline().unwrap();
     app.model.wide = true;
     app.frame(&FrameInput::default());
+    assert!(app.wake_deadline().unwrap() < timer);
     let r1 = app
         .retained()
         .rects
@@ -580,6 +583,7 @@ fn motion_spring_interpolates_rect_between_frames() {
         "spring settles at target: {}",
         r2.w
     );
+    assert_eq!(app.wake_deadline(), Some(timer));
 }
 
 #[test]
