@@ -1,0 +1,56 @@
+name: Windows Vello probe
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-vello-probe.yml'
+      - 'crates/irui-backend-gpu/**'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: ${{ matrix.mode }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: FXC on 2025
+            runner: windows-2025
+            compiler: fxc
+            validation: '1'
+          - mode: Auto without API debug on 2025
+            runner: windows-2025
+            compiler: auto
+            validation: '0'
+          - mode: Auto on 2022
+            runner: windows-2022
+            compiler: auto
+            validation: '1'
+    env:
+      WGPU_BACKEND: dx12
+      WGPU_DX12_COMPILER: ${{ matrix.compiler }}
+      WGPU_DEBUG: ${{ matrix.validation }}
+      WGPU_VALIDATION: ${{ matrix.validation }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - name: Run all three Vello cases in fresh processes
+        shell: pwsh
+        run: |
+          $tests = @(
+            'vello_gpu_backend::tests::irui_backend_renders_offscreen_frame',
+            'vello_gpu_backend::tests::vello_gpu_renders_rect_and_vector_text',
+            'vello_gpu_backend::tests::vello_gpu_shares_quad_pipeline_device'
+          )
+          $failed = $false
+          foreach ($test in $tests) {
+            cargo +stable-x86_64-pc-windows-msvc test --locked -p irui-backend-gpu --all-features --lib $test -- --exact --nocapture --test-threads=1
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
