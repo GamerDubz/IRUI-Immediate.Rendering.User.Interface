@@ -55,7 +55,7 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-4-dev xvfb
-      - run: xvfb-run -a cargo test --locked -p irui-backend-os --features gtk
+      - run: xvfb-run -a cargo test --locked -p irui-backend-os --features gtk -- --test-threads=1
 
   gpu:
     name: Windows GPU tests (Server 2022)
