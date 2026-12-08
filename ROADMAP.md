@@ -110,7 +110,9 @@ recorded as missing, no XR dependency adopted.
   `grapheme` feature (unicode-segmentation in `irui-layout`, trait over
   both editors, frontends dispatch opt-in, single-line Backspace pops
   whole clusters); facade suite gated under it.
-  LiveView transport and C/Lua FFI evaluations remain trigger-based.
+  LiveView DOM projection landed (consumer session over the wire
+  protocol projecting to HTML); real transport and C/Lua FFI
+  evaluations remain trigger-based.
 
 Candidate crates need a compatibility, maintenance, and license check
 against the target. Keep the built-in solver, bitmap font and CPU renderer

@@ -247,6 +247,21 @@ Verification: layout tests on combining sequences, regional-indicator
 flags, ZWJ emoji, and CRLF for both editors; facade suite under
 `--features grapheme` in `scripts/check.py`; full gates.
 
+### Trigger-based — LiveView DOM projection (first slice)
+
+Scope: complete the remote-UI loop in `irui-backend-web` — a
+consumer-side `LiveView` session that decodes wire patches, applies
+them to its node map, and projects the tree to HTML (kind→tag mapping,
+absolute-position inline styles, escaped text/attributes, sibling
+ordering). This is the concrete use case the trigger waited for:
+server diff → encode → client apply → DOM/HTML. Real WebSocket/DOM
+transport stays with the embedding app; FFI evaluation remains open.
+
+Verification: round-trip tests (diff→wire→LiveView→HTML contents,
+escaping of hostile text, checkbox/slider attributes, garbage wire
+rejected with state untouched) plus wasm/thumb `no_std` checks and the
+full `check.py` gates.
+
 ## Milestones
 
 | Milestone | Completed work |

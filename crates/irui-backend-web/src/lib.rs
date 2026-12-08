@@ -5,9 +5,11 @@
 //! retained tree and replays them onto its own node map. Producer
 //! side is `App::arena_snapshot()` (front-ends) over core-owned
 //! `NodeSnapshot`s; this crate diffs snapshots, encodes patches to a
-//! versioned binary wire format, and applies them. Transport
-//! (WebSocket/DOM) is Phase 3 — this slice proves the protocol and
-//! the `no_std` build (`irui-core` with default features off).
+//! versioned binary wire format, and applies them. The consumer side
+//! ([`liveview::LiveView`]) decodes patches and projects the tree to
+//! HTML; real transport (WebSocket/event handling) belongs to the
+//! embedding app. The `no_std` build stays pure (`irui-core` with
+//! default features off).
 //!
 //! Wire format v1 (all integers little-endian, IEEE floats in little-endian order):
 //! ```text
@@ -33,6 +35,8 @@
 #![no_std]
 
 extern crate alloc;
+
+pub mod liveview;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
