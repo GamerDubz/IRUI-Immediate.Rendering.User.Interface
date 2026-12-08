@@ -40,6 +40,7 @@ controls. Keep each host behind its platform feature. Win32 projects controls
 and delivers activations, slider and text values, menu commands, and keyboard focus.
 The AppKit host type-checks for macOS in CI; its runtime is unexercised.
 The GTK host type-checks for Linux in CI; its runtime is unexercised.
+Both deliver native menu commands like Win32, compile-checked only.
 Verify physical IME and assistive technology, and implement the other hosts.
 
 Candidate dependencies include `windows-rs`, `objc2`, `muda`, and `rfd`.

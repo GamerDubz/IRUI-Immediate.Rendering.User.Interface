@@ -23,7 +23,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSBackingStoreType, NSButton, NSButtonType, NSControlStateValueOff, NSControlStateValueOn,
-    NSProgressIndicator, NSResponder, NSSlider, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSMenu, NSMenuItem, NSProgressIndicator, NSResponder, NSSlider, NSTextField, NSView, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::cell::RefCell;
@@ -39,6 +40,8 @@ struct EventState {
     changed: VecDeque<NodeId>,
     sliders: FastMap<usize, NodeId>,
     slider_changed: VecDeque<NodeId>,
+    menu_ids: Vec<u16>,
+    menu_pending: VecDeque<u16>,
 }
 
 #[derive(Debug)]
@@ -82,6 +85,18 @@ define_class!(
             }
         }
 
+        #[unsafe(method(menuClicked:))]
+        fn menu_clicked(&self, sender: &NSMenuItem) {
+            let tag = sender.tag();
+            if tag <= 0 {
+                return;
+            }
+            let mut state = self.ivars().borrow_mut();
+            if state.menu_ids.contains(&(tag as u16)) && state.menu_pending.len() < MAX_PENDING {
+                state.menu_pending.push_back(tag as u16);
+            }
+        }
+
         #[unsafe(method(sliderMoved:))]
         fn slider_moved(&self, sender: &NSSlider) {
             let key = sender as *const NSSlider as *const NSObject as usize;
@@ -122,6 +137,7 @@ pub struct AppKitHost {
     mtm: MainThreadMarker,
     window: Retained<NSWindow>,
     sink: Retained<EventSink>,
+    menu_bar: Option<Retained<NSMenu>>,
     height: f64,
     map: FastMap<NodeId, Retained<NSView>>,
     rects: FastMap<NodeId, Rect>,
@@ -149,6 +165,7 @@ impl AppKitHost {
             mtm,
             window,
             sink,
+            menu_bar: None,
             height: height as f64,
             map: FastMap::default(),
             rects: FastMap::default(),
@@ -188,6 +205,70 @@ impl AppKitHost {
         let view = as_control::<NSSlider>(self.map.get(&id)?);
         let pos = view.doubleValue().clamp(0.0, 100.0);
         Some((id, pos / 100.0))
+    }
+
+    /// Install one menu, mirroring the Win32 host: labels must be nonempty
+    /// and NUL-free, and the 1–64 command IDs distinct and nonzero.
+    /// Replacement is not supported. Commands arrive as menu item tags.
+    pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
+        if self.menu_bar.is_some() {
+            return Err("a menu is already installed".into());
+        }
+        let valid_label = |label: &str| !label.is_empty() && !label.contains('\0');
+        if !valid_label(title) || commands.is_empty() || commands.len() > MAX_PENDING {
+            return Err("expected a menu title and 1–64 commands".into());
+        }
+        for (i, &(id, label)) in commands.iter().enumerate() {
+            if id == 0 || !valid_label(label) || commands[..i].iter().any(|&(prior, _)| prior == id)
+            {
+                return Err("menu commands require distinct nonzero IDs and valid labels".into());
+            }
+        }
+
+        let app = objc2_app_kit::NSApplication::sharedApplication(self.mtm);
+        // initWithTitle:/initWithTitle:action:keyEquivalent: are behind
+        // objc2-app-kit features; msg_send! dispatch needs no feature.
+        let bar = match app.mainMenu() {
+            Some(menu) => menu,
+            None => {
+                let menu: Retained<NSMenu> =
+                    unsafe { msg_send![NSMenu::alloc(self.mtm), initWithTitle: &*text_of("")] };
+                app.setMainMenu(Some(&menu));
+                menu
+            }
+        };
+        let submenu: Retained<NSMenu> =
+            unsafe { msg_send![NSMenu::alloc(self.mtm), initWithTitle: &*text_of(title)] };
+        let sink_obj: &NSObject = &self.sink;
+        for &(id, label) in commands {
+            let item: Retained<NSMenuItem> = unsafe {
+                msg_send![NSMenuItem::alloc(self.mtm), initWithTitle: &*text_of(label), action: sel!(menuClicked:), keyEquivalent: &*text_of("")]
+            };
+            item.setTag(id as isize);
+            // SAFETY: the host owns the sink for as long as the menu lives.
+            unsafe {
+                item.setTarget(Some(sink_obj));
+                item.setAction(Some(sel!(menuClicked:)));
+            }
+            submenu.addItem(&item);
+        }
+        let top: Retained<NSMenuItem> = unsafe {
+            msg_send![NSMenuItem::alloc(self.mtm), initWithTitle: &*text_of(title), action: std::ptr::null::<NSObject>(), keyEquivalent: &*text_of("")]
+        };
+        top.setSubmenu(Some(&submenu));
+        bar.addItem(&top);
+        self.state(|s| {
+            s.menu_ids = commands.iter().map(|&(id, _)| id).collect();
+            Some(())
+        });
+        self.menu_bar = Some(bar);
+        Ok(())
+    }
+
+    /// Take the oldest menu command after a runloop turn. Only this host's
+    /// registered menu IDs are returned.
+    pub fn next_menu_command(&mut self) -> Option<u16> {
+        self.state(|s| s.menu_pending.pop_front())
     }
 
     /// Bind an NSTextField to its raw app value, not its snapshot display
@@ -461,6 +542,39 @@ mod tests {
 
         host.remove(2);
         assert!(host.view_of(2).is_none());
+    }
+
+    #[test]
+    fn native_menu_routes_only_registered_commands() {
+        let mut host = AppKitHost::new("menu test", 320, 200);
+        assert!(host
+            .install_menu("File", &[(7, "One"), (7, "Two")])
+            .is_err());
+        assert!(host.install_menu("File", &[(0, "Invalid")]).is_err());
+        assert!(host.install_menu("File", &[(7, "bad\0label")]).is_err());
+        host.install_menu("File", &[(7, "Open"), (9, "Exit")])
+            .unwrap();
+        assert!(host.install_menu("Replacement", &[(1, "X")]).is_err());
+
+        // An unregistered tag is dropped; a registered one drains once.
+        let foreign: Retained<NSMenuItem> = unsafe {
+            msg_send![NSMenuItem::alloc(host.mtm), initWithTitle: &*text_of("Foreign"), action: std::ptr::null::<NSObject>(), keyEquivalent: &*text_of("")]
+        };
+        foreign.setTag(42);
+        unsafe {
+            let _: () = msg_send![&*host.sink, menuClicked: &*foreign];
+        }
+        assert_eq!(host.next_menu_command(), None);
+
+        let mine: Retained<NSMenuItem> = unsafe {
+            msg_send![NSMenuItem::alloc(host.mtm), initWithTitle: &*text_of("Mine"), action: std::ptr::null::<NSObject>(), keyEquivalent: &*text_of("")]
+        };
+        mine.setTag(9);
+        unsafe {
+            let _: () = msg_send![&*host.sink, menuClicked: &*mine];
+        }
+        assert_eq!(host.next_menu_command(), Some(9));
+        assert_eq!(host.next_menu_command(), None);
     }
 
     #[test]

@@ -23,9 +23,11 @@ The GTK4 host (feature `gtk`) mirrors the same contract over a hand-written
 libgtk-4 FFI subset (no new crate dependencies) and type-checks for
 `x86_64-unknown-linux-gnu` in CI. Its runtime behaviour has not been
 exercised on Linux yet, and gtk4-rs bindings remain the swap-in candidate
-once a Linux host can verify them. Physical IME and assistive technology
-checks, the UIKit host, menus on AppKit/GTK, and macOS/Linux runtime runs
-remain open. Exercise each host on its own platform before closing P3.2.
+once a Linux host can verify them. Both hosts now also deliver native menu
+commands (`install_menu`/`next_menu_command`, Win32-identical validation),
+compile-checked in CI but runtime-unexercised. Physical IME and assistive
+technology checks, the UIKit host, and macOS/Linux runtime runs remain
+open. Exercise each host on its own platform before closing P3.2.
 
 ### P3.3 — Bare-metal backend (first slice)
 

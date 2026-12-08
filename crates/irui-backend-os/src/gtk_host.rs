@@ -11,7 +11,8 @@
 //! x86_64-unknown-linux-gnu`) without system GTK headers; swap in gtk4-rs
 //! bindings when a Linux host can verify them. Runtime behaviour is
 //! exercised on Linux; everywhere else this module is only type-checked.
-//! Menus are not projected yet.
+//! Menus use `GtkMenuBar` (deprecated upstream in favour of
+//! `GtkPopoverMenuBar`, still shipped in libgtk-4); swap when verified.
 
 use crate::NativeHost;
 use irui_core::core::{FastMap, NodeId, Rect};
@@ -29,6 +30,7 @@ pub struct GtkWidget {
 type Widget = *mut GtkWidget;
 
 const GTK_ORIENTATION_HORIZONTAL: c_int = 0;
+const GTK_ORIENTATION_VERTICAL: c_int = 1;
 const MAX_PENDING_CLICKS: usize = 64;
 
 #[allow(non_camel_case_types)]
@@ -74,6 +76,15 @@ mod ffi {
         pub fn gtk_progress_bar_set_fraction(bar: Widget, fraction: c_double);
         pub fn gtk_progress_bar_set_show_text(bar: Widget, show_text: c_int);
         pub fn gtk_widget_set_size_request(widget: Widget, width: c_int, height: c_int);
+        pub fn gtk_widget_set_vexpand(widget: Widget, expand: c_int);
+        pub fn gtk_box_new(orientation: c_int, spacing: c_int) -> Widget;
+        pub fn gtk_box_append(bx: Widget, child: Widget);
+        pub fn gtk_box_prepend(bx: Widget, child: Widget);
+        pub fn gtk_menu_bar_new() -> Widget;
+        pub fn gtk_menu_new() -> Widget;
+        pub fn gtk_menu_item_new_with_label(text: *const c_char) -> Widget;
+        pub fn gtk_menu_item_set_submenu(item: Widget, submenu: Widget);
+        pub fn gtk_menu_shell_append(shell: Widget, item: Widget);
         pub fn gtk_widget_unparent(widget: Widget);
         pub fn gtk_widget_get_root(widget: Widget) -> Widget;
         pub fn g_signal_connect_data(
@@ -97,6 +108,9 @@ struct Input {
     changed: VecDeque<Widget>,
     sliders: FastMap<usize, NodeId>,
     slider_changed: VecDeque<Widget>,
+    menu_items: FastMap<usize, u16>,
+    menu_pending: VecDeque<u16>,
+    menu_installed: bool,
 }
 
 struct Edit {
@@ -192,6 +206,17 @@ unsafe extern "C" fn on_value_changed(widget: Widget, _data: *mut c_void) {
     });
 }
 
+unsafe extern "C" fn on_menu_activate(widget: Widget, _data: *mut c_void) {
+    with_input(widget, |input| {
+        if let Some(&command) = input.menu_items.get(&widget_key(widget)) {
+            if input.menu_pending.len() < MAX_PENDING_CLICKS {
+                input.menu_pending.push_back(command);
+            }
+        }
+        Some(())
+    });
+}
+
 fn connect(widget: Widget, signal: &str, handler: *mut c_void) {
     let signal = cstr(signal);
     unsafe {
@@ -223,6 +248,7 @@ fn read_entry_text(entry: Widget) -> Option<String> {
 pub struct GtkHost {
     window: Widget,
     root_fixed: Widget,
+    menu_box: Widget,
     map: FastMap<NodeId, Widget>,
     origins: FastMap<NodeId, (f32, f32)>,
 }
@@ -238,12 +264,19 @@ impl GtkHost {
             ffi::gtk_window_set_default_size(window, width as c_int, height as c_int);
         }
         let root_fixed = unsafe { ffi::gtk_fixed_new() };
-        unsafe { ffi::gtk_window_set_child(window, root_fixed) };
+        // Vertical box so a menu bar can prepend above the fixed canvas.
+        let menu_box = unsafe { ffi::gtk_box_new(GTK_ORIENTATION_VERTICAL, 0) };
+        unsafe {
+            ffi::gtk_widget_set_vexpand(root_fixed, 1);
+            ffi::gtk_box_append(menu_box, root_fixed);
+            ffi::gtk_window_set_child(window, menu_box);
+        }
         INPUT.with(|input| input.borrow_mut().insert(window as usize, Input::default()));
         unsafe { ffi::gtk_window_present(window) };
         Self {
             window,
             root_fixed,
+            menu_box,
             map: FastMap::default(),
             origins: FastMap::default(),
         }
@@ -263,6 +296,54 @@ impl GtkHost {
         self.map
             .iter()
             .find_map(|(&id, &widget)| (widget == focused).then_some(id))
+    }
+
+    /// Install one menu, mirroring the Win32 host: labels must be nonempty
+    /// and NUL-free, and the 1–64 command IDs distinct and nonzero.
+    /// Replacement is not supported.
+    pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
+        if self.with_root_input(|input| Some(input.menu_installed)) == Some(true) {
+            return Err("a menu is already installed".into());
+        }
+        let valid_label = |label: &str| !label.is_empty() && !label.contains('\0');
+        if !valid_label(title) || commands.is_empty() || commands.len() > MAX_PENDING_CLICKS {
+            return Err("expected a menu title and 1–64 commands".into());
+        }
+        for (i, &(id, label)) in commands.iter().enumerate() {
+            if id == 0 || !valid_label(label) || commands[..i].iter().any(|&(prior, _)| prior == id)
+            {
+                return Err("menu commands require distinct nonzero IDs and valid labels".into());
+            }
+        }
+
+        let bar = unsafe { ffi::gtk_menu_bar_new() };
+        let submenu = unsafe { ffi::gtk_menu_new() };
+        for &(id, label) in commands {
+            let item = unsafe { ffi::gtk_menu_item_new_with_label(cstr(label).as_ptr()) };
+            connect(item, "activate", on_menu_activate as *mut c_void);
+            self.with_root_input(|input| {
+                input.menu_items.insert(widget_key(item), id);
+                Some(())
+            });
+            unsafe { ffi::gtk_menu_shell_append(submenu, item) };
+        }
+        let top = unsafe { ffi::gtk_menu_item_new_with_label(cstr(title).as_ptr()) };
+        unsafe {
+            ffi::gtk_menu_item_set_submenu(top, submenu);
+            ffi::gtk_menu_shell_append(bar, top);
+            ffi::gtk_box_prepend(self.menu_box, bar);
+        }
+        self.with_root_input(|input| {
+            input.menu_installed = true;
+            Some(())
+        });
+        Ok(())
+    }
+
+    /// Take the oldest menu command after a main-loop turn. Only this
+    /// host's registered menu item IDs are returned.
+    pub fn next_menu_command(&mut self) -> Option<u16> {
+        self.with_root_input(|input| input.menu_pending.pop_front())
     }
 
     /// Take the oldest pending button-class activation (push button or
@@ -564,6 +645,21 @@ mod tests {
 
         host.remove(2);
         assert_eq!(host.widget_of(2), None);
+    }
+
+    #[test]
+    fn native_menu_installs_once_and_validates() {
+        let mut host = GtkHost::new("menu test", 320, 200);
+        assert!(host
+            .install_menu("File", &[(7, "One"), (7, "Two")])
+            .is_err());
+        assert!(host.install_menu("File", &[(0, "Invalid")]).is_err());
+        assert!(host.install_menu("File", &[(7, "bad\0label")]).is_err());
+        assert_eq!(host.next_menu_command(), None);
+        host.install_menu("File", &[(7, "Open"), (9, "Exit")])
+            .unwrap();
+        assert!(host.install_menu("Replacement", &[(1, "X")]).is_err());
+        assert_eq!(host.next_menu_command(), None);
     }
 
     #[test]
