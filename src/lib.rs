@@ -57,6 +57,12 @@ pub fn compiled_features() -> Vec<&'static str> {
     if cfg!(feature = "mcp") {
         v.push("mcp");
     }
+    if cfg!(feature = "png-output") {
+        v.push("png-output");
+    }
+    if cfg!(feature = "svg-icons") {
+        v.push("svg-icons");
+    }
     if cfg!(feature = "clipboard") {
         v.push("clipboard");
     }
@@ -106,6 +112,8 @@ pub fn compiled_features() -> Vec<&'static str> {
 pub mod clipboard;
 #[cfg(feature = "file-dialog")]
 pub mod file_dialog;
+#[cfg(feature = "svg-icons")]
+pub mod svg;
 #[cfg(feature = "tiny-skia")]
 pub use irui_backend_cpu::tiny_skia_backend;
 
@@ -213,7 +221,8 @@ pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, Vi
 #[cfg(feature = "ui-events")]
 pub use irui_frontends::input::UiEventsInput;
 pub use irui_frontends::ui::{
-    App, BoundValue, FlightRecord, FrameInput, FrameStats, Program, Stats, TestHarness, Ui, ROOT_ID,
+    App, BoundValue, FlightRecord, FrameInput, FrameStats, Program, ScrollController, Stats,
+    TestHarness, Ui, ROOT_ID,
 };
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text::ParleyTextSystem;
