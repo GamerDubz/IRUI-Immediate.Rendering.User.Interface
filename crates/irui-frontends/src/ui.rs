@@ -9,6 +9,62 @@ use irui_core::tree::*;
 
 pub const ROOT_ID: NodeId = 0xffff_ffff_ffff_fffe;
 
+/// Persistent position and focus for one fixed-height [virtual scroll list](Ui::virtual_scroll).
+#[derive(Debug)]
+pub struct ScrollController {
+    row_height: f32,
+    offset: f64,
+    pending_delta: f64,
+    pending_row: Option<usize>,
+    focused_row: Option<(NodeId, u64, usize)>,
+}
+
+impl ScrollController {
+    /// Creates a controller for rows of a fixed height in pixels.
+    ///
+    /// Panics if the row height is not finite and positive.
+    pub fn new(row_height: f32) -> Self {
+        assert!(row_height.is_finite() && row_height > 0.0);
+        Self {
+            row_height,
+            offset: 0.0,
+            pending_delta: 0.0,
+            pending_row: None,
+            focused_row: None,
+        }
+    }
+
+    /// Requests that the next view reveal a row by index.
+    pub fn scroll_to_row(&mut self, index: usize) {
+        self.pending_row = Some(index);
+    }
+
+    /// Scrolls by a pixel delta on the next view. Positive moves down.
+    pub fn scroll_by(&mut self, pixels: f32) {
+        if pixels.is_finite() {
+            self.pending_delta += f64::from(pixels) / f64::from(self.row_height);
+        }
+    }
+
+    /// Index of the first row on the last view, or zero when empty.
+    pub fn first_visible_row(&self) -> usize {
+        self.offset as usize
+    }
+
+    fn reveal(&mut self, index: usize, page: usize) {
+        let first = self.first_visible_row();
+        if index < first {
+            self.offset = index as f64;
+        } else if index - first >= page {
+            self.offset = (index + 1 - page) as f64;
+        }
+    }
+}
+
+fn visible_rows(total: usize, start: f64, end: f64) -> std::ops::Range<usize> {
+    (start.floor() as usize)..((end.ceil() as usize).min(total))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FrameInput {
     pub mouse: Option<Point>,
@@ -1086,18 +1142,131 @@ impl<'a, M> Ui<'a, M> {
         }
         let max_scroll = (total as f32 * row_h - viewport_h).max(0.0);
         let scroll = scroll.clamp(0.0, max_scroll);
-        let first = (scroll / row_h).floor() as usize;
-        let last = (((scroll + viewport_h) / row_h).ceil() as usize).min(total);
-        if first > 0 {
-            self.spacer(Style::default().height(first as f32 * row_h));
+        let rows = visible_rows(
+            total,
+            f64::from(scroll / row_h),
+            f64::from((scroll + viewport_h) / row_h),
+        );
+        if rows.start > 0 {
+            self.spacer(Style::default().height(rows.start as f32 * row_h));
         }
-        for i in first..last {
+        let remaining = total - rows.end;
+        for i in rows {
             render_row(self, i);
         }
-        let remaining = total - last;
         if remaining > 0 {
             self.spacer(Style::default().height(remaining as f32 * row_h));
         }
+    }
+
+    /// Renders complete rows in a fixed-height viewport. Wheel steps accumulate
+    /// in pixels and snap to row boundaries; Page Up/Down works while the list
+    /// or a row control has keyboard focus. Rows must fit the controller's height.
+    ///
+    /// `row_key` returns a unique, stable item ID. `index_of` resolves a focused
+    /// item after a reorder or deletion, and is called only when its old index
+    /// no longer holds that ID. Render each row's controls in stable positions
+    /// within the row to preserve their focus when the item moves.
+    #[track_caller]
+    pub fn virtual_scroll(
+        &mut self,
+        state: &mut ScrollController,
+        total: usize,
+        viewport_h: f32,
+        row_key: impl Fn(usize) -> u64,
+        index_of: impl Fn(u64) -> Option<usize>,
+        mut render_row: impl FnMut(&mut Self, usize, u64),
+    ) {
+        let viewport_h = if viewport_h.is_finite() {
+            viewport_h.max(0.0)
+        } else {
+            0.0
+        };
+        let page = ((f64::from(viewport_h) / f64::from(state.row_height)) as usize).min(total);
+        let idx = self.push_node(
+            Kind::Container,
+            "",
+            Style::default().height(viewport_h),
+            0.0,
+            false,
+        );
+        let list_id = self.arena.get(idx).id;
+        let focused_row = state
+            .focused_row
+            .take()
+            .filter(|&(id, _, _)| self.focus_target == Some(id));
+        let delta = std::mem::take(&mut state.pending_delta);
+        let requested = state.pending_row.take();
+        if page == 0 {
+            state.offset = 0.0;
+            return;
+        }
+        self.push_frame(idx);
+        state.scroll_by(self.scroll_y());
+        let delta = delta + std::mem::take(&mut state.pending_delta);
+        let max_offset = (total - page) as f64;
+        state.offset = (state.offset + delta).clamp(0.0, max_offset);
+
+        let page_delta = if self.focus_target == Some(list_id) || focused_row.is_some() {
+            match self.input.key {
+                Some(KeyAction::PageUp) => -(page as f64),
+                Some(KeyAction::PageDown) => page as f64,
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
+        if let Some(index) = requested {
+            state.reveal(index.min(total - 1), page);
+        } else if page_delta != 0.0 {
+            state.offset = (state.offset + page_delta).clamp(0.0, max_offset).floor();
+        } else if delta == 0.0 {
+            if let Some((_, key, old_index)) = focused_row {
+                let index = if old_index < total && row_key(old_index) == key {
+                    Some(old_index)
+                } else {
+                    index_of(key).filter(|&i| i < total && row_key(i) == key)
+                };
+                if let Some(index) = index {
+                    state.reveal(index, page);
+                }
+            }
+        }
+
+        self.focus_register(list_id);
+        self.access.insert(
+            list_id,
+            AccessInfo {
+                role: AccessRole::Generic,
+                label: "Scrollable list".into(),
+            },
+        );
+        let first = state.offset.floor();
+        for i in visible_rows(total, first, first + page as f64) {
+            let key = row_key(i);
+            let focus_start = self.focusables.len();
+            self.key(key);
+            self.column(Style::default().height(state.row_height), |ui| {
+                render_row(ui, i, key)
+            });
+            if let Some(id) = self
+                .focus
+                .filter(|id| self.focusables[focus_start..].contains(id))
+            {
+                state.focused_row = Some((id, key, i));
+            }
+        }
+        // A page/wheel move or deletion can remove the active row. Keep the
+        // viewport focused so subsequent Page Up/Down still works.
+        if focused_row.is_some() && state.focused_row.is_none() {
+            *self.focus = Some(list_id);
+        }
+        if *self.focus == Some(list_id) {
+            let style = &mut self.arena.get_mut(idx).style;
+            style.bg = Some(Color::TRANSPARENT);
+            style.border = Some(Color::from_hex(0xffe080));
+        }
+        self.stack.pop();
     }
 }
 
@@ -2097,6 +2266,7 @@ impl<P: Program> App<P> {
                         disabled: node.disabled,
                         focusable: node.keyboard_button
                             || node.kind == Kind::TextInput
+                            || (node.kind == Kind::Container && app.focusables.contains(&id))
                             || app
                                 .customs
                                 .get(&id)
