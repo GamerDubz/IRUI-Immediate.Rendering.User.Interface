@@ -133,7 +133,7 @@ pub fn to_state(snapshot: &[NodeSnapshot]) -> BTreeMap<u64, NodeSnapshot> {
 
 // ---------------------------------------------------------------- wire format
 
-/// Wire version emitted by [`encode`]. Version 1 (no sequence field)
+/// Wire version emitted by [`Patch::encode`]. Version 1 (no sequence field)
 /// still decodes, yielding `seq: None`.
 pub const WIRE_VERSION: u8 = 2;
 const MAGIC: &[u8; 4] = b"IRUI";

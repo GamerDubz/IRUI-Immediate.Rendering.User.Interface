@@ -1570,8 +1570,8 @@ impl<P: Program> App<P> {
         }
     }
 
-    /// Last [`FLIGHT_CAPACITY`] frames' records, oldest first. Attach this
-    /// to bug reports — it shows skip/layout/damage behaviour frame by frame.
+    /// Recent frame records, oldest first. Attach these to bug reports to
+    /// show frame skipping, layout, and repaint activity.
     pub fn flight_recorder(&self) -> &std::collections::VecDeque<FlightRecord> {
         &self.flight
     }

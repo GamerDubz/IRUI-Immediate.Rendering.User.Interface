@@ -1,5 +1,5 @@
 //! HTML-subset frontend (feature `html`): parses markup into a small tree
-//! and renders it through [`Ui`](crate::ui::Ui) widgets into the same arena
+//! and renders it through [`Ui`] widgets into the same arena
 //! as the Rust frontend. The parser and stylesheet support use the
 //! existing frontend without an external DOM or CSS engine.
 //!
