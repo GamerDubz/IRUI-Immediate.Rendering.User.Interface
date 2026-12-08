@@ -14,13 +14,14 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::convert::Infallible;
 use irui_core::backend::{Frame, IRUIBackend};
-use irui_core::core::{Color, Interner};
+use irui_core::core::{Color, Interner, Rect};
 use irui_core::render::{CpuRenderer, DisplayItem};
 
-/// Caller-owned framebuffer plus strip scratch. Rendering repaints the
-/// whole frame through [`CpuRenderer::render_strips`] into scratch strips
-/// and copies each strip into the framebuffer; damage-scoped strip
-/// repaint is a later slice.
+/// Caller-owned framebuffer plus strip scratch. Rendering paints through
+/// [`CpuRenderer::render_strips`] into scratch strips and copies into the
+/// framebuffer — every row for a full repaint, or only the rows
+/// intersecting the damage for [`render_damage`](FixedSurface::render_damage),
+/// leaving untouched framebuffer rows exactly as they were.
 pub struct FixedSurface<'a> {
     fb: &'a mut [u32],
     scratch: &'a mut [u32],
@@ -70,6 +71,43 @@ impl<'a> FixedSurface<'a> {
     /// Paint the full scene. Returns false only if the dimensions were
     /// somehow invalidated after construction (they cannot be).
     pub fn render(&mut self, items: &[DisplayItem], interner: &Interner) -> bool {
+        self.paint_strips(items, interner, |_| true)
+    }
+
+    /// Paint the scene but copy only rows intersecting a damage span
+    /// into the framebuffer. An empty damage list (or one whose rects
+    /// are all empty) copies nothing. Row spans are fractional: a rect
+    /// from y=2.25 to 4.75 damages rows 2, 3, and 4.
+    pub fn render_damage(
+        &mut self,
+        items: &[DisplayItem],
+        interner: &Interner,
+        damage: &[Rect],
+    ) -> bool {
+        let height = self.h;
+        self.paint_strips(items, interner, |row| {
+            damage.iter().filter(|r| !r.is_empty()).any(|r| {
+                let y0 = r.y.max(0.0) as u32;
+                // Ceiling row without libm (no_std has no f32::ceil).
+                let bottom = r.bottom().max(0.0);
+                let truncated = bottom as u32;
+                let y1 = if (truncated as f32) < bottom {
+                    truncated + 1
+                } else {
+                    truncated
+                }
+                .min(height);
+                y0 <= row && row < y1
+            })
+        })
+    }
+
+    fn paint_strips(
+        &mut self,
+        items: &[DisplayItem],
+        interner: &Interner,
+        mut keep_row: impl FnMut(u32) -> bool,
+    ) -> bool {
         let Self {
             fb,
             scratch,
@@ -81,7 +119,13 @@ impl<'a> FixedSurface<'a> {
         let fb = &mut **fb;
         CpuRenderer::render_strips(*w, *h, *clear, items, interner, scratch, |first, strip| {
             let start = first as usize * stride;
-            fb[start..start + strip.len()].copy_from_slice(strip);
+            for (i, strip_row) in strip.chunks(stride).enumerate() {
+                let row = first + i as u32;
+                if keep_row(row) {
+                    let at = start + i * stride;
+                    fb[at..at + strip_row.len()].copy_from_slice(strip_row);
+                }
+            }
         })
     }
 }
@@ -199,9 +243,14 @@ impl<'a, T: Copy, const N: usize> IRUIBackend for BareMetalDevice<'a, T, N> {
     type Input = T;
 
     fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), Self::Error> {
-        // Strip rendering repaints the whole frame; damage_rects are
-        // accepted and ignored until damage-scoped strips land.
-        self.surface.render(frame.items, frame.interner);
+        // Empty damage means "paint the whole frame" (core convention);
+        // otherwise only rows intersecting the damage are copied.
+        if frame.damage_rects.is_empty() {
+            self.surface.render(frame.items, frame.interner);
+        } else {
+            self.surface
+                .render_damage(frame.items, frame.interner, frame.damage_rects);
+        }
         Ok(())
     }
 
@@ -299,6 +348,88 @@ mod tests {
         assert_eq!(q.pop(), Some(4));
         assert_eq!(q.pop(), None);
         assert!(q.is_empty());
+    }
+
+    fn fill(color: Color) -> Vec<DisplayItem> {
+        vec![DisplayItem::Rect {
+            rect: Rect::new(0.0, 0.0, 40.0, 20.0),
+            color,
+            radius: 0.0,
+            border: None,
+        }]
+    }
+
+    fn filled_surface<'a>(fb: &'a mut [u32], scratch: &'a mut [u32]) -> FixedSurface<'a> {
+        FixedSurface::new(40, 20, Color::BLACK, fb, scratch).unwrap()
+    }
+
+    #[test]
+    fn damage_repaint_preserves_untouched_rows() {
+        let inr = Interner::new();
+        let mut fb = [0u32; 40 * 20];
+        let mut scratch = [0u32; 40 * 3];
+        let mut surface = filled_surface(&mut fb, &mut scratch);
+        assert!(surface.render(&fill(Color::rgb(200, 30, 30)), &inr));
+        let budget = surface.ram_bytes();
+
+        assert!(surface.render_damage(
+            &fill(Color::rgb(30, 30, 200)),
+            &inr,
+            &[Rect::new(0.0, 0.0, 40.0, 10.0)],
+        ));
+        assert_eq!(
+            surface.ram_bytes(),
+            budget,
+            "damage render allocates nothing"
+        );
+        assert_eq!(
+            surface.framebuffer()[5 * 40 + 2],
+            Color::rgb(30, 30, 200).to_argb(),
+            "damaged rows repainted"
+        );
+        assert_eq!(
+            surface.framebuffer()[15 * 40 + 2],
+            Color::rgb(200, 30, 30).to_argb(),
+            "untouched rows preserved"
+        );
+
+        // Empty damage copies nothing.
+        assert!(surface.render_damage(&fill(Color::rgb(1, 2, 3)), &inr, &[]));
+        assert_eq!(
+            surface.framebuffer()[5 * 40 + 2],
+            Color::rgb(30, 30, 200).to_argb()
+        );
+    }
+
+    #[test]
+    fn fractional_damage_covers_touched_rows_only() {
+        let inr = Interner::new();
+        let mut fb = [0u32; 40 * 20];
+        let mut scratch = [0u32; 40 * 3];
+        let mut surface = filled_surface(&mut fb, &mut scratch);
+        assert!(surface.render(&fill(Color::rgb(200, 30, 30)), &inr));
+        // y=2.25..4.75 touches rows 2, 3, and 4.
+        assert!(surface.render_damage(
+            &fill(Color::rgb(30, 30, 200)),
+            &inr,
+            &[Rect::new(0.0, 2.25, 40.0, 2.5)],
+        ));
+        let px = |row: usize| surface.framebuffer()[row * 40 + 2];
+        assert_eq!(
+            px(1),
+            Color::rgb(200, 30, 30).to_argb(),
+            "row above preserved"
+        );
+        assert_eq!(
+            px(3),
+            Color::rgb(30, 30, 200).to_argb(),
+            "touched row repainted"
+        );
+        assert_eq!(
+            px(5),
+            Color::rgb(200, 30, 30).to_argb(),
+            "row below preserved"
+        );
     }
 
     #[test]

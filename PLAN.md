@@ -35,8 +35,10 @@ caller-owned framebuffer and strip scratch, rendered through the core
 strip rasterizer — with exact RAM accounting (`ram_bytes()` reports the
 slice bytes plus the device state, nothing allocated), a bounded input
 ring queue that rejects (and counts) overflow instead of growing, and an
-`IRUIBackend` device draining that queue. Damage-scoped strip repaint and
-embedded-graphics/fontdue painting stay evaluations for later slices.
+`IRUIBackend` device draining that queue. Damage-scoped repaint copies
+only rows intersecting fractional damage spans into the framebuffer
+(untouched rows preserved, budget unchanged); embedded-graphics/fontdue
+painting stays an evaluation for later slices.
 
 Verification: host tests (strip output matches the owned `CpuRenderer`,
 queue bounds and wrap-around, exact budget bytes), plus
