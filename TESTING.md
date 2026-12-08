@@ -10,6 +10,11 @@ keyboard input, and accessibility queries through an app. When driving
 laid-out rectangle. [Integration tests](tests/integration.rs) show where to
 assert model state, scene output, and rendered pixels.
 
+Run `cargo test --locked --example gallery` to replay the workbench scenario.
+The tests use the same starting state as the native gallery and check focus
+and row edits across resize and reorder, rendered text size, the last
+interaction snapshot, and both spring and reduced-motion behavior.
+
 The [text damage fixtures](tests/text_damage.rs) compare incremental
 painting against an independent full redraw. Use `--features shaped-text`
 to include installed fonts. The ignored timing test measures scene

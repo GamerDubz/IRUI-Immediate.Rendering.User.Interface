@@ -109,17 +109,23 @@ For projects upgrading from Fusion UI, see the [migration notes](CHANGELOG.md#br
 
 [PERF.md](PERF.md) records the workloads, measurements and comparison limits.
 
-## Component gallery
+## Component workbench
 
 Run `cargo run --locked --features window,clipboard --example gallery` for a
 native preview with **Copy Rust snippets**. If the clipboard is unavailable,
 copy the snippets from the [example source](examples/gallery.rs). For a headless
 preview, run `cargo run --locked --example gallery` to write `target/gallery.ppm`.
+Add `accesskit-winit` to the windowed features to try native assistive technology.
 
-The gallery shows focusable inputs, a disabled-to-enabled Save button, and a
-100,000-row list that builds only the four visible editors. Wheel over the list
-or focus a row and press Page Up/Down. Edit an item, then swap rows: the note
-and keyboard focus follow its stable ID. See the [virtual list guide](GUIDE.md#4-widgets--virtual-lists--examplesdashboardrs).
+The workbench previews a 100,000-row list that builds four editors at a time.
+Try **Wide**, **Narrow**, and **Large text**. Edit a row and swap row pairs to
+see the edit and keyboard focus follow the row. Wheel over the list or focus
+a row and press Page Up/Down. **Reset scenario** restores the starting state.
+
+**Move marker** runs a spring. **Reduce motion** makes it snap to the same
+position. The **Last interaction** panel reports focus, CPU frame time,
+layout cache hits, and repaint area after input or a window resize.
+See the [virtual list guide](GUIDE.md#4-widgets--virtual-lists--examplesdashboardrs).
 The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/)
 without pulling egui into IRUI. The standalone [Fastframe comparison](compare-bench/fastframe-list/)
 measures fixed-viewport updates without adding a core dependency.
