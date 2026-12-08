@@ -94,7 +94,9 @@ diverges, consistent under step splitting; `Ui::motion` now steps with
 it at the same fixed 1/60 dt (measured agreement at steady rates).
 WGSL evaluation: the existing custom WGSL (1,671 B, 56 B/instance
 instanced SDF quads) now validates headlessly via naga in tests.
-XR evaluation remains open.
+XR evaluation: stereo-pair prototype over the offscreen seams
+(per-eye translated copies on CPU+GPU); session/pose/projection/3D path
+recorded as missing, no XR dependency adopted.
 
 ### Trigger-based work
 

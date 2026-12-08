@@ -1324,4 +1324,40 @@ mod tests {
             assert_eq!(&pixels, if items.is_empty() { &clear } else { &expected });
         }
     }
+
+    #[test]
+    fn xr_stereo_pair_translates_on_offscreen_gpu() {
+        // XR evaluation prototype (P3.6): per-eye translated copies of
+        // the same scene through the offscreen wgpu path. Skips without
+        // an adapter, like the other GPU tests.
+        let mut gpu = match WgpuRenderer::new_offscreen(200, 100) {
+            Ok(gpu) => gpu,
+            Err(err) if std::env::var_os("IRUI_REQUIRE_GPU").is_none() => {
+                eprintln!("Skipping XR stereo GPU test: {err}");
+                return;
+            }
+            Err(err) => panic!("GPU test requires an adapter: {err}"),
+        };
+        let interner = Interner::new();
+        let scene = [DisplayItem::Rect {
+            rect: Rect::new(90.0, 40.0, 20.0, 20.0),
+            color: Color::rgb(255, 0, 0),
+            radius: 0.0,
+            border: None,
+        }];
+        let mut red_span = |dx: f32| {
+            let items = translate_items(&scene, dx, 0.0);
+            gpu.draw(&[], &items, &interner);
+            let (_, _, pixels) = gpu.read_offscreen().unwrap();
+            // RGBA8 readback: red pixels on row 50, x = byte offset / 4.
+            (0..200)
+                .filter(|&x| {
+                    let at = (50 * 200 + x) * 4;
+                    pixels[at] > 250 && pixels[at + 1] < 6 && pixels[at + 2] < 6
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(red_span(-50.0), (40..60).collect::<Vec<_>>(), "left eye");
+        assert_eq!(red_span(50.0), (140..160).collect::<Vec<_>>(), "right eye");
+    }
 }

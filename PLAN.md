@@ -139,6 +139,22 @@ Verification: round-trip and CSS-reference-value tests in `geom.rs`
 (red/blue spec anchors, achromatic hue, hue wrap, alpha, parse rejects),
 plus the full `check.py` gates.
 
+### P3.6 — XR evaluation (slice 5)
+
+Scope: assess XR against the existing seams. Present today: offscreen
+wgpu rendering with readback (`WgpuRenderer::new_offscreen`), and the
+same scene driving CPU/GPU. Prototype: per-eye translated scene copies
+(`translate_items` in core) rendered as a stereo pair on both paths —
+proving eye-image production from the current pipeline. Missing for
+real XR, recorded not built: OpenXR session/swapchain ownership, pose
+input, per-eye perspective projection (the current WGSL is 2D
+clip-space from rects; a 3D path is a new shader/backend), and
+compositor/distortion. No XR dependency is adopted by this slice.
+
+Verification: core stereo-pair test (disparity between translated
+copies) in the main gates; GPU pair test in the renderer stage (skips
+without an adapter, as existing GPU tests do).
+
 ### P3.6 — WGSL evaluation (slice 4)
 
 Scope: the wgpu backend already ships custom WGSL (instanced SDF-rounded
