@@ -206,14 +206,16 @@ pub fn batch_into(items: &[DisplayItem], out: &mut Vec<Batch>) {
     }
 }
 
-/// Remove every item whose bounds miss `viewport`, returning how many
-/// were removed. Bounds are conservative (text estimates 400px wide), so
-/// nothing visible is ever dropped. For owned scenes (exporters,
+/// Remove geometry outside `viewport`, returning how many items were
+/// removed. Text is retained because ink can exceed estimated bounds.
+/// For owned scenes (exporters,
 /// bare-metal strips); the retained-scene pipeline must cull at build
 /// time instead, since batches and incremental ranges index into it.
 pub fn cull_to_viewport(items: &mut Vec<DisplayItem>, viewport: Rect) -> usize {
     let before = items.len();
-    items.retain(|item| !item.bounds().intersect(viewport).is_empty());
+    items.retain(|item| {
+        matches!(item, DisplayItem::Text(_)) || !item.bounds().intersect(viewport).is_empty()
+    });
     before - items.len()
 }
 
@@ -1291,9 +1293,9 @@ mod tests {
         let batches_before = batch(&items).len();
 
         let removed = cull_to_viewport(&mut items, viewport);
-        // Visible rects: cols 0..32, rows 0..20 = 640, plus the inside text.
-        assert_eq!(items.len(), 641, "removed={removed}");
-        assert_eq!(removed, 10_002 - 641);
+        // Visible rects: cols 0..32, rows 0..20 = 640. Keep both text items.
+        assert_eq!(items.len(), 642, "removed={removed}");
+        assert_eq!(removed, 10_002 - 642);
 
         let mut culled = CpuRenderer::new(320, 200, Color::BLACK);
         culled.render(&items, &interner, &damage);
@@ -1383,6 +1385,28 @@ mod tests {
             1
         );
         assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn viewport_culling_keeps_text_whose_ink_exceeds_the_estimated_bounds() {
+        let mut interner = Interner::new();
+        let text = interner.get_or_intern(&"A".repeat(80));
+        let mut items = vec![DisplayItem::Text(TextItem {
+            origin: Point::new(-430.0, 0.0),
+            text,
+            size: 14.0,
+            color: Color::WHITE,
+        })];
+        let viewport = Rect::new(0.0, 0.0, 40.0, 20.0);
+        let mut damage = Damage::default();
+        damage.add(viewport);
+        let mut reference = CpuRenderer::new(40, 20, Color::BLACK);
+        reference.render(&items, &interner, &damage);
+        assert!(reference.fb.contains(&Color::WHITE.to_argb()));
+        cull_to_viewport(&mut items, viewport);
+        let mut culled = CpuRenderer::new(40, 20, Color::BLACK);
+        culled.render(&items, &interner, &damage);
+        assert!(culled.fb == reference.fb, "culling erased visible text ink");
     }
 
     #[test]
