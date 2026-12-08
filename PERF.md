@@ -261,8 +261,11 @@ to run each Vello GPU test in a fresh process. The probe reports failure if
 any case fails or no tests are found. To select the Direct3D 12 backend,
 set `WGPU_BACKEND=dx12` in the calling shell. `WGPU_DX12_COMPILER` selects
 `auto` or `fxc`, and `WGPU_DEBUG` and `WGPU_VALIDATION` control validation.
-The **Windows Vello probe** workflow runs the same script on Server 2025
-and Server 2022 with the settings in its matrix.
+The **Windows Vello probe** runs the same script on Server 2022 for pull
+requests that change the probe. Manual runs can also select FXC or disable
+API debug and validation on Server 2025. Both Server 2025 settings reproduced
+access violations with Vello 0.12.1.
+[Hosted reproduction](https://github.com/GamerDubz/IRUI-ImmediateRenderingUserInterface/actions/runs/48002800249)
 
 Update this file only with numbers from a completed run, as ranges
 across repetitions, with the methodology column kept accurate.

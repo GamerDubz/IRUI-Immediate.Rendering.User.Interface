@@ -2,6 +2,15 @@ name: Windows Vello probe
 
 on:
   workflow_dispatch:
+    inputs:
+      probe_mode:
+        description: Direct3D 12 probe configuration
+        type: choice
+        default: auto-2022
+        options:
+          - auto-2022
+          - fxc-2025
+          - auto-no-debug-2025
   pull_request:
     paths:
       - '.github/workflows/windows-vello-probe.yml'
@@ -12,30 +21,14 @@ permissions:
 
 jobs:
   probe:
-    name: ${{ matrix.mode }}
-    runs-on: ${{ matrix.runner }}
+    name: Vello GPU probe (${{ inputs.probe_mode || 'auto-2022' }})
+    runs-on: ${{ (inputs.probe_mode == 'fxc-2025' || inputs.probe_mode == 'auto-no-debug-2025') && 'windows-2025' || 'windows-2022' }}
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - mode: FXC on 2025
-            runner: windows-2025
-            compiler: fxc
-            validation: '1'
-          - mode: Auto without API debug on 2025
-            runner: windows-2025
-            compiler: auto
-            validation: '0'
-          - mode: Auto on 2022
-            runner: windows-2022
-            compiler: auto
-            validation: '1'
     env:
       WGPU_BACKEND: dx12
-      WGPU_DX12_COMPILER: ${{ matrix.compiler }}
-      WGPU_DEBUG: ${{ matrix.validation }}
-      WGPU_VALIDATION: ${{ matrix.validation }}
+      WGPU_DX12_COMPILER: ${{ inputs.probe_mode == 'fxc-2025' && 'fxc' || 'auto' }}
+      WGPU_DEBUG: ${{ inputs.probe_mode == 'auto-no-debug-2025' && '0' || '1' }}
+      WGPU_VALIDATION: ${{ inputs.probe_mode == 'auto-no-debug-2025' && '0' || '1' }}
     steps:
       - uses: actions/checkout@v6
         with:
