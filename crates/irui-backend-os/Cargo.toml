@@ -11,7 +11,8 @@ windows = ["dep:windows"]
 
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.1.0" }
-irui-backend-web = { path = "../irui-backend-web", version = "0.1.0" }
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
