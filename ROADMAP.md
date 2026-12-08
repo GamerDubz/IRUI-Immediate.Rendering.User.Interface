@@ -113,8 +113,9 @@ recorded as missing, no XR dependency adopted.
   whole clusters); facade suite gated under it.
   LiveView DOM projection landed (consumer session over the wire
   protocol projecting to HTML) plus client→server event encoding
-  (click/input/toggle/slider/key wire round-trip); real transport
-  and C/Lua FFI evaluations remain trigger-based.
+  (click/input/toggle/slider/key wire round-trip) and patch
+  sequencing (wire v2 sequence numbers, session gap/replay detection);
+  real transport and C/Lua FFI evaluations remain trigger-based.
 
 Candidate crates need a compatibility, maintenance, and license check
 against the target. Keep the built-in solver, bitmap font and CPU renderer

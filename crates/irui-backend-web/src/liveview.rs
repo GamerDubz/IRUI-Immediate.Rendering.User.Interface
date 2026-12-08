@@ -14,11 +14,43 @@ use irui_core::core::Style;
 use irui_core::tree::{Kind, NodeSnapshot};
 
 use crate::{apply, DecodeError, Patch};
+use core::fmt;
 
-/// Stateful LiveView session: owns the consumer-side node map.
+/// Sequence/decode failures from applying a patch to a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveViewError {
+    Decode(DecodeError),
+    /// Sequenced patch arrived out of order (gap or replay); state
+    /// was left untouched.
+    SequenceMismatch {
+        expected: u64,
+        got: u64,
+    },
+}
+
+impl fmt::Display for LiveViewError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LiveViewError::Decode(e) => write!(f, "decode failed: {e}"),
+            LiveViewError::SequenceMismatch { expected, got } => {
+                write!(f, "patch sequence mismatch: expected {expected}, got {got}")
+            }
+        }
+    }
+}
+
+impl From<DecodeError> for LiveViewError {
+    fn from(e: DecodeError) -> Self {
+        LiveViewError::Decode(e)
+    }
+}
+
+/// Stateful LiveView session: owns the consumer-side node map and the
+/// next expected patch sequence number.
 #[derive(Debug, Default)]
 pub struct LiveView {
     state: BTreeMap<u64, NodeSnapshot>,
+    expected_seq: Option<u64>,
 }
 
 impl LiveView {
@@ -26,17 +58,35 @@ impl LiveView {
         Self::default()
     }
 
-    /// Decode one wire patch and apply it; returns the change count
-    /// (removes + upserts). Decode failures leave the state untouched.
-    pub fn apply_wire(&mut self, bytes: &[u8]) -> Result<usize, DecodeError> {
-        let patch = Patch::decode(bytes)?;
-        Ok(self.apply_patch(&patch))
+    /// The next sequence number this session will accept, once a
+    /// sequenced patch has established the baseline.
+    pub fn expected_sequence(&self) -> Option<u64> {
+        self.expected_seq
     }
 
-    pub fn apply_patch(&mut self, patch: &Patch) -> usize {
+    /// Decode one wire patch and apply it; returns the change count
+    /// (removes + upserts). Decode and sequence failures leave the
+    /// state untouched.
+    pub fn apply_wire(&mut self, bytes: &[u8]) -> Result<usize, LiveViewError> {
+        let patch = Patch::decode(bytes)?;
+        self.apply_patch(&patch)
+    }
+
+    /// Apply a decoded patch. Sequenced patches must arrive in order
+    /// (first one sets the baseline); unsequenced (v1) patches always
+    /// apply and do not affect sequencing.
+    pub fn apply_patch(&mut self, patch: &Patch) -> Result<usize, LiveViewError> {
+        if let Some(seq) = patch.seq {
+            if let Some(expected) = self.expected_seq {
+                if seq != expected {
+                    return Err(LiveViewError::SequenceMismatch { expected, got: seq });
+                }
+            }
+            self.expected_seq = Some(seq.wrapping_add(1));
+        }
         let changes = patch.removes.len() + patch.upserts.len();
         apply(&mut self.state, patch);
-        changes
+        Ok(changes)
     }
 
     pub fn state(&self) -> &BTreeMap<u64, NodeSnapshot> {
@@ -414,7 +464,7 @@ mod tests {
             ),
         ];
         let mut view = LiveView::new();
-        view.apply_patch(&diff(&[], &old, (300.0, 100.0)));
+        view.apply_patch(&diff(&[], &old, (300.0, 100.0))).unwrap();
         assert!(view.html().contains(">old</button>"), "{}", view.html());
 
         let mut new = old.clone();
@@ -446,11 +496,13 @@ mod tests {
         node.style = Style::default();
         let mut view = LiveView::new();
         view.apply_patch(&Patch {
+            seq: None,
             viewport: None,
             damage: Vec::new(),
             removes: Vec::new(),
             upserts: vec![node],
-        });
+        })
+        .unwrap();
         let html = view.html();
         assert!(!html.contains("<script>"), "unescaped tag leaked: {html}");
         assert!(
@@ -508,6 +560,59 @@ mod tests {
         assert!(
             html.contains("left:0px"),
             "absolute positioning emitted: {html}"
+        );
+    }
+
+    #[test]
+    fn sequenced_patches_enforce_order_and_reject_gaps_and_replays() {
+        let mut view = LiveView::new();
+        let seed = vec![snap(
+            1,
+            None,
+            Kind::Label,
+            "s0",
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+        )];
+        let frame = |text: &str, seq: u64| {
+            let mut next = seed.clone();
+            next[0].text = text.into();
+            diff(&seed, &next, (100.0, 100.0)).with_seq(seq)
+        };
+        // First sequenced patch sets the baseline.
+        view.apply_patch(&frame("s5", 5)).unwrap();
+        assert_eq!(view.expected_sequence(), Some(6));
+        assert!(view.html().contains("s5"));
+
+        // Gap: 7 before 6 — rejected, state untouched.
+        let before = view.html();
+        assert_eq!(
+            view.apply_patch(&frame("s7", 7)),
+            Err(LiveViewError::SequenceMismatch {
+                expected: 6,
+                got: 7
+            })
+        );
+        assert_eq!(view.html(), before);
+        assert_eq!(view.expected_sequence(), Some(6));
+
+        // In-order applies; replay of the same seq is rejected.
+        view.apply_patch(&frame("s6", 6)).unwrap();
+        assert_eq!(
+            view.apply_patch(&frame("s6-again", 6)),
+            Err(LiveViewError::SequenceMismatch {
+                expected: 7,
+                got: 6
+            })
+        );
+        assert!(view.html().contains("s6"));
+
+        // Wire path honours the same sequencing.
+        let wire = frame("s7", 7).encode();
+        view.apply_wire(&wire).unwrap();
+        assert!(view.html().contains("s7"));
+        assert!(
+            view.apply_wire(&wire).is_err(),
+            "replayed wire patch rejected"
         );
     }
 
@@ -574,7 +679,7 @@ mod tests {
             "s",
             Rect::new(0.0, 0.0, 10.0, 10.0),
         )];
-        view.apply_patch(&diff(&[], &seed, (100.0, 100.0)));
+        view.apply_patch(&diff(&[], &seed, (100.0, 100.0))).unwrap();
         let before = view.html();
         assert!(view.apply_wire(b"garbage").is_err());
         assert_eq!(view.html(), before);

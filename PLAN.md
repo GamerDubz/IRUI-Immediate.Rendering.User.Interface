@@ -278,7 +278,10 @@ rejected with state untouched) plus wasm/thumb `no_std` checks and the
 full `check.py` gates. Event slice: client→server `ClientEvent`s
 (click, text input value, checkbox toggle, slider value, discrete
 keys) with their own versioned wire format and round-trip/garbage
-tests — the inbound half of the LiveView loop.
+tests — the inbound half of the LiveView loop. Sequencing slice: wire
+v2 adds an optional per-patch sequence number (v1 still decodes,
+unsequenced); the `LiveView` session enforces monotonic application —
+gaps and replays are errors leaving state untouched.
 
 ## Milestones
 
