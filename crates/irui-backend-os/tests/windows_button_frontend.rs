@@ -4,7 +4,13 @@
 use irui_backend_os::{windows_host::Win32Host, Projector};
 use irui_core::{core::Size, tree::Kind};
 use irui_frontends::ui::{FrameInput, Program, TestHarness, Ui};
-use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, BM_CLICK};
+use windows::Win32::{
+    Foundation::{LPARAM, WPARAM},
+    UI::{
+        Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_SPACE},
+        WindowsAndMessaging::{SendMessageW, BM_CLICK, WM_KEYDOWN, WM_KEYUP},
+    },
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -29,7 +35,7 @@ impl Program for Form {
 }
 
 #[test]
-fn native_buttons_trigger_their_own_frontend_actions_once() {
+fn native_click_and_space_trigger_their_own_frontend_actions_once() {
     let mut app = TestHarness::<Form>::new(Vec::new(), Size::new(320.0, 200.0));
     let snapshot = app.app.arena_snapshot();
     let button_id = |text| {
@@ -46,16 +52,26 @@ fn native_buttons_trigger_their_own_frontend_actions_once() {
     let mut projector = Projector::new(host, (320.0, 200.0));
     projector.apply_snapshot(&snapshot);
 
-    // Queue both native clicks before either frontend frame. Reverse UI order
-    // so a bridge that reorders IDs cannot pass by accident.
-    for id in [cancel, save] {
-        let hwnd = projector
-            .host()
-            .hwnd_of(id)
-            .expect("projected Win32 button");
-        // These live HWNDs belong to this test's UI thread. BM_CLICK sends
-        // BN_CLICKED synchronously; this is not physical mouse input.
-        unsafe { SendMessageW(hwnd, BM_CLICK, None, None) };
+    // Use the native button's Space handler, then queue a programmatic
+    // click. Reverse UI order so a reordered queue cannot pass.
+    let cancel_hwnd = projector.host().hwnd_of(cancel).expect("Cancel HWND");
+    let save_hwnd = projector.host().hwnd_of(save).expect("Save HWND");
+    // Both live HWNDs belong to this test's UI thread. The messages
+    // exercise the controls, not the OS keyboard queue or Tab traversal.
+    unsafe {
+        let _ = SetFocus(Some(cancel_hwnd));
+        assert_eq!(GetFocus(), cancel_hwnd);
+        let space = Some(WPARAM(VK_SPACE.0.into()));
+        SendMessageW(cancel_hwnd, WM_KEYDOWN, space, Some(LPARAM(1)));
+        assert_eq!(projector.host().next_button_click(), None);
+        // Repeat count 1; previous and transition states set.
+        SendMessageW(
+            cancel_hwnd,
+            WM_KEYUP,
+            space,
+            Some(LPARAM(0xc000_0001u32 as isize)),
+        );
+        SendMessageW(save_hwnd, BM_CLICK, None, None);
     }
     assert!(app.app.model.is_empty());
 
