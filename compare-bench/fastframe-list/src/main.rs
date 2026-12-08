@@ -49,7 +49,24 @@ fn sample(steps: usize, mut draw: impl FnMut(usize, bool)) -> (f64, f64) {
     (timings[steps / 2], timings[(steps * 95).div_ceil(100) - 1])
 }
 
+// Callgrind toggles collection on this scope only: no setup, checks of
+// viewport bounds, warm-up, or per-frame clock reads.
+#[inline(never)]
+fn count_frames(mut draw: impl FnMut(usize, bool)) {
+    for step in 0..STEPS {
+        draw(first_row(step), false);
+    }
+}
+
 fn main() {
+    let mode = std::env::args().nth(1);
+    assert!(
+        matches!(
+            mode.as_deref(),
+            None | Some("--count-irui" | "--count-fastframe")
+        ),
+        "expected --count-irui, --count-fastframe, or no argument"
+    );
     let mut app = irui::App::<List>::new(Model::default(), irui::Size::new(WIDTH, VIEW_H));
     // App paints a CPU framebuffer even when GPU draw is a no-op.
     // Disable only raster output, not the nonzero layout viewport.
@@ -108,13 +125,22 @@ fn main() {
         std::hint::black_box(output.shapes);
     };
 
-    println!("100k rows, {VISIBLE} visible, {STEPS} changed frames per sample (microseconds)");
     sample(128, &mut irui);
     sample(128, &mut fastframe);
     for step in 0..STEPS {
         irui(first_row(step), true);
         fastframe(first_row(step), true);
     }
+    if let Some(mode) = mode.as_deref() {
+        if mode == "--count-irui" {
+            count_frames(&mut irui);
+        } else {
+            count_frames(&mut fastframe);
+        }
+        println!("{mode}: {STEPS} frames, {VISIBLE} visible rows per frame");
+        return;
+    }
+    println!("100k rows, {VISIBLE} visible, {STEPS} changed frames per sample (microseconds)");
     for trial in 0..6 {
         let (i, f) = if trial % 2 == 0 {
             (sample(STEPS, &mut irui), sample(STEPS, &mut fastframe))
