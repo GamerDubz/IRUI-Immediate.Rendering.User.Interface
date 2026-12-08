@@ -67,8 +67,8 @@ First slice: dependency-free HTML-subset parser + inline-style mapping
 into the arena (feature `html`); Stylo/Lightning CSS deferred with the
 evaluation recorded in PLAN.md. Stylesheet slice: `<style>` blocks with
 tag/class/id cascade into inline precedence; combinators, specificity,
-color/font-size inheritance, and compound selectors (`div.hot`, `.a.b`)
-landed next (no external sheets).
+color/font-size inheritance, compound selectors (`div.hot`, `.a.b`),
+and external sheets via an app loader hook landed next.
 
 ### P3.5 — Constraint solver and embedded CAD/docking
 

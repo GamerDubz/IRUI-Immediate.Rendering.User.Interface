@@ -8,7 +8,8 @@
 //! containers, button, input (text + checkbox), img, h1–h6, br, hr, text
 //! with entities, and inline `style` for width, height, background,
 //! color, flex-direction, gap, padding, margin, font-size. `<style>`
-//! blocks add rules with tag/class/id/universal simple selectors,
+//! blocks (and `<link rel="stylesheet">` via an app-supplied loader on
+//! [`HtmlState`]) add rules with tag/class/id/universal simple selectors,
 //! descendant and child combinators, `(ids, classes, tags)` specificity
 //! cascade into inline precedence, and inherited color/font-size.
 //! Unknown tags render as transparent containers over their children.
@@ -509,13 +510,22 @@ fn parse_css(css: &str) -> Vec<CssRule> {
     rules
 }
 
-fn collect_stylesheets(nodes: &[HtmlNode], out: &mut Vec<CssRule>) {
+fn collect_stylesheets(nodes: &[HtmlNode], out: &mut Vec<CssRule>, state: &mut HtmlState) {
     for node in nodes {
         if let HtmlNode::Element(element) = node {
             if element.tag == "style" {
                 out.extend(parse_css(&element.text_content()));
+            } else if element.tag == "link"
+                && element.attr("rel").is_some_and(|rel| {
+                    rel.split_whitespace()
+                        .any(|t| t.eq_ignore_ascii_case("stylesheet"))
+                })
+            {
+                if let Some(href) = element.attr("href") {
+                    out.extend(state.load_stylesheet(href));
+                }
             }
-            collect_stylesheets(&element.children, out);
+            collect_stylesheets(&element.children, out, state);
         }
     }
 }
@@ -654,13 +664,17 @@ fn style_from(
     style
 }
 
+type StylesheetLoader = Box<dyn Fn(&str) -> Option<String>>;
+
 /// Interactive state owned by the app across frames, keyed by structural
 /// path (`"0/2"` = third child of the first root node).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct HtmlState {
     inputs: FastMap<String, String>,
     checks: FastMap<String, bool>,
     clicks: Vec<String>,
+    stylesheet_loader: Option<StylesheetLoader>,
+    sheet_cache: FastMap<String, Vec<CssRule>>,
 }
 
 impl HtmlState {
@@ -671,10 +685,37 @@ impl HtmlState {
     /// Render the tree into `ui`. Button activations from this frame are
     /// collected; read them with [`take_clicks`](HtmlState::take_clicks)
     /// after the frame.
+    /// Install the external-stylesheet loader: given an `href` from
+    /// `<link rel="stylesheet">`, return the CSS text (or `None` to
+    /// skip). Results are parsed once and cached per href; the frontend
+    /// itself performs no IO.
+    pub fn set_stylesheet_loader(&mut self, loader: impl Fn(&str) -> Option<String> + 'static) {
+        self.stylesheet_loader = Some(Box::new(loader));
+    }
+
+    /// Drop cached external stylesheets (next render re-loads them).
+    pub fn clear_stylesheet_cache(&mut self) {
+        self.sheet_cache.clear();
+    }
+
+    fn load_stylesheet(&mut self, href: &str) -> Vec<CssRule> {
+        if let Some(cached) = self.sheet_cache.get(href) {
+            return cached.clone();
+        }
+        let rules = self
+            .stylesheet_loader
+            .as_ref()
+            .and_then(|load| load(href))
+            .map(|css| parse_css(&css))
+            .unwrap_or_default();
+        self.sheet_cache.insert(href.to_owned(), rules.clone());
+        rules
+    }
+
     pub fn render<M>(&mut self, ui: &mut Ui<'_, M>, nodes: &[HtmlNode]) {
         self.clicks.clear();
         let mut rules = Vec::new();
-        collect_stylesheets(nodes, &mut rules);
+        collect_stylesheets(nodes, &mut rules, self);
         let root_style = Style::default();
         let mut ancestors = Vec::new();
         render_nodes(ui, self, nodes, "", &rules, &mut ancestors, &root_style);
@@ -742,7 +783,7 @@ fn render_element<'a, M>(
     ancestors: &mut Vec<&'a Element>,
     parent_style: &Style,
 ) {
-    if element.tag == "style" {
+    if element.tag == "style" || element.tag == "link" {
         return;
     }
     let style = style_from(element, rules, ancestors, parent_style);
@@ -1082,6 +1123,81 @@ mod tests {
         let host = host_of(&app, "t");
         assert_eq!(host.style.fg, Color::from_hex(0xff0000));
         assert_eq!(host.style.bg, Some(Color::from_hex(0x222222)));
+    }
+
+    fn harness_with_loader(
+        html: &str,
+        sheets: &[(&str, &str)],
+        calls: std::rc::Rc<std::cell::Cell<usize>>,
+    ) -> TestHarness<Page> {
+        let mut state = HtmlState::new();
+        let owned: Vec<(String, String)> = sheets
+            .iter()
+            .map(|(h, css)| (h.to_string(), css.to_string()))
+            .collect();
+        state.set_stylesheet_loader(move |href| {
+            calls.set(calls.get() + 1);
+            owned
+                .iter()
+                .find(|(h, _)| h == href)
+                .map(|(_, css)| css.clone())
+        });
+        TestHarness::<Page>::new(
+            Model {
+                state,
+                nodes: parse(html).unwrap(),
+            },
+            Size::new(320.0, 200.0),
+        )
+    }
+
+    #[test]
+    fn external_stylesheet_loads_cascades_and_caches() {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let mut app = harness_with_loader(
+            r#"<link rel="stylesheet" href="a.css"><style>div { background: #00ff00; }</style><div>x</div>"#,
+            &[("a.css", "div { color: #ff0000; }")],
+            calls.clone(),
+        );
+        let host = host_of(&app, "x");
+        assert_eq!(
+            host.style.fg,
+            Color::from_hex(0xff0000),
+            "linked sheet applied"
+        );
+        assert_eq!(
+            host.style.bg,
+            Some(Color::from_hex(0x00ff00)),
+            "style block applied too"
+        );
+        assert_eq!(calls.get(), 1, "loader called once");
+
+        app.frame(&FrameInput::default());
+        assert_eq!(calls.get(), 1, "second frame served from cache");
+
+        app.app.model.state.clear_stylesheet_cache();
+        app.frame(&FrameInput::default());
+        assert_eq!(calls.get(), 2, "cache clear reloads");
+    }
+
+    #[test]
+    fn non_stylesheet_links_and_missing_loader_are_ignored() {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let app = harness_with_loader(
+            r#"<link rel="icon" href="favicon.ico"><link rel="stylesheet" href="missing.css"><div>x</div>"#,
+            &[("other.css", "div { color: #ff0000; }")],
+            calls.clone(),
+        );
+        assert_eq!(
+            calls.get(),
+            1,
+            "only the stylesheet link reaches the loader"
+        );
+        assert_ne!(host_of(&app, "x").style.fg, Color::from_hex(0xff0000));
+
+        // No loader installed at all: link is skipped silently.
+        let plain = harness(r#"<link rel="stylesheet" href="a.css"><div>x</div>"#);
+        assert_ne!(host_of(&plain, "x").style.fg, Color::from_hex(0xff0000));
     }
 
     #[test]
