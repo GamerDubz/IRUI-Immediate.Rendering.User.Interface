@@ -22,4 +22,16 @@ jobs:
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown,thumbv7em-none-eabi
       - name: Verify native button delivery on Windows
         run: cargo +stable-x86_64-pc-windows-msvc test --locked -p irui-backend-os --features windows
-      - run: python scripts/check.py
+      - run: python scripts/check.py --separate-gpu-job
+
+  gpu:
+    name: Windows GPU tests (Server 2022)
+    runs-on: windows-2022
+    env:
+      IRUI_REQUIRE_GPU: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p irui-backend-gpu --all-features -- --test-threads=1
