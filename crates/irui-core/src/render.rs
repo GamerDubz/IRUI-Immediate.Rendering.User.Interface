@@ -234,8 +234,8 @@ impl GpuDevice for NullGpu {
 
 // ---------------------------------------------------------------- CPU rasterizer
 
-pub struct CpuRenderer {
-    pub fb: Vec<u32>,
+pub struct CpuRenderer<B = Vec<u32>> {
+    pub fb: B,
     pub w: u32,
     pub h: u32,
     pub clear: Color,
@@ -253,6 +253,58 @@ impl CpuRenderer {
             items_painted: 0,
         }
     }
+    /// Render a fresh frame into a reusable, tightly packed ARGB strip.
+    ///
+    /// Scratch must hold an integral, nonzero number of rows of `w` pixels.
+    /// The callback receives the starting row and exactly the pixels for each
+    /// strip, including a shorter final strip. This uses the bitmap font and
+    /// paints the entire scene; it does not preserve a retained framebuffer.
+    /// Returns `false` for invalid dimensions or scratch, without emitting.
+    pub fn render_strips(
+        w: u32,
+        h: u32,
+        clear: Color,
+        items: &[DisplayItem],
+        interner: &Interner,
+        scratch: &mut [u32],
+        mut emit: impl FnMut(u32, &[u32]),
+    ) -> bool {
+        // Every integral strip boundary must be exact in raster coordinates.
+        if w == 0 || h == 0 || w > (1 << 24) || h > (1 << 24) || w.checked_mul(h).is_none() {
+            return false;
+        }
+        let (Ok(stride), Ok(height)) = (usize::try_from(w), usize::try_from(h)) else {
+            return false;
+        };
+        if scratch.is_empty() || !scratch.len().is_multiple_of(stride) {
+            return false;
+        }
+        let max_rows = (scratch.len() / stride).min(height) as u32;
+        let mut first = 0;
+        while first < h {
+            let rows = max_rows.min(h - first);
+            let pixels = &mut scratch[..rows as usize * stride];
+            // A fresh owned framebuffer starts with clear's RGB even when
+            // its alpha is zero; no previous strip pixels may leak through.
+            if clear.a != 255 {
+                pixels.fill(clear.to_argb());
+            }
+            let mut strip = CpuRenderer {
+                fb: pixels,
+                w,
+                h,
+                clear,
+                pixels_written: 0,
+                items_painted: 0,
+            };
+            let clip = Rect::new(0.0, first as f32, w as f32, rows as f32);
+            strip.render_rects_at::<true>(items, interner, &[clip], None, None, first);
+            emit(first, strip.fb);
+            first += rows;
+        }
+        true
+    }
+
     pub fn resize(&mut self, w: u32, h: u32) {
         if w == self.w && h == self.h {
             return;
@@ -262,8 +314,39 @@ impl CpuRenderer {
         self.fb.clear();
         self.fb.resize((w * h) as usize, self.clear.to_argb());
     }
+}
+
+impl<'a> CpuRenderer<&'a mut [u32]> {
+    /// Borrow a tightly packed ARGB buffer without allocating or clearing it.
+    /// The first frame must cover the whole surface unless the caller already
+    /// holds its prior pixels. A fixed surface cannot be resized.
+    pub fn from_pixels(w: u32, h: u32, clear: Color, fb: &'a mut [u32]) -> Option<Self> {
+        if w > i32::MAX as u32 || h > i32::MAX as u32 || fb.len() != w.checked_mul(h)? as usize {
+            return None;
+        }
+        Some(Self {
+            fb,
+            w,
+            h,
+            clear,
+            pixels_written: 0,
+            items_painted: 0,
+        })
+    }
+}
+
+#[inline(always)]
+fn strip_row<const STRIP: bool>(row: usize, first_row: u32) -> usize {
+    if STRIP {
+        row - first_row as usize
+    } else {
+        row
+    }
+}
+
+impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
     pub fn pixel(&self, x: u32, y: u32) -> Color {
-        Color::from_argb(self.fb[(y * self.w + x) as usize])
+        Color::from_argb(self.fb.as_ref()[(y * self.w + x) as usize])
     }
     #[inline(always)]
     fn blend(dst: u32, src: Color) -> u32 {
@@ -284,7 +367,20 @@ impl CpuRenderer {
         0xff00_0000 | (r << 16) | (g << 8) | b
     }
 
+    #[cfg(test)]
     fn fill(&mut self, rect: Rect, color: Color, radius: f32, border: Option<Color>, clip: Rect) {
+        self.fill_at::<false>(rect, color, radius, border, clip, 0);
+    }
+
+    fn fill_at<const STRIP: bool>(
+        &mut self,
+        rect: Rect,
+        color: Color,
+        radius: f32,
+        border: Option<Color>,
+        clip: Rect,
+        first_row: u32,
+    ) {
         let r = rect.intersect(clip);
         if r.is_empty() || color.a == 0 {
             return;
@@ -300,8 +396,8 @@ impl CpuRenderer {
         if radius <= 0.0 && border.is_none() && color.a == 255 {
             let value = color.to_argb();
             for y in y0 as usize..y1 as usize {
-                let row = y * stride;
-                self.fb[row + x0 as usize..row + x1 as usize].fill(value);
+                let row = strip_row::<STRIP>(y, first_row) * stride;
+                self.fb.as_mut()[row + x0 as usize..row + x1 as usize].fill(value);
             }
             self.pixels_written += (x1 - x0) as u64 * (y1 - y0) as u64;
             return;
@@ -312,8 +408,8 @@ impl CpuRenderer {
             if rad <= 0.0 {
                 let value = color.to_argb();
                 for y in y0 as usize..y1 as usize {
-                    let row = y * stride;
-                    self.fb[row + x0 as usize..row + x1 as usize].fill(value);
+                    let row = strip_row::<STRIP>(y, first_row) * stride;
+                    self.fb.as_mut()[row + x0 as usize..row + x1 as usize].fill(value);
                 }
                 self.pixels_written += (x1 - x0) as u64 * (y1 - y0) as u64;
                 return;
@@ -373,8 +469,8 @@ impl CpuRenderer {
                     sx1 -= 1;
                 }
                 if sx0 < sx1 {
-                    let row = y as usize * stride;
-                    self.fb[row + sx0 as usize..row + sx1 as usize].fill(value);
+                    let row = strip_row::<STRIP>(y as usize, first_row) * stride;
+                    self.fb.as_mut()[row + sx0 as usize..row + sx1 as usize].fill(value);
                     written += (sx1 - sx0) as u64;
                 }
             }
@@ -386,14 +482,19 @@ impl CpuRenderer {
                 if radius > 0.0 && !rounded_contains(rect, radius, x as f32 + 0.5, y as f32 + 0.5) {
                     continue;
                 }
-                let idx = (y as u32 * self.w + x as u32) as usize;
+                let idx = if STRIP {
+                    (y as usize - first_row as usize) * stride + x as usize
+                } else {
+                    (y as u32 * self.w + x as u32) as usize
+                };
                 let is_border = border.is_some()
                     && (x as f32 - rect.x < 1.0
                         || rect.right() - (x as f32 + 1.0) < 1.0
                         || y as f32 - rect.y < 1.0
                         || rect.bottom() - (y as f32 + 1.0) < 1.0);
                 let col = if is_border { border.unwrap() } else { color };
-                self.fb[idx] = Self::blend(self.fb[idx], col);
+                let p = &mut self.fb.as_mut()[idx];
+                *p = Self::blend(*p, col);
                 self.pixels_written += 1;
             }
         }
@@ -423,13 +524,36 @@ impl CpuRenderer {
         sys: Option<&dyn TextSystem>,
         chunk_y: Option<&[(f32, f32)]>,
     ) {
+        self.render_rects(items, interner, &damage.rects, sys, chunk_y);
+    }
+
+    pub(crate) fn render_rects(
+        &mut self,
+        items: &[DisplayItem],
+        interner: &Interner,
+        damage: &[Rect],
+        sys: Option<&dyn TextSystem>,
+        chunk_y: Option<&[(f32, f32)]>,
+    ) {
+        self.render_rects_at::<false>(items, interner, damage, sys, chunk_y, 0);
+    }
+
+    fn render_rects_at<const STRIP: bool>(
+        &mut self,
+        items: &[DisplayItem],
+        interner: &Interner,
+        damage: &[Rect],
+        sys: Option<&dyn TextSystem>,
+        chunk_y: Option<&[(f32, f32)]>,
+        first_row: u32,
+    ) {
         if damage.is_empty() {
             return;
         }
         let fb_rect = Rect::new(0.0, 0.0, self.w as f32, self.h as f32);
         // Chunk bounds are only valid for bitmap text (shaped glyphs may overhang).
         let chunks = if sys.is_none() { chunk_y } else { None };
-        for &dr in &damage.rects {
+        for &dr in damage {
             let clip = dr.intersect(fb_rect);
             if clip.is_empty() {
                 continue;
@@ -481,7 +605,7 @@ impl CpuRenderer {
                 }
             }
             if !covered {
-                self.fill(clip, self.clear, 0.0, None, clip);
+                self.fill_at::<STRIP>(clip, self.clear, 0.0, None, clip, first_row);
             }
             if let Some(cy) = chunks {
                 for (ci, &(min_y, max_y)) in cy.iter().enumerate() {
@@ -491,24 +615,25 @@ impl CpuRenderer {
                     let start = ci * SCENE_CHUNK_SIZE;
                     let end = (start + SCENE_CHUNK_SIZE).min(items.len());
                     for item in &items[start..end] {
-                        self.paint_item(item, interner, clip, sys);
+                        self.paint_item::<STRIP>(item, interner, clip, sys, first_row);
                     }
                 }
             } else {
                 for item in items {
-                    self.paint_item(item, interner, clip, sys);
+                    self.paint_item::<STRIP>(item, interner, clip, sys, first_row);
                 }
             }
         }
     }
 
     #[inline]
-    fn paint_item(
+    fn paint_item<const STRIP: bool>(
         &mut self,
         item: &DisplayItem,
         interner: &Interner,
         clip: Rect,
         sys: Option<&dyn TextSystem>,
+        first_row: u32,
     ) {
         match item {
             DisplayItem::Rect {
@@ -521,7 +646,7 @@ impl CpuRenderer {
                     return;
                 }
                 self.items_painted += 1;
-                self.fill(*rect, *color, *radius, *border, clip);
+                self.fill_at::<STRIP>(*rect, *color, *radius, *border, clip, first_row);
             }
             DisplayItem::Text(t) => {
                 if sys.is_none()
@@ -533,7 +658,7 @@ impl CpuRenderer {
                     return;
                 }
                 self.items_painted += 1;
-                self.draw_text(t, interner, clip, sys);
+                self.draw_text::<STRIP>(t, interner, clip, sys, first_row);
             }
             DisplayItem::Image { rect, path, radius } => {
                 if rect.intersect(clip).is_empty() {
@@ -547,23 +672,25 @@ impl CpuRenderer {
                     60 + ((h >> 8) % 140) as u8,
                     60 + ((h >> 16) % 140) as u8,
                 );
-                self.fill(
+                self.fill_at::<STRIP>(
                     *rect,
                     tint,
                     *radius,
                     Some(Color::WHITE.with_alpha(80)),
                     clip,
+                    first_row,
                 );
             }
         }
     }
 
-    fn draw_text(
+    fn draw_text<const STRIP: bool>(
         &mut self,
         t: &TextItem,
         interner: &Interner,
         clip: Rect,
         sys: Option<&dyn TextSystem>,
+        first_row: u32,
     ) {
         // With a shaping backend installed, glyphs are real rasterized coverage
         // (cosmic-text/swash). Otherwise the built-in 5x7 bitmap font is used;
@@ -645,9 +772,9 @@ impl CpuRenderer {
                             for (col, &(px0, px1)) in col_spans.iter().enumerate() {
                                 if bits & (1u8 << (4 - col)) != 0 && px0 < px1 {
                                     for py in py0 as usize..py1 as usize {
-                                        let off = py * stride;
+                                        let off = strip_row::<STRIP>(py, first_row) * stride;
                                         for px in px0..px1 {
-                                            self.fb[off + px] = value;
+                                            self.fb.as_mut()[off + px] = value;
                                         }
                                     }
                                     written += (px1 - px0) as u64 * (py1 - py0) as u64;
@@ -659,12 +786,13 @@ impl CpuRenderer {
                 } else {
                     let adv = char_advance(ch, t.size);
                     if x + adv > clip_l {
-                        self.fill(
+                        self.fill_at::<STRIP>(
                             Rect::new(x, t.origin.y + row_h, adv * 0.8, line_h - 2.0 * row_h),
                             t.color,
                             0.0,
                             Some(t.color),
                             clip,
+                            first_row,
                         );
                     }
                     x += adv;
@@ -697,14 +825,19 @@ impl CpuRenderer {
                             if ix < 0 || iy < 0 || ix >= self.w as i32 || iy >= self.h as i32 {
                                 continue;
                             }
-                            let idx = (iy as u32 * self.w + ix as u32) as usize;
+                            let idx = if STRIP {
+                                (iy as usize - first_row as usize) * self.w as usize + ix as usize
+                            } else {
+                                (iy as u32 * self.w + ix as u32) as usize
+                            };
                             let a = if t.color.a == 255 {
                                 a
                             } else {
                                 ((u16::from(a) * u16::from(t.color.a) + 127) / 255) as u8
                             };
                             let col = Color { a, ..t.color };
-                            self.fb[idx] = Self::blend(self.fb[idx], col);
+                            let p = &mut self.fb.as_mut()[idx];
+                            *p = Self::blend(*p, col);
                             self.pixels_written += 1;
                         }
                     }
@@ -719,7 +852,7 @@ impl CpuRenderer {
                 for (row, &bits) in glyph.iter().enumerate() {
                     for col in 0..5 {
                         if bits & (1u8 << (4 - col)) != 0 {
-                            self.fill(
+                            self.fill_at::<STRIP>(
                                 Rect::new(
                                     x + col as f32 * cell_w,
                                     t.origin.y + row as f32 * row_h,
@@ -730,17 +863,19 @@ impl CpuRenderer {
                                 0.0,
                                 None,
                                 clip,
+                                first_row,
                             );
                         }
                     }
                 }
             } else if ch != ' ' {
-                self.fill(
+                self.fill_at::<STRIP>(
                     Rect::new(x, t.origin.y + row_h, adv * 0.8, line_h - 2.0 * row_h),
                     t.color,
                     0.0,
                     Some(t.color),
                     clip,
+                    first_row,
                 );
             }
             x += adv;
@@ -756,7 +891,7 @@ impl CpuRenderer {
         for y in 0..self.h {
             row.clear();
             for x in 0..self.w {
-                let c = Color::from_argb(self.fb[(y * self.w + x) as usize]);
+                let c = Color::from_argb(self.fb.as_ref()[(y * self.w + x) as usize]);
                 row.extend_from_slice(&[c.r, c.g, c.b]);
             }
             f.write_all(&row)?;
@@ -1074,6 +1209,116 @@ mod tests {
     }
 
     #[test]
+    fn strips_match_full_fresh_raster_across_boundaries() {
+        const W: u32 = 50;
+        const H: u32 = 27;
+        let mut interner = Interner::new();
+        let label = interner.get_or_intern("A界 Z");
+        let rtl = interner.get_or_intern("שלום a");
+        let image = interner.get_or_intern("fixture");
+        let items = [
+            DisplayItem::Rect {
+                rect: Rect::new(0.0, 4.0, W as f32, 8.0),
+                color: Color::WHITE,
+                radius: 0.0,
+                border: None,
+            },
+            DisplayItem::Rect {
+                rect: Rect::new(-1.25, 5.75, 31.5, 19.5),
+                color: Color::rgb(100, 120, 45),
+                radius: 5.75,
+                border: None,
+            },
+            DisplayItem::Rect {
+                rect: Rect::new(2.5, -1.25, 25.75, 13.5),
+                color: Color::rgba(240, 60, 90, 125),
+                radius: 3.0,
+                border: Some(Color::rgba(30, 120, 240, 80)),
+            },
+            DisplayItem::Rect {
+                rect: Rect::new(5.25, 0.5, 21.75, 24.25),
+                color: Color::rgba(20, 235, 50, 200),
+                radius: 0.0,
+                border: None,
+            },
+            DisplayItem::Text(TextItem {
+                origin: Point::new(3.25, 2.75),
+                text: label,
+                size: 14.0,
+                color: Color::BLACK,
+            }),
+            DisplayItem::Text(TextItem {
+                origin: Point::new(1.25, 11.25),
+                text: rtl,
+                size: 10.0,
+                color: Color::rgba(200, 240, 20, 170),
+            }),
+            DisplayItem::Image {
+                rect: Rect::new(29.25, 6.75, 24.0, 22.0),
+                path: image,
+                radius: 2.5,
+            },
+        ];
+        let clip = Rect::new(0.0, 0.0, W as f32, H as f32);
+        for clear in [
+            Color::BLACK,
+            Color::rgba(25, 23, 81, 0),
+            Color::rgba(50, 17, 90, 91),
+        ] {
+            let mut full = CpuRenderer::new(W, H, clear);
+            full.render_rects(&items, &interner, &[clip], None, None);
+            for strip_rows in [1, 3, 4, 8, 16, 32] {
+                let mut next = 0;
+                let pixels = W as usize * strip_rows;
+                let mut scratch = vec![0x55aa33ee; pixels + 1];
+                assert!(CpuRenderer::render_strips(
+                    W,
+                    H,
+                    clear,
+                    &items,
+                    &interner,
+                    &mut scratch[..pixels],
+                    |first, strip| {
+                        assert_eq!(first, next);
+                        let start = (first * W) as usize;
+                        assert_eq!(
+                            strip.len(),
+                            W as usize * strip_rows.min((H - first) as usize)
+                        );
+                        assert_eq!(strip, &full.fb[start..start + strip.len()]);
+                        next += (strip.len() / W as usize) as u32;
+                    }
+                ));
+                assert_eq!(next, H);
+                assert_eq!(scratch[pixels], 0x55aa33ee);
+            }
+        }
+    }
+
+    #[test]
+    fn strips_reject_invalid_dimensions_and_partial_scratch_rows() {
+        for (w, h, len) in [
+            (0, 2, 4),
+            (2, 0, 4),
+            (2, 2, 0),
+            (3, 2, 4),
+            (65_536, 65_536, 4),
+        ] {
+            let mut scratch = [0; 4];
+            assert!(!CpuRenderer::render_strips(
+                w,
+                h,
+                Color::BLACK,
+                &[],
+                &Interner::new(),
+                &mut scratch[..len],
+                |_, _| panic!("invalid input emitted a strip"),
+            ));
+            assert_eq!(scratch, [0; 4]);
+        }
+    }
+
+    #[test]
     fn damage_repaint_leaves_undamaged_pixels_alone() {
         let mut r = CpuRenderer::new(20, 20, Color::BLACK);
         let mut inr = Interner::new();
@@ -1167,9 +1412,9 @@ mod tests {
             color: Color::WHITE,
         };
         let mut full = CpuRenderer::new(650, 35, Color::BLACK);
-        full.draw_text(&text, &inr, Rect::new(0.0, 0.0, 650.0, 35.0), None);
+        full.draw_text::<false>(&text, &inr, Rect::new(0.0, 0.0, 650.0, 35.0), None, 0);
         let mut clipped = CpuRenderer::new(650, 35, Color::BLACK);
-        clipped.draw_text(&text, &inr, Rect::new(585.0, 22.0, 20.0, 2.0), None);
+        clipped.draw_text::<false>(&text, &inr, Rect::new(585.0, 22.0, 20.0, 2.0), None, 0);
         assert!(clipped.pixels_written > 0);
         for y in 22..24 {
             for x in 585..605 {
@@ -1177,7 +1422,7 @@ mod tests {
             }
         }
         let n = clipped.pixels_written;
-        clipped.draw_text(&text, &inr, Rect::new(585.0, 25.0, 20.0, 2.0), None);
+        clipped.draw_text::<false>(&text, &inr, Rect::new(585.0, 25.0, 20.0, 2.0), None, 0);
         assert_eq!(clipped.pixels_written, n);
     }
 

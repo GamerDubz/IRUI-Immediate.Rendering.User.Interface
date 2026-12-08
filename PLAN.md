@@ -9,9 +9,11 @@ and Win32 host. The host passed a real-window create, update-in-place, and
 remove check. The Web patch protocol and its round-trip tests changed in the
 same slice to carry control values and checked state.
 
-Remaining scope is the native event back-channel, IME and menus, and the
-AppKit/UIKit and GTK hosts. Verify event delivery through `FrameInput` and
-exercise each host on its own platform before closing P3.2.
+The Win32 host now exposes button and checkbox activations, Tab traversal,
+bound EDIT changes, menu commands, and native focus by node ID. Win32 owns
+text composition. Physical IME and assistive technology checks, plus the
+AppKit/UIKit and GTK hosts, remain open. Exercise each host on its own
+platform before closing P3.2.
 
 ## Milestones
 

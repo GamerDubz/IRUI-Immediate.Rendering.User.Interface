@@ -71,8 +71,31 @@ Run `./target/release/irui --help` from the checkout (on Windows,
 the built-in counter's viewport, text, and frame counters without writing
 a file. Use `render preview.ppm` to export an image locally.
 
+Run `irui replay trace.json new.ppm` to replay input on the built-in counter
+and write a PPM image to a new path. The command prints a stable accessibility
+snapshot as JSON. The trace is a JSON array of up to 256 events and 64 KiB,
+such as `[{"key":"Tab"},{"key":"Enter"}]`. Supported keys are `Tab`,
+`BackTab`, `Enter`, and `Space`. A pointer event uses `{"click":[x,y]}`
+with coordinates inside the 400 × 300 viewport.
+
 For MCP, point your client's stdio command at the built `irui` executable
 and pass `["mcp"]` as its arguments. Run a read-only inspection using the tools listed by the server.
+
+To verify the MCP connection without a client, replay a read-only session
+from the repository root (Bash or another POSIX shell):
+
+```sh
+./target/release/irui mcp <<'JSONL'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"irui-smoke","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"irui_inspect"}}
+JSONL
+```
+
+Expect three JSON responses: the negotiated protocol version, four read-only
+tools, and the built-in counter's 400 × 300 viewport with `count: 0`. No file is
+created. This smoke test inspects the demo, not another running IRUI app.
 
 For projects upgrading from Fusion UI, see the [migration notes](CHANGELOG.md#branding-and-migration).
 

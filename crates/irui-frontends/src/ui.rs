@@ -1274,6 +1274,11 @@ impl<P: Program> App<P> {
     pub fn wake_in(&mut self, dur: std::time::Duration) {
         self.wake_at = Some(std::time::Instant::now() + dur);
     }
+    /// Cancel the wake scheduled by [`Self::wake_in`], if any.
+    /// Other sources of redraws are unaffected.
+    pub fn cancel_wake(&mut self) {
+        self.wake_at = None;
+    }
     pub fn wake_deadline(&self) -> Option<std::time::Instant> {
         self.wake_at
     }
@@ -2311,5 +2316,40 @@ fn collect_info(
     while let Some(c) = cur {
         cur = arena.get(c).next_sibling;
         collect_info(arena, c, hashes, info);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn app_wake_deadline_can_be_cancelled() {
+        struct Empty;
+        impl Program for Empty {
+            type Model = ();
+            type Msg = ();
+
+            fn update(_: &mut (), _: ()) {}
+            fn view(_: &mut (), _: &mut Ui<'_, ()>) {}
+        }
+
+        let mut app = App::<Empty>::new((), Size::new(4.0, 4.0));
+        let input = FrameInput::default();
+        assert_eq!(app.wake_deadline(), None);
+
+        app.wake_in(Duration::from_secs(3600));
+        let deadline = app.wake_deadline().unwrap();
+        app.frame(&input);
+        assert_eq!(app.wake_deadline(), Some(deadline));
+
+        app.cancel_wake();
+        assert_eq!(app.wake_deadline(), None);
+
+        app.wake_in(Duration::ZERO);
+        assert!(app.wake_deadline().is_some());
+        app.frame(&input);
+        assert_eq!(app.wake_deadline(), None);
     }
 }

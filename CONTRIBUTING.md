@@ -8,6 +8,11 @@ Run `python scripts/check.py` from the repository root. The same command
 runs in CI. [Testing](TESTING.md) covers the headless harness and smoke runs.
 List in-tree path dependencies in the root manifest's `workspace.members`.
 
+If a Windows runner image regresses, manually run **Rust checks** with
+**Run the full check suite on Windows Server 2022** enabled. This runs the
+same suite on Server 2022 and requires a GPU adapter for readback tests.
+Pushes and pull requests use `windows-latest`.
+
 For a bug report, include a small reproduction, expected and actual
 behavior, and enabled Cargo features. A headless screenshot from
 `app.write_ppm` helps diagnose rendering defects.
