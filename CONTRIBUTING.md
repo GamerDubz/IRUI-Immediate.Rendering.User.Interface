@@ -29,6 +29,8 @@ For all-feature checks on Linux, install the GTK4 development library
 (`libgtk-4-dev` on Debian and Ubuntu).
 [Testing](TESTING.md) covers headless tests and native smoke runs.
 List in-tree path dependencies in the root manifest's `workspace.members`.
+New workspace crates inherit the workspace license and include copies of
+both root license files so Cargo ships both texts.
 
 For a bug report, include a small reproduction, expected and actual
 behavior, and enabled Cargo features. A headless screenshot from

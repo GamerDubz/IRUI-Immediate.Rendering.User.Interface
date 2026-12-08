@@ -8,8 +8,8 @@ See the [architecture](ARCHITECTURE.md) for design decisions and the
 
 See [Contributing](CONTRIBUTING.md) for development and review, and
 [Discussions](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/discussions) for questions.
-IRUI is available under either the MIT License or Apache License 2.0.
-See [LICENSE](LICENSE) for both texts.
+IRUI is available under either the [MIT License](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE).
 
 ## Quickstart
 

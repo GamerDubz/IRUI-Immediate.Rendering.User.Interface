@@ -12,6 +12,7 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 ### Fixed
 
 - Updated the workspace and benchmark lockfiles to use non-yanked Serde releases.
+- Cargo packages declare `MIT OR Apache-2.0` and include both license texts.
 
 - IME preedit and commits follow the focused text field when click or Tab
   changes focus in the same frame. Multiline text areas display composition
