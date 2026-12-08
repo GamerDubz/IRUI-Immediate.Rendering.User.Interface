@@ -120,7 +120,8 @@ mod ffi {
             parameter_type: *const c_void,
         ) -> *mut c_void;
         pub fn g_simple_action_group_new() -> *mut c_void;
-        pub fn g_simple_action_group_add_action(group: *mut c_void, action: *mut c_void);
+        // GSimpleActionGroup is a GActionMap; add_action lives there.
+        pub fn g_action_map_add_action(map: *mut c_void, action: *mut c_void);
     }
 }
 
@@ -367,7 +368,7 @@ impl GtkHost {
                 Some(())
             });
             unsafe {
-                ffi::g_simple_action_group_add_action(group, action);
+                ffi::g_action_map_add_action(group, action);
                 let detailed = cstr(&format!("app.cmd{id}"));
                 ffi::g_menu_append(submenu, cstr(label).as_ptr(), detailed.as_ptr());
             }
