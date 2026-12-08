@@ -77,7 +77,8 @@ Evaluate kasuari alongside Taffy. Evaluate baseview when an embedding host
 requires it. Consider glyphon and etagere if measurements justify changing
 the current atlas. Measured: etagere packs +2.6% glyphs over the
 current shelf allocator on identical demand — not justified; glyphon
-deferred until cosmic-text shaping is default. First slice: kasuari per-container constraint solver
+measured (warm prepare ≈0.3–0.6 ms vs builtin first draw ≈1 ms, cold
+≈10 ms) — not adopted, duplicates the cosmic-text DynamicAtlas path. First slice: kasuari per-container constraint solver
 behind `kasuari-layout` (taffy precedence kept; built-in fallback for
 grid/margins) — the full facade suite passes under it alone.
 

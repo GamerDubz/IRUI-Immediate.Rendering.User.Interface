@@ -137,8 +137,23 @@ baseview remains deferred until an embedding host requires it.
 
 Findings: on 4,000 deterministic glyphs (4–32×8–20px), shelf placed
 2,580 (730,449 px²) vs etagere 2,648 (749,280 px²) — +2.6%, not worth
-replacing the shelf+repack logic. glyphon (whole-text-renderer swap)
-stays deferred until shaping moves to cosmic-text by default.
+replacing the shelf+repack logic.
+
+Glyphon evaluation (slice): glyphon 0.12 (wgpu 30, cosmic-text 0.19 —
+both already our pins) replaces atlas+text batching wholesale. Prototype
+behind `glyphon-eval`: render the sample string through glyphon and
+through our DynamicAtlas path into offscreen targets, compare
+prepare+render wall time and correctness (non-clear pixels). Adoption
+only if glyphon is faster or materially simpler at equal quality;
+system-font availability is the known environment dependency.
+
+Findings (this host): glyphon renders correctly offscreen; cold
+prepare+render ≈10 ms (font-system load + atlas upload), warm
+prepare ≈0.3–0.6 ms vs builtin-path first draw ≈1.0–1.2 ms —
+steady-state comparable, cold start worse. Glyphon's shaping quality is the same
+cosmic-text our shaped-text DynamicAtlas already uses, so adoption
+would duplicate that path for no measured gain. Not adopted;
+revisit if DynamicAtlas maintenance exceeds glyphon's.
 
 ### P3.6 — Shader/XR engine (first slice: OKLCH tokens)
 
