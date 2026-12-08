@@ -327,6 +327,10 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                     }
                     PhysicalKey::Code(KeyCode::Home) => Some(irui_core::core::KeyAction::Home),
                     PhysicalKey::Code(KeyCode::End) => Some(irui_core::core::KeyAction::End),
+                    PhysicalKey::Code(KeyCode::PageUp) => Some(irui_core::core::KeyAction::PageUp),
+                    PhysicalKey::Code(KeyCode::PageDown) => {
+                        Some(irui_core::core::KeyAction::PageDown)
+                    }
                     PhysicalKey::Code(KeyCode::Delete) => Some(irui_core::core::KeyAction::Delete),
                     PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) if !key.repeat => {
                         Some(irui_core::core::KeyAction::Enter)

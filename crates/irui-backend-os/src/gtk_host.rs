@@ -86,6 +86,21 @@ mod ffi {
         #[cfg(test)]
         pub fn gtk_widget_grab_focus(widget: Widget) -> c_int;
         #[cfg(test)]
+        pub fn gtk_editable_insert_text(
+            editable: Widget,
+            text: *const c_char,
+            length: c_int,
+            position: *mut c_int,
+        );
+        #[cfg(test)]
+        pub fn gtk_editable_select_region(editable: Widget, start: c_int, end: c_int);
+        #[cfg(test)]
+        pub fn gtk_editable_get_selection_bounds(
+            editable: Widget,
+            start: *mut c_int,
+            end: *mut c_int,
+        ) -> c_int;
+        #[cfg(test)]
         pub fn gtk_widget_activate_action_variant(
             widget: Widget,
             name: *const c_char,
@@ -724,6 +739,22 @@ mod tests {
         assert_eq!(read_entry_text(widget).as_deref(), Some("hello"));
         assert_eq!(host.next_text_edit(), None);
 
+        let mut position = 5;
+        unsafe {
+            ffi::gtk_editable_insert_text(widget, c" é".as_ptr(), -1, &mut position);
+            ffi::gtk_editable_insert_text(widget, c"日".as_ptr(), -1, &mut position);
+        }
+        assert_eq!(host.next_text_edit(), Some((2, "hello é日".into())));
+        assert_eq!(host.next_text_edit(), None);
+        unsafe { ffi::gtk_editable_select_region(widget, 6, 8) };
+        host.set_text_input_value(2, "hello é日").unwrap();
+        let (mut start, mut end) = (0, 0);
+        assert_ne!(
+            unsafe { ffi::gtk_editable_get_selection_bounds(widget, &mut start, &mut end) },
+            0
+        );
+        assert_eq!((start, end), (6, 8));
+
         // Update reuses the same widget and does not clobber bound text.
         host.upsert(&snap(
             2,
@@ -733,10 +764,10 @@ mod tests {
             Rect::new(8.0, 8.0, 120.0, 20.0),
         ));
         assert_eq!(host.widget_of(2), Some(widget));
-        assert_eq!(read_entry_text(widget).as_deref(), Some("hello"));
+        assert_eq!(read_entry_text(widget).as_deref(), Some("hello é日"));
 
         unsafe { ffi::gtk_window_close(host.window) };
-        assert_eq!(read_entry_text(widget).as_deref(), Some("hello"));
+        assert_eq!(read_entry_text(widget).as_deref(), Some("hello é日"));
         host.remove(1);
         host.remove(2);
         assert_eq!(host.widget_of(2), None);

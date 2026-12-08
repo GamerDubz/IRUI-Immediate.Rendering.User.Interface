@@ -1,13 +1,9 @@
 //! Replay only the built-in, headless demo, with no host input or MCP changes.
 
+use super::image_output;
 use irui::{AccessRole, App, FrameInput, KeyAction, Point, Program, Size, Style, Ui};
 use serde_json::{json, Value};
-use std::{
-    ffi::OsString,
-    fs::File,
-    io::{self, Read, Write},
-    path::Path,
-};
+use std::{ffi::OsString, fs::File, io::Read, path::Path};
 
 const MAX_BYTES: u64 = 64 * 1024;
 const MAX_EVENTS: usize = 256;
@@ -102,25 +98,9 @@ fn tree(app: &App<ReplayCounter>) -> Vec<Value> {
         .collect()
 }
 
-fn write_new_ppm(app: &App<ReplayCounter>, path: &Path) -> io::Result<()> {
-    // Replays never overwrite existing data, including an aliased input path.
-    let mut file = File::create_new(path)?;
-    let renderer = &app.renderer;
-    write!(file, "P6\n{} {}\n255\n", renderer.w, renderer.h)?;
-    let mut row = Vec::with_capacity(renderer.w as usize * 3);
-    for pixels in renderer.fb.chunks_exact(renderer.w as usize) {
-        row.clear();
-        for pixel in pixels {
-            row.extend_from_slice(&pixel.to_be_bytes()[1..]);
-        }
-        file.write_all(&row)?;
-    }
-    Ok(())
-}
-
 pub(super) fn run(args: &[OsString]) -> Result<Value, (u8, String)> {
     let [input, image] = args else {
-        return Err((2, "expected replay <trace.json> <new.ppm>".into()));
+        return Err((2, "expected replay <trace.json> <new-image>".into()));
     };
     let read_error = |e| (1, format!("reading trace {input:?}: {e}"));
     let mut bytes = Vec::new();
@@ -149,7 +129,7 @@ pub(super) fn run(args: &[OsString]) -> Result<Value, (u8, String)> {
         // The counter label is built before handling its button; paint the final count.
         app.frame(&FrameInput::default());
     }
-    write_new_ppm(&app, Path::new(image))
+    image_output::write(&app, Path::new(image), true)
         .map_err(|e| (1, format!("writing replay image {image:?}: {e}")))?;
     Ok(json!({
         "scene": "counter",

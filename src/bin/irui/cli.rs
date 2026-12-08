@@ -1,7 +1,8 @@
-use super::{demo, mcp, replay};
+use super::{demo, image_output, mcp, replay};
 use serde_json::json;
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: irui <command>
@@ -9,11 +10,13 @@ const USAGE: &str = "usage: irui <command>
   version [--json]            Print the IRUI version
   features [--json]           List the compiled features
   inspect [--json]            Inspect the built-in counter scene without writing a file
-  render [--json] [--] [path]  Write the counter scene to a PPM (default: irui.ppm)
-  replay <trace.json> <new.ppm> Replay the built-in counter; print its accessibility tree as JSON
+  render [--json] [--] [path]  Write the counter scene (default: irui.ppm)
+  replay <trace.json> <new-image> Replay the built-in counter; print its accessibility tree as JSON
   mcp                         Run the read-only MCP server over stdio
   -h, --help                  Show this help
   -V, --version               Alias for version
+
+Use a .png output path with the png-output Cargo feature.
 
 Replay trace: a JSON array of up to 256 events (64 KiB maximum).
 Events: {\"click\":[x,y]} in viewport pixels, or {\"key\":\"Tab\"} (also BackTab, Enter, Space).";
@@ -89,7 +92,7 @@ fn dispatch(args: &[OsString]) -> Result<(), (u8, String)> {
         "render" => {
             let (json, path) = render_options(args).map_err(usage_error)?;
             let app = demo::rendered_demo_app();
-            app.write_ppm(path)
+            image_output::write(&app, Path::new(path), false)
                 .map_err(|e| (1, format!("writing {path:?}: {e}")))?;
             if json {
                 output(json!({"path": path, "stats": demo::stats_json(&app)}))

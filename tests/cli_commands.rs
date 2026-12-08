@@ -267,3 +267,63 @@ fn replay_bounds_input_and_never_overwrites_a_file() {
     assert_eq!(fs::read(&trace).unwrap(), b"[]");
     assert_eq!(fs::read(&image).unwrap(), b"previous image");
 }
+
+#[cfg(feature = "png-output")]
+#[test]
+fn png_matches_ppm_pixels_for_render_and_replay() {
+    let dir = TempDir::new();
+    fs::write(
+        dir.0.join("trace.json"),
+        r#"[{"key":"Tab"},{"key":"Enter"}]"#,
+    )
+    .unwrap();
+    for args in [&["render", "--json"][..], &["replay", "trace.json"]] {
+        let run = |name| {
+            irui()
+                .current_dir(&dir.0)
+                .args(args)
+                .arg(name)
+                .output()
+                .unwrap()
+        };
+        for name in ["frame.ppm", "frame.PNG"] {
+            let out = run(name);
+            assert!(out.status.success(), "{out:?}");
+        }
+        if args[0] == "replay" {
+            assert_eq!(run("frame.PNG").status.code(), Some(1));
+        }
+        let ppm = fs::read(dir.0.join("frame.ppm")).unwrap();
+        let decoder = png::Decoder::new(std::io::BufReader::new(
+            fs::File::open(dir.0.join("frame.PNG")).unwrap(),
+        ));
+        let mut reader = decoder.read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((frame.width, frame.height), (400, 300));
+        assert_eq!(frame.color_type, png::ColorType::Rgb);
+        assert_eq!(
+            &pixels[..frame.buffer_size()],
+            ppm.strip_prefix(b"P6\n400 300\n255\n").unwrap()
+        );
+        for name in ["frame.ppm", "frame.PNG"] {
+            fs::remove_file(dir.0.join(name)).unwrap();
+        }
+    }
+}
+
+#[cfg(not(feature = "png-output"))]
+#[test]
+fn png_path_requires_feature_and_does_not_touch_existing_file() {
+    let dir = TempDir::new();
+    let file = dir.0.join("frame.png");
+    fs::write(&file, b"existing file").unwrap();
+    let out = irui()
+        .current_dir(&dir.0)
+        .args(["render", "frame.png"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("requires the png-output"));
+    assert_eq!(fs::read(file).unwrap(), b"existing file");
+}

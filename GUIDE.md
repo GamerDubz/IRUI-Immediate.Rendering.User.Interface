@@ -91,6 +91,24 @@ The 12 core widgets: label, button, checkbox, slider, text_input,
 text_area, text_editor, progress, image, spacer, virtual_list, custom —
 plus column/row/grid containers.
 
+For a fixed-height list with its own viewport, keep a
+`ScrollController::new(row_height)` in the model. Wheel over the viewport,
+or press Page Up/Down while the list or a row control has focus. Call
+`scroll.scroll_to_row(index)` before drawing to reveal an item. For example:
+
+```rust
+ui.virtual_scroll(&mut scroll, rows.len(), 240.0,
+    |i| rows[i].id,
+    |id| index_by_id.get(&id).copied(),
+    |ui, i, _| ui.label(&rows[i].name),
+);
+```
+
+The viewport builds only whole visible rows. Unique item IDs keep keyboard
+focus on the same row after sorting, even if that row moved out of view.
+The index callback is only used when the focused item's old index no longer
+matches. Each row's contents must fit the controller's row height.
+
 ## 5. Custom widget (Floem/Xilem shape)
 
 ```rust

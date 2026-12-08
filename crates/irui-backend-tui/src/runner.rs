@@ -39,6 +39,8 @@ pub fn event_to_frame(ev: &Event, cell_w: f32, cell_h: f32) -> Option<FrameInput
                 KeyCode::Right => f.key = Some(KeyAction::Right),
                 KeyCode::Home => f.key = Some(KeyAction::Home),
                 KeyCode::End => f.key = Some(KeyAction::End),
+                KeyCode::PageUp => f.key = Some(KeyAction::PageUp),
+                KeyCode::PageDown => f.key = Some(KeyAction::PageDown),
                 KeyCode::Delete => f.key = Some(KeyAction::Delete),
                 KeyCode::Tab => f.key = Some(KeyAction::Tab),
                 KeyCode::BackTab => f.key = Some(KeyAction::BackTab),

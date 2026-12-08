@@ -837,6 +837,8 @@ pub enum KeyAction {
     BackTab,
     Enter,
     Space,
+    PageUp,
+    PageDown,
 }
 
 /// Cursor-based multi-line text buffer for editor widgets (a `String` with a
@@ -928,8 +930,13 @@ impl TextEditor {
             KeyAction::Home => self.move_home(),
             KeyAction::End => self.move_end(),
             KeyAction::Delete => self.delete(),
-            // Focus traversal is handled by App, not the editor buffer.
-            KeyAction::Tab | KeyAction::BackTab | KeyAction::Enter | KeyAction::Space => {}
+            // Focus traversal and paging are handled outside the editor buffer.
+            KeyAction::Tab
+            | KeyAction::BackTab
+            | KeyAction::Enter
+            | KeyAction::Space
+            | KeyAction::PageUp
+            | KeyAction::PageDown => {}
         }
     }
 }

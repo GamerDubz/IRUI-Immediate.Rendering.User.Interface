@@ -269,3 +269,29 @@ access violations with Vello 0.12.1.
 
 Update this file only with numbers from a completed run, as ranges
 across repetitions, with the methodology column kept accurate.
+
+### Optional build-cache comparison
+
+Forge is not a renderer, project dependency, or CI requirement. Keep Cargo as
+the default. To compare isolated IRUI CLI builds of the current commit on Linux
+with Forge 0.1.8 installed and the same supported Rust toolchain on `PATH`:
+
+```sh
+cargo fetch --locked
+bash scripts/bench-forge.sh
+IRUI_FORGE_FIRST=1 bash scripts/bench-forge.sh
+```
+
+The script runs offline after the fetch, builds two clean copies of `HEAD`,
+uses Forge's LLVM mode, measures cold, one-source-file edit, and an unchanged
+second checkout with a fresh target, and verifies image/replay parity. Repeat
+in alternating order on an otherwise idle host. It does not touch the current
+worktree or its normal build cache.
+
+On Linux x86_64 at `4d11697` (Rust 1.100.1 and LLVM 23.1.5, three pairs), the
+fresh second checkout took 21.20 s with Cargo and 1.36 s with Forge (medians);
+Forge restored all 17 units each time. Cargo took 0.76 s when intentionally using
+the same target for unchanged source, a different case. Cold and one-file
+rebuild differences were inconclusive under shared host load. Both builders
+passed the same 59 CLI/package tests and produced identical render and replay
+output. This measured the `mcp` CLI only, not native codegen or rendering speed.
