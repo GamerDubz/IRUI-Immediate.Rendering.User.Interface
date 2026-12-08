@@ -8,9 +8,10 @@
 //! containers, button, input (text + checkbox), img, h1–h6, br, hr, text
 //! with entities, and inline `style` for width, height, background,
 //! color, flex-direction, gap, padding, margin, font-size. `<style>`
-//! blocks add tag/class/id rules (comma lists) cascaded tag < class <
-//! id < inline; combinators and inheritance are not supported. Unknown
-//! tags render as transparent containers over their children.
+//! blocks add rules with tag/class/id/universal simple selectors,
+//! descendant and child combinators, `(ids, classes, tags)` specificity
+//! cascade into inline precedence, and inherited color/font-size.
+//! Unknown tags render as transparent containers over their children.
 
 use crate::ui::Ui;
 use irui_core::core::{Color, Direction, Edges, FastMap, Style};
@@ -348,19 +349,84 @@ fn parse_color(value: &str) -> Option<Color> {
     None
 }
 
-/// One simple selector from a stylesheet: tag name, `.class`, or `#id`.
+/// One simple selector from a stylesheet: tag name, `.class`, `#id`, `*`.
 #[derive(Debug, Clone, PartialEq)]
-enum Selector {
+enum SimpleSelector {
     Tag(String),
     Class(String),
     Id(String),
+    Universal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Combinator {
+    /// First part of a complex selector (no leftward constraint).
+    Root,
+    Descendant,
+    Child,
+}
+
+/// A complex selector: parts left-to-right, each (combinator-to-left, simple).
+#[derive(Debug, Clone, PartialEq)]
+struct ComplexSelector {
+    parts: Vec<(Combinator, SimpleSelector)>,
+}
+
+impl ComplexSelector {
+    /// CSS specificity `(ids, classes, tags)` summed over all parts.
+    fn specificity(&self) -> (u32, u32, u32) {
+        self.parts
+            .iter()
+            .fold((0, 0, 0), |(i, c, t), (_, s)| match s {
+                SimpleSelector::Id(_) => (i + 1, c, t),
+                SimpleSelector::Class(_) => (i, c + 1, t),
+                SimpleSelector::Tag(_) => (i, c, t + 1),
+                SimpleSelector::Universal => (i, c, t),
+            })
+    }
 }
 
 #[derive(Debug, Clone)]
 struct CssRule {
-    selector: Selector,
+    selector: ComplexSelector,
     /// `(property, value)` pairs in source order, property lowercased.
     decls: Vec<(String, String)>,
+}
+
+fn parse_simple_selector(raw: &str) -> Option<SimpleSelector> {
+    if raw == "*" {
+        return Some(SimpleSelector::Universal);
+    }
+    if let Some(cls) = raw.strip_prefix('.') {
+        return valid_selector_name(cls).then(|| SimpleSelector::Class(cls.to_owned()));
+    }
+    if let Some(id) = raw.strip_prefix('#') {
+        return valid_selector_name(id).then(|| SimpleSelector::Id(id.to_owned()));
+    }
+    valid_selector_name(raw).then(|| SimpleSelector::Tag(raw.to_ascii_lowercase()))
+}
+
+/// Parse one complex selector (`div .hot > span`); `None` if any part
+/// is empty or not a supported simple selector.
+fn parse_selector(raw: &str) -> Option<ComplexSelector> {
+    let mut parts = Vec::new();
+    for (segment_index, segment) in raw.split('>').enumerate() {
+        let simples: Vec<&str> = segment.split_whitespace().collect();
+        if simples.is_empty() {
+            return None;
+        }
+        for (index, simple) in simples.iter().enumerate() {
+            let combinator = if segment_index == 0 && index == 0 {
+                Combinator::Root
+            } else if index == 0 {
+                Combinator::Child
+            } else {
+                Combinator::Descendant
+            };
+            parts.push((combinator, parse_simple_selector(simple)?));
+        }
+    }
+    Some(ComplexSelector { parts })
 }
 
 fn parse_decls(raw: &str) -> Vec<(String, String)> {
@@ -408,17 +474,7 @@ fn parse_css(css: &str) -> Vec<CssRule> {
         };
         let decls = parse_decls(body);
         for raw in selectors.split(',') {
-            let raw = raw.trim();
-            let selector = if let Some(cls) = raw.strip_prefix('.') {
-                valid_selector_name(cls).then(|| Selector::Class(cls.to_owned()))
-            } else if let Some(id) = raw.strip_prefix('#') {
-                valid_selector_name(id).then(|| Selector::Id(id.to_owned()))
-            } else if valid_selector_name(raw) {
-                Some(Selector::Tag(raw.to_ascii_lowercase()))
-            } else {
-                None
-            };
-            if let Some(selector) = selector {
+            if let Some(selector) = parse_selector(raw.trim()) {
                 rules.push(CssRule {
                     selector,
                     decls: decls.clone(),
@@ -440,17 +496,54 @@ fn collect_stylesheets(nodes: &[HtmlNode], out: &mut Vec<CssRule>) {
     }
 }
 
-fn selector_matches(selector: &Selector, element: &Element) -> bool {
+fn simple_matches(selector: &SimpleSelector, element: &Element) -> bool {
     match selector {
-        Selector::Tag(tag) => element.tag == *tag,
-        Selector::Class(cls) => element
+        SimpleSelector::Universal => true,
+        SimpleSelector::Tag(tag) => element.tag == *tag,
+        SimpleSelector::Class(cls) => element
             .attr("class")
             .is_some_and(|classes| classes.split_whitespace().any(|c| c == *cls)),
-        Selector::Id(id) => element.attr("id") == Some(id.as_str()),
+        SimpleSelector::Id(id) => element.attr("id") == Some(id.as_str()),
     }
 }
 
-fn apply_decls(style: &mut Style, decls: &[(String, String)]) {
+fn matches_from(
+    parts: &[(Combinator, SimpleSelector)],
+    index: usize,
+    element: &Element,
+    ancestors: &[&Element],
+) -> bool {
+    if !simple_matches(&parts[index].1, element) {
+        return false;
+    }
+    if index == 0 {
+        return true;
+    }
+    match parts[index].0 {
+        Combinator::Child => ancestors.last().is_some_and(|parent| {
+            matches_from(parts, index - 1, parent, &ancestors[..ancestors.len() - 1])
+        }),
+        Combinator::Descendant => ancestors
+            .iter()
+            .enumerate()
+            .rev()
+            .any(|(i, ancestor)| matches_from(parts, index - 1, ancestor, &ancestors[..i])),
+        Combinator::Root => true,
+    }
+}
+
+fn selector_matches(selector: &ComplexSelector, element: &Element, ancestors: &[&Element]) -> bool {
+    matches_from(
+        &selector.parts,
+        selector.parts.len() - 1,
+        element,
+        ancestors,
+    )
+}
+
+/// Apply declarations; returns which inherited-capable properties were set.
+fn apply_decls(style: &mut Style, decls: &[(String, String)]) -> (bool, bool) {
+    let (mut fg_set, mut font_set) = (false, false);
     for (property, value) in decls {
         let value = value.as_str();
         match property.as_str() {
@@ -460,6 +553,7 @@ fn apply_decls(style: &mut Style, decls: &[(String, String)]) {
             "color" => {
                 if let Some(color) = parse_color(value) {
                     style.fg = color;
+                    fg_set = true;
                 }
             }
             "flex-direction" => {
@@ -479,31 +573,55 @@ fn apply_decls(style: &mut Style, decls: &[(String, String)]) {
                     style.margin = Edges::all(v);
                 }
             }
-            "font-size" => style.font_size = parse_length(value).unwrap_or(style.font_size),
+            "font-size" => {
+                if let Some(v) = parse_length(value) {
+                    style.font_size = v;
+                    font_set = true;
+                }
+            }
             _ => {}
         }
     }
+    (fg_set, font_set)
 }
 
-/// Cascaded style for `element`: matching tag rules, then class rules,
-/// then id rules (source order within each level), then the inline
-/// `style` attribute — later declarations overwrite per property.
-fn style_from(element: &Element, rules: &[CssRule]) -> Style {
+/// Cascaded style for `element`: matching rules in ascending
+/// `(specificity, source order)`, then the inline `style` attribute —
+/// later declarations overwrite per property. Unset `color`/`font-size`
+/// inherit from the parent's computed style.
+fn style_from(
+    element: &Element,
+    rules: &[CssRule],
+    ancestors: &[&Element],
+    parent_style: &Style,
+) -> Style {
     let mut style = Style::default();
-    for level in 0..3 {
-        for rule in rules {
-            let rule_level = match &rule.selector {
-                Selector::Tag(_) => 0,
-                Selector::Class(_) => 1,
-                Selector::Id(_) => 2,
-            };
-            if rule_level == level && selector_matches(&rule.selector, element) {
-                apply_decls(&mut style, &rule.decls);
-            }
-        }
+    let mut matching: Vec<(u32, u32, u32, usize)> = rules
+        .iter()
+        .enumerate()
+        .filter(|(_, rule)| selector_matches(&rule.selector, element, ancestors))
+        .map(|(index, rule)| {
+            let (ids, classes, tags) = rule.selector.specificity();
+            (ids, classes, tags, index)
+        })
+        .collect();
+    matching.sort_unstable();
+    let (mut fg_set, mut font_set) = (false, false);
+    for (_, _, _, index) in matching {
+        let (fg, font) = apply_decls(&mut style, &rules[index].decls);
+        fg_set |= fg;
+        font_set |= font;
     }
     if let Some(raw) = element.attr("style") {
-        apply_decls(&mut style, &parse_decls(raw));
+        let (fg, font) = apply_decls(&mut style, &parse_decls(raw));
+        fg_set |= fg;
+        font_set |= font;
+    }
+    if !fg_set {
+        style.fg = parent_style.fg;
+    }
+    if !font_set {
+        style.font_size = parent_style.font_size;
     }
     style
 }
@@ -529,7 +647,9 @@ impl HtmlState {
         self.clicks.clear();
         let mut rules = Vec::new();
         collect_stylesheets(nodes, &mut rules);
-        render_nodes(ui, self, nodes, "", &rules);
+        let root_style = Style::default();
+        let mut ancestors = Vec::new();
+        render_nodes(ui, self, nodes, "", &rules, &mut ancestors, &root_style);
     }
 
     pub fn take_clicks(&mut self) -> Vec<String> {
@@ -546,43 +666,58 @@ impl HtmlState {
     }
 }
 
-fn render_nodes<M>(
+fn render_nodes<'a, M>(
     ui: &mut Ui<'_, M>,
     state: &mut HtmlState,
-    nodes: &[HtmlNode],
+    nodes: &'a [HtmlNode],
     prefix: &str,
     rules: &[CssRule],
+    ancestors: &mut Vec<&'a Element>,
+    parent_style: &Style,
 ) {
     for (index, node) in nodes.iter().enumerate() {
         let path = format!("{prefix}/{index}");
-        render_node(ui, state, node, &path, rules);
+        render_node(ui, state, node, &path, rules, ancestors, parent_style);
     }
 }
 
-fn render_node<M>(
+fn render_node<'a, M>(
     ui: &mut Ui<'_, M>,
     state: &mut HtmlState,
-    node: &HtmlNode,
+    node: &'a HtmlNode,
     path: &str,
     rules: &[CssRule],
+    ancestors: &mut Vec<&'a Element>,
+    parent_style: &Style,
 ) {
     match node {
-        HtmlNode::Text(text) => ui.label_styled(text, Style::default()),
-        HtmlNode::Element(element) => render_element(ui, state, element, path, rules),
+        HtmlNode::Text(text) => {
+            let style = Style {
+                fg: parent_style.fg,
+                font_size: parent_style.font_size,
+                ..Style::default()
+            };
+            ui.label_styled(text, style);
+        }
+        HtmlNode::Element(element) => {
+            render_element(ui, state, element, path, rules, ancestors, parent_style)
+        }
     }
 }
 
-fn render_element<M>(
+fn render_element<'a, M>(
     ui: &mut Ui<'_, M>,
     state: &mut HtmlState,
-    element: &Element,
+    element: &'a Element,
     path: &str,
     rules: &[CssRule],
+    ancestors: &mut Vec<&'a Element>,
+    parent_style: &Style,
 ) {
     if element.tag == "style" {
         return;
     }
-    let style = style_from(element, rules);
+    let style = style_from(element, rules, ancestors, parent_style);
     match element.tag.as_str() {
         "button" => {
             if ui.button_styled(&element.text_content(), style) {
@@ -621,9 +756,13 @@ fn render_element<M>(
             };
             ui.label_styled(&element.text_content(), style.font_size(size));
         }
-        _ => ui.container(style, |ui| {
-            render_nodes(ui, state, &element.children, path, rules);
-        }),
+        _ => {
+            ancestors.push(element);
+            ui.container(style.clone(), |ui| {
+                render_nodes(ui, state, &element.children, path, rules, ancestors, &style);
+            });
+            ancestors.pop();
+        }
     }
 }
 
@@ -790,6 +929,94 @@ mod tests {
             Some(Color::from_hex(0x111111)),
             "tag background survives"
         );
+    }
+
+    fn node_with_text(app: &TestHarness<Page>, text: &str) -> irui_core::tree::NodeSnapshot {
+        app.app
+            .arena_snapshot()
+            .into_iter()
+            .find(|n| n.text == text)
+            .unwrap()
+    }
+
+    #[test]
+    fn descendant_and_child_combinators_match_by_ancestry() {
+        let app = harness(
+            r#"<style>
+                 div span { color: #ff0000; }
+                 div > span { background: #00ff00; }
+               </style>
+               <div><p><span>deep</span></p><span>direct</span></div><span>outside</span>"#,
+        );
+        let deep = node_with_text(&app, "deep");
+        assert_eq!(
+            deep.style.fg,
+            Color::from_hex(0xff0000),
+            "descendant matches grandchild"
+        );
+        assert_ne!(
+            host_of(&app, "deep").style.bg,
+            Some(Color::from_hex(0x00ff00)),
+            "child combinator skips grandchild (bg sits on the span host)"
+        );
+        let direct = node_with_text(&app, "direct");
+        assert_eq!(direct.style.fg, Color::from_hex(0xff0000));
+        assert_eq!(
+            host_of(&app, "direct").style.bg,
+            Some(Color::from_hex(0x00ff00)),
+            "child matches direct child"
+        );
+        let outside = node_with_text(&app, "outside");
+        assert_ne!(
+            outside.style.fg,
+            Color::from_hex(0xff0000),
+            "no div ancestor, no match"
+        );
+    }
+
+    #[test]
+    fn complex_specificity_beats_source_order() {
+        // (0,1,0) class beats (0,0,3) three-tag descendant chain even when earlier.
+        let app = harness(
+            r#"<style>
+                 .hot { color: #0000ff; }
+                 div div span { color: #ff0000; }
+               </style>
+               <div><div><span class="hot">x</span></div></div>"#,
+        );
+        assert_eq!(
+            node_with_text(&app, "x").style.fg,
+            Color::from_hex(0x0000ff)
+        );
+        // Universal selector matches everything at specificity zero.
+        let app = harness(r#"<style>* { gap: 3px; } div { gap: 9px; }</style><div><p>y</p></div>"#);
+        let tree = app.app.arena_snapshot();
+        assert!(
+            tree.iter().any(|n| n.style.gap == 9.0),
+            "tag (0,0,1) beats universal (0,0,0) on the div"
+        );
+        assert_eq!(
+            host_of(&app, "y").style.gap,
+            3.0,
+            "p only matches universal"
+        );
+    }
+
+    #[test]
+    fn color_and_font_size_inherit_from_parent() {
+        let app = harness(
+            r#"<div style="color: #112233; font-size: 20px"><span>kid</span><span style="color: #445566">own</span></div>"#,
+        );
+        let kid = node_with_text(&app, "kid");
+        assert_eq!(kid.style.fg, Color::from_hex(0x112233), "inherited color");
+        assert_eq!(kid.style.font_size, 20.0, "inherited font-size");
+        let own = node_with_text(&app, "own");
+        assert_eq!(
+            own.style.fg,
+            Color::from_hex(0x445566),
+            "own color wins over inherited"
+        );
+        assert_eq!(own.style.font_size, 20.0, "font-size still inherited");
     }
 
     #[test]

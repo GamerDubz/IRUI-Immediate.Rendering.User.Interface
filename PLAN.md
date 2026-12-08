@@ -94,8 +94,11 @@ Verification: unit tests over snapshots (kinds, styles, entities, parse
 errors, input persistence, click routing) plus the full `check.py`
 gates. Stylesheet slice landed next: `<style>` blocks with tag/class/id
 selectors (comma lists) cascaded tag < class < id < inline, later rules
-winning within a level; no combinators, inheritance, or external sheets.
-Stylo/Lightning CSS remain open evaluations.
+winning within a level. Combinator slice: descendant and child
+combinators with (ids, classes, tags) specificity, universal selector,
+and inherited `color`/`font-size` from the parent's computed style —
+matching walks the ancestor chain threaded through render. External
+sheets, compound selectors, and Stylo/Lightning CSS remain open.
 
 ### P3.5 — Constraint solver evaluation (first slice)
 
