@@ -1,9 +1,9 @@
 //! # irui-backend-os — IRUI Layer 4, native OS projector
 //!
 //! The platform-neutral [`Projector`] compares arena snapshots and forwards
-//! changes to a [`NativeHost`]. The Win32 host (feature `windows`) projects
-//! controls and exposes native events for the application to consume.
-//! See PLAN.md P3.2 for the remaining platform work.
+//! changes to a [`NativeHost`]. The Win32 host (feature `windows`) and the
+//! AppKit host (feature `appkit`) project controls and expose native events
+//! for the application to consume. See PLAN.md P3.2 for the remaining work.
 
 use irui_core::core::NodeId;
 use irui_core::tree::NodeSnapshot;
@@ -80,6 +80,9 @@ impl<H: NativeHost> Projector<H> {
 
 #[cfg(all(feature = "windows", target_os = "windows"))]
 pub mod windows_host;
+
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+pub mod apple_host;
 
 #[cfg(test)]
 mod tests {

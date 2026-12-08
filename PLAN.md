@@ -12,9 +12,15 @@ same slice to carry control values and checked state.
 The Win32 host now exposes button and checkbox activations, Tab traversal,
 bound EDIT changes, slider values, menu commands, and native focus by node
 ID. Slider changes coalesce per trackbar like text edits and drain as
-0..1 through `next_slider_value`. Win32 owns text composition. Physical IME
-and assistive technology checks, plus the AppKit/UIKit and GTK hosts,
-remain open. Exercise each host on its own platform before closing P3.2.
+0..1 through `next_slider_value`. Win32 owns text composition.
+
+The AppKit host (feature `appkit`) mirrors the Win32 contract — projection,
+activation, committed-text, and slider drains, bound text values, and
+first-responder focus — and type-checks for `x86_64-apple-darwin` in CI.
+Its runtime behaviour has not been exercised on macOS yet. Physical IME
+and assistive technology checks, the UIKit and GTK hosts, and a macOS
+runtime run remain open. Exercise each host on its own platform before
+closing P3.2.
 
 ## Milestones
 

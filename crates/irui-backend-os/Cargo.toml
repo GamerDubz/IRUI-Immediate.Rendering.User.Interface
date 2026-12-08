@@ -8,9 +8,16 @@ license = "MIT OR Apache-2.0"
 [features]
 # Win32 native host (windows-rs). Only builds on Windows targets.
 windows = ["dep:windows"]
+# AppKit native host (objc2). Only builds on macOS targets.
+appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.1.0" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", optional = true, features = [

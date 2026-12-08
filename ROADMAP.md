@@ -38,6 +38,7 @@ P3.1 established which hosts can live above the core.
 Project changed arena properties onto Win32, AppKit/UIKit, and GTK4
 controls. Keep each host behind its platform feature. Win32 projects controls
 and delivers activations, slider and text values, menu commands, and keyboard focus.
+The AppKit host type-checks for macOS in CI; its runtime is unexercised.
 Verify physical IME and assistive technology, and implement the other hosts.
 
 Candidate dependencies include `windows-rs`, `objc2`, `muda`, and `rfd`.
