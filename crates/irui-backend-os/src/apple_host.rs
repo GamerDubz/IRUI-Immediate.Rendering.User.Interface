@@ -146,6 +146,10 @@ pub struct AppKitHost {
 impl AppKitHost {
     pub fn new(title: &str, width: u32, height: u32) -> Self {
         let mtm = MainThreadMarker::new().expect("AppKit host must be created on the main thread");
+        Self::new_with_mtm(title, width, height, mtm)
+    }
+
+    fn new_with_mtm(title: &str, width: u32, height: u32, mtm: MainThreadMarker) -> Self {
         let _ = objc2_app_kit::NSApplication::sharedApplication(mtm);
         let sink = EventSink::new_sink();
         let rect = NSRect::new(
@@ -490,6 +494,12 @@ mod tests {
     use super::*;
     use irui_core::core::Style;
 
+    fn test_mtm() -> MainThreadMarker {
+        // SAFETY: tests run on harness worker threads; the marker is a
+        // ZST token with no data, and test AppKit calls are synchronous.
+        unsafe { core::mem::transmute(()) }
+    }
+
     fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str, rect: Rect) -> NodeSnapshot {
         NodeSnapshot {
             id,
@@ -506,7 +516,7 @@ mod tests {
 
     #[test]
     fn appkit_host_creates_updates_and_removes() {
-        let mut host = AppKitHost::new("irui projector test", 320, 200);
+        let mut host = AppKitHost::new_with_mtm("irui projector test", 320, 200, test_mtm());
         let root = snap(
             1,
             None,
@@ -546,7 +556,7 @@ mod tests {
 
     #[test]
     fn native_menu_routes_only_registered_commands() {
-        let mut host = AppKitHost::new("menu test", 320, 200);
+        let mut host = AppKitHost::new_with_mtm("menu test", 320, 200, test_mtm());
         assert!(host
             .install_menu("File", &[(7, "One"), (7, "Two")])
             .is_err());
@@ -579,7 +589,7 @@ mod tests {
 
     #[test]
     fn native_button_and_slider_drain_once() {
-        let mut host = AppKitHost::new("actions test", 320, 200);
+        let mut host = AppKitHost::new_with_mtm("actions test", 320, 200, test_mtm());
         host.upsert(&snap(
             1,
             None,

@@ -275,7 +275,11 @@ transport stays with the embedding app; FFI evaluation remains open.
 Verification: round-trip tests (diff→wire→LiveView→HTML contents,
 escaping of hostile text, checkbox/slider attributes, garbage wire
 rejected with state untouched) plus wasm/thumb `no_std` checks and the
-full `check.py` gates. Event slice: client→server `ClientEvent`s
+full `check.py` gates. Runtime-evidence slice: macOS CI job runs the
+AppKit host tests and a Linux job (xvfb + libgtk-4-dev) runs the GTK
+tests, converting compile-only verification into runtime evidence;
+iOS tests still need a simulator harness and stay compile-checked.
+Event slice: client→server `ClientEvent`s
 (click, text input value, checkbox toggle, slider value, discrete
 keys) with their own versioned wire format and round-trip/garbage
 tests — the inbound half of the LiveView loop. Sequencing slice: wire

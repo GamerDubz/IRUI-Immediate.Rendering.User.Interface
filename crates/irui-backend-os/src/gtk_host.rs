@@ -38,6 +38,7 @@ mod ffi {
     use super::{c_char, c_double, c_int, c_ulong, c_void, GtkWidget};
     type Widget = *mut GtkWidget;
 
+    #[link(name = "gtk-4")]
     unsafe extern "C" {
         pub fn gtk_init();
         pub fn gtk_window_new() -> Widget;
