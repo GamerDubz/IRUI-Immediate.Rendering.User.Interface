@@ -23,6 +23,8 @@ ui-events-winit = ["dep:ui-events-winit", "ui-events", "window"]
 clipboard = ["dep:arboard"]
 # cosmic-text text system in the runner (pure forwarding feature).
 shaped-text = ["irui-layout/shaped-text"]
+# Atlas packing evaluation (P3.5): etagere skyline allocator comparison.
+etagere = ["dep:etagere"]
 
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.1.0" }
@@ -31,6 +33,7 @@ irui-layout = { path = "../irui-layout", version = "0.1.0" }
 wgpu = { version = "30", optional = true }
 winit = { version = "0.30", optional = true }
 pollster = { version = "1.0", optional = true }
+etagere = { version = "0.2", optional = true }
 vello = { version = "0.12", optional = true }
 kurbo = { version = "0.13", optional = true }
 accesskit = { version = "0.25", optional = true }

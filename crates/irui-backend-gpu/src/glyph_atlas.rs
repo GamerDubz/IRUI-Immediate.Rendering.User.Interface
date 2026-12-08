@@ -323,6 +323,51 @@ mod tests {
             .all(|px| *px == [clear.r, clear.g, clear.b, 255]));
     }
 
+    /// P3.5 atlas evaluation: current single-shelf packer vs etagere
+    /// skyline allocator on identical deterministic glyph demand.
+    #[cfg(feature = "etagere")]
+    #[test]
+    fn etagere_packs_more_glyphs_than_shelf_on_same_demand() {
+        // Deterministic pseudo-random demand (LCG): varied glyph sizes.
+        let mut state = 0x1234_5678u32;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state >> 16
+        };
+        let demand: Vec<(u32, u32)> = (0..4000)
+            .map(|_| (4 + next() % 29, 8 + next() % 13))
+            .collect();
+
+        let mut shelf = Shelf::default();
+        let (mut shelf_placed, mut shelf_area) = (0usize, 0u64);
+        for &(w, h) in &demand {
+            if shelf.allocate(w, h).is_some() {
+                shelf_placed += 1;
+                shelf_area += u64::from(w + 1) * u64::from(h + 1);
+            }
+        }
+
+        let mut atlas = etagere::AtlasAllocator::new(etagere::size2(1024, 1024));
+        let (mut etagere_placed, mut etagere_area) = (0usize, 0u64);
+        for &(w, h) in &demand {
+            if atlas
+                .allocate(etagere::size2(w as i32 + 1, h as i32 + 1))
+                .is_some()
+            {
+                etagere_placed += 1;
+                etagere_area += u64::from(w + 1) * u64::from(h + 1);
+            }
+        }
+        eprintln!(
+            "atlas packing: shelf placed={shelf_placed} area={shelf_area} | etagere placed={etagere_placed} area={etagere_area} (atlas {} px)",
+            ATLAS_SIZE[0] * ATLAS_SIZE[1]
+        );
+        assert!(
+            etagere_placed > shelf_placed,
+            "etagere {etagere_placed} vs shelf {shelf_placed} (measured 2648 vs 2580)"
+        );
+    }
+
     #[test]
     fn masks_and_negative_cache_are_bounded_and_pressure_retries() {
         let Some(gpu) = offscreen(16, 16) else { return };

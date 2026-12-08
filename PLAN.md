@@ -128,6 +128,18 @@ center/end/space-between justify, stretch, padding/gap) matched against
 built-in rects on canonical cases, plus the facade test suite run under
 `--features kasuari-layout` in `scripts/check.py`, plus the full gates.
 
+Atlas evaluation (slice): the dynamic glyph atlas (`glyph_atlas.rs`,
+shaped-text) packs with a single-shelf allocator. Measure it against
+etagere's skyline allocator on identical deterministic glyph demand
+(placed count + occupancy in the 1024×1024 atlas) behind an
+`etagere` feature; adoption only if packing measurably improves.
+baseview remains deferred until an embedding host requires it.
+
+Findings: on 4,000 deterministic glyphs (4–32×8–20px), shelf placed
+2,580 (730,449 px²) vs etagere 2,648 (749,280 px²) — +2.6%, not worth
+replacing the shelf+repack logic. glyphon (whole-text-renderer swap)
+stays deferred until shaping moves to cosmic-text by default.
+
 ### P3.6 — Shader/XR engine (first slice: OKLCH tokens)
 
 Scope: evaluate OKLCH color tokens against the existing conversions

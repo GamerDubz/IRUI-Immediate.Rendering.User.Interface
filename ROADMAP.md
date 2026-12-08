@@ -75,7 +75,9 @@ combinators (`+`, `~`) followed, then `@media` width queries.
 
 Evaluate kasuari alongside Taffy. Evaluate baseview when an embedding host
 requires it. Consider glyphon and etagere if measurements justify changing
-the current atlas. First slice: kasuari per-container constraint solver
+the current atlas. Measured: etagere packs +2.6% glyphs over the
+current shelf allocator on identical demand — not justified; glyphon
+deferred until cosmic-text shaping is default. First slice: kasuari per-container constraint solver
 behind `kasuari-layout` (taffy precedence kept; built-in fallback for
 grid/margins) — the full facade suite passes under it alone.
 
