@@ -19,6 +19,12 @@ activation, committed-text, and slider drains, bound text values, and
 first-responder focus — and type-checks for `x86_64-apple-darwin` in CI.
 Its runtime behaviour has not been exercised on macOS yet.
 
+The UIKit host (feature `uikit`) mirrors AppKit for iOS/tvOS — same
+drains, checkbox as `UISwitch`, per-keystroke text edits via
+`editingChanged` — and type-checks for `aarch64-apple-ios` in CI. UIKit
+has no menu-bar surface, so menus are deferred there. Runtime on
+iOS/tvOS hardware remains unexercised.
+
 The GTK4 host (feature `gtk`) mirrors the same contract over a hand-written
 libgtk-4 FFI subset (no new crate dependencies) and type-checks for
 `x86_64-unknown-linux-gnu` in CI. Its runtime behaviour has not been

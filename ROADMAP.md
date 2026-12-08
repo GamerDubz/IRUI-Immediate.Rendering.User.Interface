@@ -41,6 +41,8 @@ and delivers activations, slider and text values, menu commands, and keyboard fo
 The AppKit host type-checks for macOS in CI; its runtime is unexercised.
 The GTK host type-checks for Linux in CI; its runtime is unexercised.
 Both deliver native menu commands like Win32, compile-checked only.
+The UIKit host type-checks for iOS in CI (checkbox as UISwitch, no menu
+surface); its runtime is unexercised.
 Verify physical IME and assistive technology, and implement the other hosts.
 
 Candidate dependencies include `windows-rs`, `objc2`, `muda`, and `rfd`.

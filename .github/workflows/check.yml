@@ -30,6 +30,10 @@ jobs:
         run: |
           rustup target add x86_64-unknown-linux-gnu
           cargo +stable-x86_64-pc-windows-msvc check --locked -p irui-backend-os --features gtk --target x86_64-unknown-linux-gnu --all-targets
+      - name: Type-check the UIKit host for iOS
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo +stable-x86_64-pc-windows-msvc check --locked -p irui-backend-os --features uikit --target aarch64-apple-ios --all-targets
       - run: python scripts/check.py --separate-gpu-job
 
   gpu:

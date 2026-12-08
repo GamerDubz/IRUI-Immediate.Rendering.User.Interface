@@ -2,9 +2,9 @@
 //!
 //! The platform-neutral [`Projector`] compares arena snapshots and forwards
 //! changes to a [`NativeHost`]. The Win32 host (feature `windows`), the
-//! AppKit host (feature `appkit`), and the GTK4 host (feature `gtk`)
-//! project controls and expose native events for the application to
-//! consume. See PLAN.md P3.2 for the remaining work.
+//! AppKit host (feature `appkit`), the GTK4 host (feature `gtk`), and the
+//! UIKit host (feature `uikit`) project controls and expose native events
+//! for the application to consume. See PLAN.md P3.2 for the remaining work.
 
 use irui_core::core::NodeId;
 use irui_core::tree::NodeSnapshot;
@@ -87,6 +87,9 @@ pub mod apple_host;
 
 #[cfg(all(feature = "gtk", target_os = "linux"))]
 pub mod gtk_host;
+
+#[cfg(all(feature = "uikit", any(target_os = "ios", target_os = "tvos")))]
+pub mod uikit_host;
 
 #[cfg(test)]
 mod tests {

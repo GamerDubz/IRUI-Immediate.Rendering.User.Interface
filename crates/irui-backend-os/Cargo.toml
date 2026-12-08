@@ -13,6 +13,8 @@ appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 # GTK4 native host (hand-written libgtk-4 FFI subset, no crate deps).
 # Only builds on Linux targets.
 gtk = []
+# UIKit native host (objc2). Only builds on iOS/tvOS targets.
+uikit = ["dep:objc2", "dep:objc2-ui-kit", "dep:objc2-foundation"]
 
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.1.0" }
@@ -20,6 +22,11 @@ irui-core = { path = "../irui-core", version = "0.1.0" }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
+
+[target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-ui-kit = { version = "0.3", optional = true }
 objc2-foundation = { version = "0.3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
