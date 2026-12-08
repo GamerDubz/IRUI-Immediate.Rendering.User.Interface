@@ -173,7 +173,10 @@ mod tests {
         let mut gallery = TestHarness::<Demo>::new(model, SIZE);
         for line in PATTERNS.lines().filter(|line| !line.is_empty()) {
             let rect = gallery.app.find_rect(line).unwrap();
-            assert!(rect.right() <= SIZE.w && rect.bottom() <= SIZE.h, "{line}: {rect:?}");
+            assert!(
+                rect.right() <= SIZE.w && rect.bottom() <= SIZE.h,
+                "{line}: {rect:?}"
+            );
         }
         assert!(gallery.click_text("Copy Rust snippets"));
         let status = gallery.app.find_rect("Copied").unwrap();
