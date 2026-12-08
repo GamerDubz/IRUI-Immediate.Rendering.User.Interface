@@ -148,6 +148,11 @@ default until the measurements say otherwise.
 Verification: analytic-consistency tests (split-step equality,
 critical-damping agreement with Euler at 60 Hz, big-dt stability where
 Euler diverges, underdamped overshoot preserved), plus full gates.
+Driver switch: `Ui::motion` now steps with `step_exact` at the same
+fixed 1/60 dt — measured agreement with Euler at steady rates (core
+tests), exactness retained if dt ever becomes wall-clock. Real-elapsed
+dt remains a bigger semantic change (frame-count animation today) and
+is not taken here.
 
 ### P3.6 — Spatial culling evaluation (slice 2)
 

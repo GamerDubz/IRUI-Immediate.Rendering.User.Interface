@@ -89,7 +89,8 @@ win is iteration/batching); build-time pruning wired into the pipeline
 against root ∪ damage bounds (overflow content inside damage survives).
 Animation-driver evaluation: exact closed-form spring step prototyped
 (`Spring::step_exact`, std-gated) — stable at dt=0.25 s where Euler
-diverges, consistent under step splitting; Euler remains default.
+diverges, consistent under step splitting; `Ui::motion` now steps with
+it at the same fixed 1/60 dt (measured agreement at steady rates).
 WGSL/XR evaluations remain open.
 
 ### Trigger-based work

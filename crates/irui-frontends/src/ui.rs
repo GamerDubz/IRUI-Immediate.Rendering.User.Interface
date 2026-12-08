@@ -1654,7 +1654,10 @@ impl<P: Program> App<P> {
                     ];
                     for (s, t) in springs.iter_mut().zip(vals) {
                         s.target = t;
-                        s.step(1.0 / 60.0);
+                        // Exact integrator: agrees with Euler at steady
+                        // 1/60 (measured in irui-core anim tests) and
+                        // stays stable if dt ever becomes wall-clock.
+                        s.step_exact(1.0 / 60.0);
                     }
                     self.new_rects.insert(
                         id,
