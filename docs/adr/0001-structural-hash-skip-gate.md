@@ -28,7 +28,7 @@ mutation with no signal change was wrongly skipped (caught by
 
 ## Consequences
 
-- Idle cost is view+hash (~25–45µs for a 303-node tree in `PERF.md`),
+- Idle cost is view+hash for unchanged views,
   dominated by user `format!` calls; layout/paint cost is ~zero when idle.
 - Correctness does not depend on users routing state through signals.
 - View closures must be cheap to re-run (arena/interning make this the

@@ -1,6 +1,6 @@
 //! # irui-backend-web — IRUI Layer 4, web target (first slice)
 //!
-//! The binary arena-patch protocol (ROADMAP P2.3): a remote shell
+//! In the binary arena-patch protocol, a remote shell
 //! (DOM, canvas, or a test double) receives `Patch`es instead of the
 //! retained tree and replays them onto its own node map. Producer
 //! side is `App::arena_snapshot()` (front-ends) over core-owned

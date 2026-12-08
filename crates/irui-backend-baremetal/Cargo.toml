@@ -7,9 +7,9 @@ license-file.workspace = true
 repository.workspace = true
 
 [features]
-# Scanline-painting evaluation (P3.3): embedded-graphics mono-font painting.
+# Scanline-painting evaluation: embedded-graphics mono-font painting.
 embedded-graphics = ["dep:embedded-graphics"]
-# Scanline-painting evaluation (P3.3): fontdue TTF rasterization.
+# Scanline-painting evaluation: fontdue TTF rasterization.
 fontdue = ["dep:fontdue"]
 
 [dependencies]

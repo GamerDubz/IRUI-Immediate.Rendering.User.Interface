@@ -1,8 +1,8 @@
 # GUIDE.md — IRUI tutorial
 
-Task-oriented walkthrough. Every snippet mirrors a runnable example in
-`examples/` (paths noted). Build commands use the MSVC toolchain on this
-machine: `cargo +stable-x86_64-pc-windows-msvc …` (see `CONTRIBUTING.md`).
+These snippets follow the runnable [examples](examples). Use stable Rust
+with the MSVC toolchain on Windows. See [Contributing](CONTRIBUTING.md)
+for toolchain setup.
 
 ## 1. Elm counter (Iced shape) — `examples/counter.rs`
 
@@ -194,14 +194,13 @@ ui.key(42); ui.button("target");   // next widget only
   `examples/windowed_cpu.rs`; terminal output via `TerminalDevice`.
 - **Real editor app**: `examples/editor.rs` (gutter, wrapping, paste,
   saved document + PPM screenshot output).
-- **Animations**: `Spring`/`Easing`/`Keyframes` (`src/anim.rs`) driven by
+- **Animations**: `Spring`/`Easing`/`Keyframes` in [irui-core](crates/irui-core/src/anim.rs), driven by
   `App::wake_in` — `examples/animation.rs`.
 - **Debugging**: `App::debug_tree()` inspector dump, `TestHarness`
   headless driver, `App::accessibility_tree()` (+ AccessKit conversion).
 
 ## Next steps
 
-- `TESTING.md` — headless testing patterns (simulated input, pixel asserts).
-- `ARCHITECTURE.md` — seams, ecosystem mapping, invariants.
-- `PERF.md` — measured frame costs and comparisons.
+- [Testing](TESTING.md) covers simulated input and pixel assertions.
+- [Architecture](ARCHITECTURE.md) describes the extension seams and invariants.
 - The optional `mcp` feature builds the `irui` CLI and its read-only stdio MCP server. Use `irui inspect --json` for demo diagnostics or `irui render PATH` for a local PPM.

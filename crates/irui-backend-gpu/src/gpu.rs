@@ -1234,7 +1234,7 @@ mod tests {
     #[test]
     fn shader_parses_and_validates_without_gpu() {
         // The custom WGSL is otherwise only validated when a GPU device
-        // is created; naga checks it on any host (P3.6 WGSL evaluation).
+        // is created; naga checks it on any host.
         let module = wgpu::naga::front::wgsl::parse_str(SHADER).expect("WGSL parses");
         let mut validator = wgpu::naga::valid::Validator::new(
             wgpu::naga::valid::ValidationFlags::all(),
@@ -1331,7 +1331,7 @@ mod tests {
 
     #[test]
     fn xr_stereo_pair_translates_on_offscreen_gpu() {
-        // XR evaluation prototype (P3.6): per-eye translated copies of
+        // XR evaluation prototype: per-eye translated copies of
         // the same scene through the offscreen wgpu path. Skips without
         // an adapter, like the other GPU tests.
         let mut gpu = match WgpuRenderer::new_offscreen(200, 100) {
@@ -1365,7 +1365,7 @@ mod tests {
         assert_eq!(red_span(50.0), (140..160).collect::<Vec<_>>(), "right eye");
     }
 
-    /// P3.5 glyphon evaluation: same string through glyphon vs our
+    /// Glyphon evaluation: same string through glyphon vs our
     /// built-in bitmap text path, timed prepare+render on this adapter.
     #[cfg(feature = "glyphon-eval")]
     #[test]

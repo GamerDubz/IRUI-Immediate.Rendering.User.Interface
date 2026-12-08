@@ -21,10 +21,6 @@ def main() -> None:
     parser.add_argument("--separate-gpu-job", action="store_true",
                         help="Run the all-feature GPU crate suite in a separate required job.")
     args = parser.parse_args()
-    roadmap = (ROOT / "ROADMAP.md").read_text(encoding="utf-8")
-    next_items = [line for line in roadmap.splitlines() if line.startswith("### \u23ed ")]
-    if len(next_items) != 1:
-        raise SystemExit(f"ROADMAP.md needs one next-item heading, found {len(next_items)}")
     cargo = ["cargo", *TOOLCHAIN]
     run(sys.executable, "scripts/check_manifests.py")
     run(sys.executable, ".claude/hooks/test_hooks.py")

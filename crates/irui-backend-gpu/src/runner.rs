@@ -1,6 +1,5 @@
 //! winit runner for the wgpu renderer (feature `window`): event loop
-//! feeding `FrameInput`, AccessKit/IME/clipboard wiring. Split from
-//! `gpu.rs` by ROADMAP P1.1 slice 4; logic unchanged.
+//! feeding `FrameInput` with IME and optional AccessKit and clipboard support.
 
 use crate::gpu::WgpuRenderer;
 use irui_core::core::*;
@@ -18,9 +17,6 @@ use winit::window::{Window, WindowAttributes, WindowId};
 /// apps sleep in `ControlFlow::Wait` instead of spinning view+hash.
 #[derive(Debug)]
 pub struct IruiWake;
-
-#[deprecated(note = "Use IruiWake instead")]
-pub use IruiWake as FusionWake;
 
 /// Internal event-loop user event: signal wakeups + (optionally) AccessKit
 /// adapter events delivered through the loop proxy.
@@ -451,7 +447,6 @@ pub fn run_windowed<P: Program>(
         backspace: false,
         trace_path: std::env::var_os("IRUI_TRACE_FILE").map(Into::into),
         deadline: std::env::var("IRUI_SMOKE_SECONDS")
-            .or_else(|_| std::env::var("FUSION_SMOKE_SECONDS"))
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s)),

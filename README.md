@@ -13,10 +13,12 @@ See [LICENSE](LICENSE) for both texts.
 
 ## Quickstart
 
-From an IRUI checkout, run the headless counter demo:
+Install stable Rust, then clone IRUI and run the headless counter demo.
 
 ```sh
-cargo run --example counter
+git clone https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface.git irui
+cd irui
+cargo run --locked --example counter
 ```
 
 The demo writes `target/counter.ppm`. To use the library from a separate
@@ -25,7 +27,7 @@ to match your directory layout:
 
 ```toml
 [dependencies]
-irui = { path = "../IRUI-ImmediateRenderingUserInterface" }
+irui = { path = "../irui" }
 ```
 
 Save the following as `src/main.rs` in your project, then run `cargo run`
@@ -107,12 +109,6 @@ JSONL
 Expect three JSON responses: the negotiated protocol version, four read-only
 tools, and the built-in counter's 400 × 300 viewport with `count: 0`. No file is
 created. This smoke test inspects the demo, not another running IRUI app.
-
-For projects upgrading from Fusion UI, see the [migration notes](CHANGELOG.md#branding-and-migration).
-
-## Performance
-
-[PERF.md](PERF.md) records the workloads, measurements and comparison limits.
 
 ## Component workbench
 

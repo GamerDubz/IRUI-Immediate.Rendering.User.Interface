@@ -1,4 +1,4 @@
-//! Happy path (P1.6): the minimal windowed app — `irui::run` only.
+//! Happy path: the minimal windowed app — `irui::run` only.
 //! Run: cargo run --release --features window,softbuffer --example happy_path
 
 #[cfg(feature = "window")]

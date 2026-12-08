@@ -1,6 +1,5 @@
 //! Taffy whole-tree solver plugin (feature `taffy-layout`): builds a
 //! TaffyTree mirroring the arena, solves once, writes absolute rects.
-//! Moved out of `irui-core::tree` by ROADMAP P1.1 slice 2; logic unchanged.
 
 use irui_core::core::*;
 use irui_core::tree::{children, measure_ex, LayoutCache, Node, WidgetRegistry};

@@ -138,24 +138,24 @@ impl Server {
             Some(Value::Object(args)) => Some(args),
             _ => return Err("Expected an object in arguments"),
         };
-        if matches!(name, "irui_render" | "fusion_render") {
+        if name == "irui_render" {
             return Err("MCP is read-only; use irui render PATH for an explicit local export");
         }
         if args.is_some_and(|args| !args.is_empty()) {
             return Err("This tool takes no arguments");
         }
         let (text, structured) = match name {
-            "irui_version" | "fusion_version" => (version(), version_json()),
-            "irui_features" | "fusion_features" => (features(), features_json()),
-            "irui_scene_texts" | "irui_inspect" | "fusion_scene_texts" | "fusion_inspect" => {
+            "irui_version" => (version(), version_json()),
+            "irui_features" => (features(), features_json()),
+            "irui_scene_texts" | "irui_inspect" => {
                 // The demo has no inputs or external state. Build it once
                 // and serve snapshots without rerunning layout or paint.
-                let (legacy_text, summary) = self.demo.get_or_insert_with(|| {
+                let (scene_text, summary) = self.demo.get_or_insert_with(|| {
                     let app = demo_app();
                     (scene_texts(&app), inspect_json(&app))
                 });
-                let text = if matches!(name, "irui_scene_texts" | "fusion_scene_texts") {
-                    legacy_text.clone()
+                let text = if name == "irui_scene_texts" {
+                    scene_text.clone()
                 } else {
                     summary.to_string()
                 };

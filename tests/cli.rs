@@ -63,12 +63,24 @@ fn mcp_stdio_negotiates_and_inspects_without_writing_by_default() {
     let handshake = &responses[1]["result"];
     assert_eq!(handshake["protocolVersion"], "2025-11-25");
     assert_eq!(handshake["serverInfo"]["version"], irui::VERSION);
+    assert_eq!(handshake["serverInfo"]["name"], "irui");
     let tools = responses[2]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 4);
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "irui_version",
+            "irui_features",
+            "irui_scene_texts",
+            "irui_inspect"
+        ]
+    );
     assert!(tools
         .iter()
         .all(|tool| tool["annotations"]["readOnlyHint"] == true));
-    assert!(tools.iter().all(|tool| tool["name"] != "irui_render"));
     assert_eq!(
         responses[3]["result"]["structuredContent"]["version"],
         irui::VERSION
@@ -138,7 +150,7 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn mcp_legacy_render_cannot_create_or_replace_files() {
+fn mcp_rejects_render_calls_without_creating_or_replacing_files() {
     let dir = TempDir::new();
     std::fs::write(dir.0.join("existing.ppm"), b"keep").unwrap();
     let existing = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"irui_render","arguments":{"path":"existing.ppm"}}}"#;
@@ -164,27 +176,4 @@ fn mcp_2025_03_26_handles_batch_requests() {
     assert_eq!(batch[0]["id"], 2);
     assert_eq!(batch[1]["id"], "second");
     assert!(batch[1]["result"]["structuredContent"].is_null());
-}
-
-#[test]
-fn renamed_mcp_advertises_irui_but_accepts_legacy_read_only_calls() {
-    let replies = mcp(
-        None,
-        &[
-            INITIALIZE,
-            INITIALIZED,
-            LIST,
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"irui_inspect"}}"#,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fusion_inspect"}}"#,
-            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fusion_render"}}"#,
-        ],
-    );
-    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "irui");
-    assert!(replies[1]["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|tool| tool["name"].as_str().unwrap().starts_with("irui_")));
-    assert_eq!(replies[2]["result"], replies[3]["result"]);
-    assert_eq!(replies[4]["error"]["code"], -32602);
 }

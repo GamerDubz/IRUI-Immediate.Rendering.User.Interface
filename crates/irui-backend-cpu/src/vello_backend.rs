@@ -137,7 +137,7 @@ impl GpuDevice for VelloCpuDevice {
     }
 }
 
-/// Layer-4 contract (P1.5): delegates to `GpuDevice::draw`; damage
+/// Layer-4 contract: delegates to `GpuDevice::draw`; damage
 /// rects accepted, full repaint per frame.
 impl IRUIBackend for VelloCpuDevice {
     type Error = core::convert::Infallible;

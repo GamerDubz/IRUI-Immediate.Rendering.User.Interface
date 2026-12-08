@@ -1,5 +1,4 @@
-# This machine's paging file is too small for fully parallel builds
-# (os error 1455, corrupt rlibs). Cap rustc parallelism repo-wide;
-# override per-invocation with -j.
+# Limit parallel builds to avoid exhausting paging space on Windows.
+# Override locally with -j when sufficient memory is available.
 [build]
 jobs = 2

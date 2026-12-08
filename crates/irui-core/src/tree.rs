@@ -1075,7 +1075,7 @@ pub struct Retained {
     pub order: Vec<NodeId>,
 }
 
-/// Wire-ready snapshot of one arena node (P2.3 patch protocol input):
+/// Wire-ready snapshot of one arena node for the patch protocol.
 /// identity, parent link, kind, resolved text, laid-out rect and the
 /// node's own style. Produced by `App::arena_snapshot()` in the
 /// front-ends; diffed/encoded by `irui-backend-web`.
@@ -1202,7 +1202,7 @@ pub fn build_scene(
     build_scene_ex(arena, idx, rects, interner, text, hover, items, None)
 }
 
-/// Previous frame's scene data for `build_scene_persistent` (M10 prototype,
+/// Previous frame's scene data for `build_scene_persistent` (experimental,
 /// feature `persistent-arena`): per-node subtree hashes and rects, plus the
 /// previous frame's flat item buffer with per-node (start, len) ranges into
 /// it — recording ranges (not per-node item vecs) keeps reuse allocation-free

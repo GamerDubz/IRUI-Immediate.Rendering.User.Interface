@@ -1,9 +1,8 @@
-//! kasuari linear-constraint solver plugin (feature `kasuari-layout`,
-//! P3.5 evaluation): solves each container's children as a Cassowary
+//! kasuari linear-constraint solver plugin (feature `kasuari-layout`): solves each container's children as a Cassowary
 //! system — direction, gap, padding, explicit/measured sizes, grow
 //! distribution, justify and align — behind the same `arrange` seam as
 //! the built-in solver and taffy. Grid containers and margined children
-//! fall back to the built-in solver for that subtree; see PLAN.md P3.5.
+//! fall back to the built-in solver for that subtree.
 
 use irui_core::core::*;
 use irui_core::tree::{arrange_ex, children, measure_ex, LayoutCache, Node, WidgetRegistry};

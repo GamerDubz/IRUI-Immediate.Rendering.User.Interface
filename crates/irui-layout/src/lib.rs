@@ -3,12 +3,10 @@
 //! Text/layout engines behind the `irui-core` seams: cosmic-text shaping
 //! (`shaped-text`), parley measurement (`parley-text`), the ropey editor
 //! buffer (`rope`) and the taffy whole-tree solver (`taffy-layout`).
-//! Extracted from the single `irui` crate by ROADMAP P1.1 slice 2
-//! (behaviour unchanged); the `irui` facade re-exports every item at its
-//! original path. The built-in flex/grid solver stays in `irui-core` as
-//! the dependency-free default.
+//! The `irui` facade re-exports the optional plugins. The built-in flex/grid
+//! solver in `irui-core` is the dependency-free default.
 //!
-//! The one core-facing layout seam is [`arrange`] (P1.3): front-ends
+//! The one core-facing layout seam is [`arrange`]: front-ends
 //! call it once and never know which solver ran — taffy under
 //! `taffy-layout`, the built-in solver otherwise. Text goes through
 //! core's `TextSystem` trait; cosmic/parley above are its plugins

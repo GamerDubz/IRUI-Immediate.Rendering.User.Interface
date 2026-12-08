@@ -31,7 +31,7 @@ repository = "https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterfa
 name = "irui"
 path = "src/lib.rs"
 
-# Optional CLI + MCP stdio server (PLAN M9), kept out of default builds.
+# Optional CLI + MCP stdio server, kept out of default builds.
 [[bin]]
 name = "irui"
 path = "src/bin/irui.rs"
@@ -74,7 +74,7 @@ rope = ["irui-layout/rope", "irui-frontends/rope"]
 grapheme = ["irui-layout/grapheme", "irui-frontends/grapheme"]
 # Taffy layout backend (flex/grid/block solver) behind the same Style.
 taffy-layout = ["irui-layout/taffy-layout", "irui-frontends/taffy-layout"]
-# kasuari constraint layout backend (P3.5 evaluation; taffy wins when both on).
+# kasuari constraint layout backend (taffy wins when both are enabled).
 kasuari-layout = ["irui-layout/kasuari-layout"]
 # CPU framebuffer presentation. Reuses the window feature’s winit runner.
 softbuffer = ["irui-backend-cpu/softbuffer", "window"]
@@ -97,23 +97,22 @@ vello = ["dep:wgpu", "dep:pollster", "irui-backend-gpu/vello"]
 tiny-skia = ["irui-backend-cpu/tiny-skia"]
 # Terminal (ANSI/crossterm) runner over the same scene.
 tui = ["irui-backend-tui/crossterm"]
-# M10 prototype: reuse retained scene items for subtrees whose hash+rect are
-# unchanged (persistent arena). Off by default; see PLAN.md M10.
+# Experimental reuse of retained scene items for unchanged subtrees.
 persistent-arena = ["irui-core/persistent-arena", "irui-frontends/persistent-arena"]
 # Native file dialogs via rfd (FileDialog seam on App).
 file-dialog = ["dep:rfd"]
 
 [dependencies]
-# Layer 2 core (ROADMAP P1.1); dependency-free itself, see crates/irui-core.
+# Layer 2 core; dependency-free itself, see crates/irui-core.
 irui-core = { path = "crates/irui-core", version = "0.1.0" }
-# Layer 3 solver plugins (ROADMAP P1.1 slice 2), see crates/irui-layout.
+# Layer 3 solver plugins, see crates/irui-layout.
 irui-layout = { path = "crates/irui-layout", version = "0.1.0" }
-# Layer 1 front-end (ROADMAP P1.1 slice 3), see crates/irui-frontends.
+# Layer 1 front-end, see crates/irui-frontends.
 irui-frontends = { path = "crates/irui-frontends", version = "0.1.0" }
-# Layer 4 backends (ROADMAP P1.1 slice 4), see crates/irui-backend-*.
+# Layer 4 backends, see crates/irui-backend-*.
 irui-backend-gpu = { path = "crates/irui-backend-gpu", version = "0.1.0" }
 irui-backend-cpu = { path = "crates/irui-backend-cpu", version = "0.1.0" }
-# Layer 4 terminal target (ROADMAP P2.2), see crates/irui-backend-tui.
+# Layer 4 terminal target, see crates/irui-backend-tui.
 irui-backend-tui = { path = "crates/irui-backend-tui", version = "0.1.0" }
 serde_json = { version = "1.0.157", optional = true }
 png = { version = "0.18.1", optional = true }

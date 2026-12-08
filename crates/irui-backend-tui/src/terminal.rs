@@ -2,8 +2,6 @@
 //! escapes — rects become background-coloured cell runs, text is
 //! written as real terminal text at cell coordinates (cell ≈ 8×16px
 //! by default), wrapped with UAX#14 line-break opportunities.
-//! Moved from `irui_core::render` by ROADMAP P2.2 (logic unchanged
-//! except wrapping); behind `IRUIBackend` since P2.2.
 
 use irui_core::core::*;
 use irui_core::render::{Batch, DisplayItem, GpuDevice};
@@ -288,7 +286,7 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
     }
 }
 
-/// Layer-4 contract (P2.2): delegates to `GpuDevice::draw`; damage
+/// Layer-4 contract: delegates to `GpuDevice::draw`; damage
 /// rects accepted, cell-diff present makes unchanged cells free.
 impl<W: std::io::Write> irui_core::backend::IRUIBackend for TerminalDevice<W> {
     type Error = core::convert::Infallible;

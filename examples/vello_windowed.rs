@@ -99,11 +99,14 @@ fn main() {
                 }
             };
             match VelloDevice::for_surface(&instance, surface, 520, 320) {
-                Ok(mut dev) => {
-                    // Vector glyph outlines from cosmic-text; without a text
-                    // system installed, VelloDevice skips Text items.
+                Ok(dev) => {
+                    // Vello needs glyph outlines from the optional text system.
                     #[cfg(feature = "shaped-text")]
-                    dev.set_text_system(std::rc::Rc::new(CosmicTextSystem::new()));
+                    let dev = {
+                        let mut dev = dev;
+                        dev.set_text_system(std::rc::Rc::new(CosmicTextSystem::new()));
+                        dev
+                    };
                     self.dev = Some(dev);
                 }
                 Err(e) => {
@@ -182,7 +185,6 @@ fn main() {
     }
 
     let deadline = std::env::var("IRUI_SMOKE_SECONDS")
-        .or_else(|_| std::env::var("FUSION_SMOKE_SECONDS"))
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
         .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s));

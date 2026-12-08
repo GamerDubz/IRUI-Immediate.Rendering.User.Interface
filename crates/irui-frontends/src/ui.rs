@@ -1389,7 +1389,7 @@ pub struct App<P: Program> {
     arrange_scratch: Vec<Size>,
     batches: Vec<Batch>,
     scene_chunk_y: Vec<(f32, f32)>,
-    // M10 persistent-arena prototype (feature `persistent-arena`): last
+    // Persistent-arena prototype (feature `persistent-arena`): last
     // frame's per-node subtree items + subtree hashes, reused by
     // `build_scene_persistent` when hash+rect are unchanged.
     #[cfg(feature = "persistent-arena")]
@@ -2373,8 +2373,7 @@ impl<P: Program> App<P> {
         }
         out
     }
-    /// Wire-ready snapshot of the whole arena tree (P2.3 patch
-    /// protocol input): every node with parent link, kind, resolved
+    /// Wire-ready snapshot of the whole arena tree for the patch protocol: every node with parent link, kind, resolved
     /// text, laid-out rect and style, in DFS order. Empty before the
     /// first frame.
     pub fn arena_snapshot(&self) -> Vec<NodeSnapshot> {
