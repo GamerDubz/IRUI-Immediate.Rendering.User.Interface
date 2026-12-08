@@ -103,7 +103,9 @@ the same element; specificity sums across the compound). External
 sheets slice: `<link rel="stylesheet" href>` resolved through an
 app-supplied loader closure on `HtmlState` (no IO in the frontend
 itself), parsed rules cached per href, document order preserved with
-`<style>` blocks. Stylo/Lightning CSS remain open.
+`<style>` blocks. Sibling slice: adjacent `+` and general `~`
+combinators over element siblings (text nodes ignored, per CSS).
+Stylo/Lightning CSS remain open.
 
 ### P3.5 — Constraint solver evaluation (first slice)
 

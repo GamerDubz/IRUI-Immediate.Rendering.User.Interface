@@ -365,6 +365,8 @@ enum Combinator {
     Root,
     Descendant,
     Child,
+    AdjacentSibling,
+    GeneralSibling,
 }
 
 /// A complex selector: parts left-to-right, each (combinator-to-left,
@@ -434,22 +436,44 @@ fn parse_simple_selector(raw: &str) -> Option<Vec<SimpleSelector>> {
 /// Parse one complex selector (`div .hot > span`); `None` if any part
 /// is empty or not a supported simple selector.
 fn parse_selector(raw: &str) -> Option<ComplexSelector> {
-    let mut parts = Vec::new();
-    for (segment_index, segment) in raw.split('>').enumerate() {
-        let simples: Vec<&str> = segment.split_whitespace().collect();
-        if simples.is_empty() {
-            return None;
-        }
-        for (index, simple) in simples.iter().enumerate() {
-            let combinator = if segment_index == 0 && index == 0 {
-                Combinator::Root
-            } else if index == 0 {
-                Combinator::Child
+    // Tokenize by isolating combinator characters, then walk
+    // simple/combinator alternation (adjacent simples = descendant).
+    let spaced: String = raw
+        .chars()
+        .flat_map(|c| {
+            if matches!(c, '>' | '+' | '~') {
+                format!(" {c} ").chars().collect::<Vec<_>>()
             } else {
-                Combinator::Descendant
-            };
-            parts.push((combinator, parse_simple_selector(simple)?));
+                vec![c]
+            }
+        })
+        .collect();
+    let mut parts = Vec::new();
+    let mut pending: Option<Combinator> = None;
+    for token in spaced.split_whitespace() {
+        match token {
+            ">" | "+" | "~" => {
+                if parts.is_empty() || pending.is_some() {
+                    return None;
+                }
+                pending = Some(match token {
+                    ">" => Combinator::Child,
+                    "+" => Combinator::AdjacentSibling,
+                    _ => Combinator::GeneralSibling,
+                });
+            }
+            simple => {
+                let combinator = pending.take().unwrap_or(if parts.is_empty() {
+                    Combinator::Root
+                } else {
+                    Combinator::Descendant
+                });
+                parts.push((combinator, parse_simple_selector(simple)?));
+            }
         }
+    }
+    if pending.is_some() || parts.is_empty() {
+        return None;
     }
     Some(ComplexSelector { parts })
 }
@@ -546,6 +570,7 @@ fn matches_from(
     index: usize,
     element: &Element,
     ancestors: &[&Element],
+    prev_siblings: &[&Element],
 ) -> bool {
     if !parts[index]
         .1
@@ -559,23 +584,47 @@ fn matches_from(
     }
     match parts[index].0 {
         Combinator::Child => ancestors.last().is_some_and(|parent| {
-            matches_from(parts, index - 1, parent, &ancestors[..ancestors.len() - 1])
+            matches_from(
+                parts,
+                index - 1,
+                parent,
+                &ancestors[..ancestors.len() - 1],
+                &[],
+            )
         }),
         Combinator::Descendant => ancestors
             .iter()
             .enumerate()
             .rev()
-            .any(|(i, ancestor)| matches_from(parts, index - 1, ancestor, &ancestors[..i])),
+            .any(|(i, ancestor)| matches_from(parts, index - 1, ancestor, &ancestors[..i], &[])),
+        Combinator::AdjacentSibling => prev_siblings.last().is_some_and(|sibling| {
+            matches_from(
+                parts,
+                index - 1,
+                sibling,
+                ancestors,
+                &prev_siblings[..prev_siblings.len() - 1],
+            )
+        }),
+        Combinator::GeneralSibling => prev_siblings.iter().enumerate().rev().any(|(i, sibling)| {
+            matches_from(parts, index - 1, sibling, ancestors, &prev_siblings[..i])
+        }),
         Combinator::Root => true,
     }
 }
 
-fn selector_matches(selector: &ComplexSelector, element: &Element, ancestors: &[&Element]) -> bool {
+fn selector_matches(
+    selector: &ComplexSelector,
+    element: &Element,
+    ancestors: &[&Element],
+    prev_siblings: &[&Element],
+) -> bool {
     matches_from(
         &selector.parts,
         selector.parts.len() - 1,
         element,
         ancestors,
+        prev_siblings,
     )
 }
 
@@ -631,13 +680,14 @@ fn style_from(
     element: &Element,
     rules: &[CssRule],
     ancestors: &[&Element],
+    prev_siblings: &[&Element],
     parent_style: &Style,
 ) -> Style {
     let mut style = Style::default();
     let mut matching: Vec<(u32, u32, u32, usize)> = rules
         .iter()
         .enumerate()
-        .filter(|(_, rule)| selector_matches(&rule.selector, element, ancestors))
+        .filter(|(_, rule)| selector_matches(&rule.selector, element, ancestors, prev_siblings))
         .map(|(index, rule)| {
             let (ids, classes, tags) = rule.selector.specificity();
             (ids, classes, tags, index)
@@ -716,9 +766,12 @@ impl HtmlState {
         self.clicks.clear();
         let mut rules = Vec::new();
         collect_stylesheets(nodes, &mut rules, self);
-        let root_style = Style::default();
-        let mut ancestors = Vec::new();
-        render_nodes(ui, self, nodes, "", &rules, &mut ancestors, &root_style);
+        let mut ctx = RenderCtx {
+            rules: &rules,
+            ancestors: Vec::new(),
+            parent_style: Style::default(),
+        };
+        render_nodes(ui, self, nodes, "", &mut ctx);
     }
 
     pub fn take_clicks(&mut self) -> Vec<String> {
@@ -735,18 +788,26 @@ impl HtmlState {
     }
 }
 
+struct RenderCtx<'a> {
+    rules: &'a [CssRule],
+    ancestors: Vec<&'a Element>,
+    parent_style: Style,
+}
+
 fn render_nodes<'a, M>(
     ui: &mut Ui<'_, M>,
     state: &mut HtmlState,
     nodes: &'a [HtmlNode],
     prefix: &str,
-    rules: &[CssRule],
-    ancestors: &mut Vec<&'a Element>,
-    parent_style: &Style,
+    ctx: &mut RenderCtx<'a>,
 ) {
+    let mut prev_siblings: Vec<&'a Element> = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         let path = format!("{prefix}/{index}");
-        render_node(ui, state, node, &path, rules, ancestors, parent_style);
+        render_node(ui, state, node, &path, ctx, &prev_siblings);
+        if let HtmlNode::Element(element) = node {
+            prev_siblings.push(element);
+        }
     }
 }
 
@@ -755,22 +816,19 @@ fn render_node<'a, M>(
     state: &mut HtmlState,
     node: &'a HtmlNode,
     path: &str,
-    rules: &[CssRule],
-    ancestors: &mut Vec<&'a Element>,
-    parent_style: &Style,
+    ctx: &mut RenderCtx<'a>,
+    prev_siblings: &[&'a Element],
 ) {
     match node {
         HtmlNode::Text(text) => {
             let style = Style {
-                fg: parent_style.fg,
-                font_size: parent_style.font_size,
+                fg: ctx.parent_style.fg,
+                font_size: ctx.parent_style.font_size,
                 ..Style::default()
             };
             ui.label_styled(text, style);
         }
-        HtmlNode::Element(element) => {
-            render_element(ui, state, element, path, rules, ancestors, parent_style)
-        }
+        HtmlNode::Element(element) => render_element(ui, state, element, path, ctx, prev_siblings),
     }
 }
 
@@ -779,14 +837,19 @@ fn render_element<'a, M>(
     state: &mut HtmlState,
     element: &'a Element,
     path: &str,
-    rules: &[CssRule],
-    ancestors: &mut Vec<&'a Element>,
-    parent_style: &Style,
+    ctx: &mut RenderCtx<'a>,
+    prev_siblings: &[&'a Element],
 ) {
     if element.tag == "style" || element.tag == "link" {
         return;
     }
-    let style = style_from(element, rules, ancestors, parent_style);
+    let style = style_from(
+        element,
+        ctx.rules,
+        &ctx.ancestors,
+        prev_siblings,
+        &ctx.parent_style,
+    );
     match element.tag.as_str() {
         "button" => {
             if ui.button_styled(&element.text_content(), style) {
@@ -826,11 +889,13 @@ fn render_element<'a, M>(
             ui.label_styled(&element.text_content(), style.font_size(size));
         }
         _ => {
-            ancestors.push(element);
-            ui.container(style.clone(), |ui| {
-                render_nodes(ui, state, &element.children, path, rules, ancestors, &style);
+            ctx.ancestors.push(element);
+            let saved = core::mem::replace(&mut ctx.parent_style, style.clone());
+            ui.container(style, |ui| {
+                render_nodes(ui, state, &element.children, path, ctx);
             });
-            ancestors.pop();
+            ctx.parent_style = saved;
+            ctx.ancestors.pop();
         }
     }
 }
@@ -1198,6 +1263,49 @@ mod tests {
         // No loader installed at all: link is skipped silently.
         let plain = harness(r#"<link rel="stylesheet" href="a.css"><div>x</div>"#);
         assert_ne!(host_of(&plain, "x").style.fg, Color::from_hex(0xff0000));
+    }
+
+    #[test]
+    fn sibling_combinators_match_by_element_order() {
+        let app = harness(
+            r#"<style>
+                 h1 + p { color: #ff0000; }
+                 h1 ~ span { color: #0000ff; }
+               </style>
+               <div><h1>title</h1>loose text<p>adjacent</p><p>later</p><span>anylater</span></div><p>orphan</p>"#,
+        );
+        assert_eq!(
+            node_with_text(&app, "adjacent").style.fg,
+            Color::from_hex(0xff0000),
+            "adjacent sibling (text node between does not break +)"
+        );
+        assert_ne!(
+            node_with_text(&app, "later").style.fg,
+            Color::from_hex(0xff0000),
+            "second p is not adjacent to h1"
+        );
+        assert_eq!(
+            node_with_text(&app, "anylater").style.fg,
+            Color::from_hex(0x0000ff),
+            "general sibling matches any later sibling"
+        );
+        assert_ne!(
+            node_with_text(&app, "orphan").style.fg,
+            Color::from_hex(0xff0000),
+            "no preceding h1 sibling at root level"
+        );
+        // Chained: h1 + p + span requires span immediately after that p.
+        let app = harness(
+            r#"<style>h1 + p + span { color: #00ff00; }</style><div><h1>t</h1><p>m</p><span>s</span><span>s2</span></div>"#,
+        );
+        assert_eq!(
+            node_with_text(&app, "s").style.fg,
+            Color::from_hex(0x00ff00)
+        );
+        assert_ne!(
+            node_with_text(&app, "s2").style.fg,
+            Color::from_hex(0x00ff00)
+        );
     }
 
     #[test]
