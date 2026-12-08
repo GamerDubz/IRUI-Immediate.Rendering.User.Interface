@@ -6,6 +6,8 @@ mod cli;
 mod demo;
 #[path = "irui/mcp.rs"]
 mod mcp;
+#[path = "irui/replay.rs"]
+mod replay;
 
 fn main() -> std::process::ExitCode {
     cli::run()
