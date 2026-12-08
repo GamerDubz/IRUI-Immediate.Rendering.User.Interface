@@ -24,3 +24,17 @@ sampled CPU pixels.
 For native presentation, run the `windowed` example with `IRUI_SMOKE_SECONDS=8`
 in the environment. Inspect the window before the runner exits.
 Recorded runs and comparison methodology live in [PERF.md](PERF.md).
+
+## Inspect a frame in Perfetto
+
+Set `IRUI_TRACE_FILE=irui-trace.json` before running the `windowed` example.
+Interact with the window, then close it normally to write the trace. Use a new
+file name: an existing file is never overwritten. Open the result in
+[Perfetto](https://ui.perfetto.dev/) to see layout and damage, scene and batching,
+and the device draw call on the CPU timeline. These timings do not measure GPU
+completion or display presentation, and separate CPU raster time is not split out.
+
+Custom hosts can call `App::enable_perfetto_trace()` and then write to any
+`std::io::Write` with `App::write_perfetto_trace()`. The capture keeps the
+latest 256 frames and records timings and counts, not text or input. Tracing
+is off by default.

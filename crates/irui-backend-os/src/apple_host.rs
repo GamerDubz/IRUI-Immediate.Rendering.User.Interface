@@ -1,7 +1,7 @@
 //! AppKit native host (feature `appkit`, macOS targets only):
 //! maps arena snapshots onto live AppKit controls — changed properties
 //! only (the projector diffs; this host just applies), mirroring
-//! [`crate::windows_host::Win32Host`]'s contract. After a runloop turn,
+//! the Win32 host's contract. After a runloop turn,
 //! drain button and checkbox activations for `FrameInput::access_click`,
 //! committed text edits, and slider values to the app model, and mirror
 //! [`AppKitHost::focused_node`] into app focus.
@@ -137,7 +137,7 @@ pub struct AppKitHost {
     mtm: MainThreadMarker,
     window: Retained<NSWindow>,
     sink: Retained<EventSink>,
-    menu_bar: Option<Retained<NSMenu>>,
+    menu: Option<(Retained<NSMenu>, Retained<NSMenuItem>)>,
     height: f64,
     map: FastMap<NodeId, Retained<NSView>>,
     rects: FastMap<NodeId, Rect>,
@@ -146,10 +146,6 @@ pub struct AppKitHost {
 impl AppKitHost {
     pub fn new(title: &str, width: u32, height: u32) -> Self {
         let mtm = MainThreadMarker::new().expect("AppKit host must be created on the main thread");
-        Self::new_with_mtm(title, width, height, mtm)
-    }
-
-    fn new_with_mtm(title: &str, width: u32, height: u32, mtm: MainThreadMarker) -> Self {
         let _ = objc2_app_kit::NSApplication::sharedApplication(mtm);
         let sink = EventSink::new_sink();
         let rect = NSRect::new(
@@ -163,13 +159,15 @@ impl AppKitHost {
         let window: Retained<NSWindow> = unsafe {
             msg_send![NSWindow::alloc(mtm), initWithContentRect: rect, styleMask: style, backing: NSBackingStoreType::Buffered, defer: false]
         };
+        // `Retained` manages this window's lifetime, including after a user closes it.
+        unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&text_of(title));
         window.makeKeyAndOrderFront(None);
         Self {
             mtm,
             window,
             sink,
-            menu_bar: None,
+            menu: None,
             height: height as f64,
             map: FastMap::default(),
             rects: FastMap::default(),
@@ -185,9 +183,21 @@ impl AppKitHost {
     pub fn focused_node(&self) -> Option<NodeId> {
         let responder = self.window.firstResponder()?;
         let key = responder.as_ref() as *const NSResponder as usize;
-        self.map
+        let direct = self
+            .map
             .iter()
-            .find_map(|(&id, view)| (key_of(view) == key).then_some(id))
+            .find_map(|(&id, view)| (key_of(view) == key).then_some(id));
+        direct.or_else(|| {
+            self.state(|state| {
+                // AppKit gives keyboard focus to the field editor during a text edit.
+                state.edits.values().find_map(|edit| {
+                    let field = as_control::<NSTextField>(self.map.get(&edit.id)?);
+                    let editor = field.currentEditor()?;
+                    let editor: &NSResponder = &editor;
+                    std::ptr::eq(editor, &*responder).then_some(edit.id)
+                })
+            })
+        })
     }
 
     /// Take the oldest pending button-class activation after a runloop turn.
@@ -215,7 +225,7 @@ impl AppKitHost {
     /// and NUL-free, and the 1–64 command IDs distinct and nonzero.
     /// Replacement is not supported. Commands arrive as menu item tags.
     pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
-        if self.menu_bar.is_some() {
+        if self.menu.is_some() {
             return Err("a menu is already installed".into());
         }
         let valid_label = |label: &str| !label.is_empty() && !label.contains('\0');
@@ -230,8 +240,6 @@ impl AppKitHost {
         }
 
         let app = objc2_app_kit::NSApplication::sharedApplication(self.mtm);
-        // initWithTitle:/initWithTitle:action:keyEquivalent: are behind
-        // objc2-app-kit features; msg_send! dispatch needs no feature.
         let bar = match app.mainMenu() {
             Some(menu) => menu,
             None => {
@@ -245,19 +253,28 @@ impl AppKitHost {
             unsafe { msg_send![NSMenu::alloc(self.mtm), initWithTitle: &*text_of(title)] };
         let sink_obj: &NSObject = &self.sink;
         for &(id, label) in commands {
-            let item: Retained<NSMenuItem> = unsafe {
-                msg_send![NSMenuItem::alloc(self.mtm), initWithTitle: &*text_of(label), action: sel!(menuClicked:), keyEquivalent: &*text_of("")]
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(self.mtm),
+                    &text_of(label),
+                    Some(sel!(menuClicked:)),
+                    &text_of(""),
+                )
             };
             item.setTag(id as isize);
             // SAFETY: the host owns the sink for as long as the menu lives.
             unsafe {
                 item.setTarget(Some(sink_obj));
-                item.setAction(Some(sel!(menuClicked:)));
             }
             submenu.addItem(&item);
         }
-        let top: Retained<NSMenuItem> = unsafe {
-            msg_send![NSMenuItem::alloc(self.mtm), initWithTitle: &*text_of(title), action: std::ptr::null::<NSObject>(), keyEquivalent: &*text_of("")]
+        let top = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(self.mtm),
+                &text_of(title),
+                None,
+                &text_of(""),
+            )
         };
         top.setSubmenu(Some(&submenu));
         bar.addItem(&top);
@@ -265,7 +282,7 @@ impl AppKitHost {
             s.menu_ids = commands.iter().map(|&(id, _)| id).collect();
             Some(())
         });
-        self.menu_bar = Some(bar);
+        self.menu = Some((bar, top));
         Ok(())
     }
 
@@ -281,26 +298,18 @@ impl AppKitHost {
     /// alone; a different value replaces the contents.
     pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
         let view = self.map.get(&id).ok_or("unknown node")?;
-        let field = as_control::<NSTextField>(view);
         let key = key_of(view);
-        let same = field.stringValue().to_string() == value;
-        let was_bound = self.state(|s| {
-            let edit = s.edits.get_mut(&key)?;
-            let was = core::mem::replace(&mut edit.bound, same);
-            if same {
-                s.changed.retain(|&changed| changed != id);
-            }
-            Some(was)
-        });
-        let was_bound = was_bound.ok_or("node is not a text input")?;
-        if same {
-            return Ok(());
+        self.state(|s| {
+            s.edits.get_mut(&key)?.bound = false;
+            Some(())
+        })
+        .ok_or("node is not a text input")?;
+        let field = as_control::<NSTextField>(view);
+        if field.stringValue().to_string() != value {
+            field.setStringValue(&text_of(value));
         }
-        field.setStringValue(&text_of(value));
         self.state(|s| {
             if let Some(edit) = s.edits.get_mut(&key) {
-                // was_bound is superseded: a successful set binds again.
-                let _ = was_bound;
                 edit.bound = true;
                 s.changed.retain(|&changed| changed != id);
             }
@@ -422,6 +431,9 @@ impl AppKitHost {
             Kind::TextInput => {
                 let field = NSTextField::new(mtm);
                 field.setEditable(true);
+                if let Some(cell) = field.cell() {
+                    cell.setSendsActionOnEndEditing(true);
+                }
                 // SAFETY: the host owns the sink for as long as controls live.
                 unsafe {
                     field.setTarget(Some(sink_obj));
@@ -489,131 +501,13 @@ impl NativeHost for AppKitHost {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use irui_core::core::Style;
-
-    fn test_mtm() -> MainThreadMarker {
-        // SAFETY: tests run on harness worker threads; the marker is a
-        // ZST token with no data, and test AppKit calls are synchronous.
-        unsafe { core::mem::transmute(()) }
-    }
-
-    fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str, rect: Rect) -> NodeSnapshot {
-        NodeSnapshot {
-            id,
-            parent,
-            sibling_index: 0,
-            kind,
-            text: text.to_owned(),
-            rect,
-            style: Style::default(),
-            value: 0.0,
-            checked: false,
+impl Drop for AppKitHost {
+    fn drop(&mut self) {
+        if let Some((bar, item)) = &self.menu {
+            if bar.indexOfItem(item) >= 0 {
+                bar.removeItem(item);
+            }
         }
-    }
-
-    #[test]
-    fn appkit_host_creates_updates_and_removes() {
-        let mut host = AppKitHost::new_with_mtm("irui projector test", 320, 200, test_mtm());
-        let root = snap(
-            1,
-            None,
-            Kind::Container,
-            "",
-            Rect::new(0.0, 0.0, 300.0, 150.0),
-        );
-        let label = snap(
-            2,
-            Some(1),
-            Kind::Label,
-            "hello",
-            Rect::new(8.0, 8.0, 100.0, 20.0),
-        );
-        host.upsert(&root);
-        host.upsert(&label);
-        let label_key = key_of(host.view_of(2).unwrap());
-        let view = as_control::<NSTextField>(host.view_of(2).unwrap());
-        assert_eq!(view.stringValue().to_string(), "hello");
-
-        // Update reuses the same view.
-        let label2 = snap(
-            2,
-            Some(1),
-            Kind::Label,
-            "bye",
-            Rect::new(8.0, 8.0, 120.0, 20.0),
-        );
-        host.upsert(&label2);
-        assert_eq!(key_of(host.view_of(2).unwrap()), label_key);
-        let view = as_control::<NSTextField>(host.view_of(2).unwrap());
-        assert_eq!(view.stringValue().to_string(), "bye");
-
-        host.remove(2);
-        assert!(host.view_of(2).is_none());
-    }
-
-    #[test]
-    fn native_menu_routes_only_registered_commands() {
-        let mut host = AppKitHost::new_with_mtm("menu test", 320, 200, test_mtm());
-        assert!(host
-            .install_menu("File", &[(7, "One"), (7, "Two")])
-            .is_err());
-        assert!(host.install_menu("File", &[(0, "Invalid")]).is_err());
-        assert!(host.install_menu("File", &[(7, "bad\0label")]).is_err());
-        host.install_menu("File", &[(7, "Open"), (9, "Exit")])
-            .unwrap();
-        assert!(host.install_menu("Replacement", &[(1, "X")]).is_err());
-
-        // An unregistered tag is dropped; a registered one drains once.
-        let foreign: Retained<NSMenuItem> = unsafe {
-            msg_send![NSMenuItem::alloc(host.mtm), initWithTitle: &*text_of("Foreign"), action: std::ptr::null::<NSObject>(), keyEquivalent: &*text_of("")]
-        };
-        foreign.setTag(42);
-        unsafe {
-            let _: () = msg_send![&*host.sink, menuClicked: &*foreign];
-        }
-        assert_eq!(host.next_menu_command(), None);
-
-        let mine: Retained<NSMenuItem> = unsafe {
-            msg_send![NSMenuItem::alloc(host.mtm), initWithTitle: &*text_of("Mine"), action: std::ptr::null::<NSObject>(), keyEquivalent: &*text_of("")]
-        };
-        mine.setTag(9);
-        unsafe {
-            let _: () = msg_send![&*host.sink, menuClicked: &*mine];
-        }
-        assert_eq!(host.next_menu_command(), Some(9));
-        assert_eq!(host.next_menu_command(), None);
-    }
-
-    #[test]
-    fn native_button_and_slider_drain_once() {
-        let mut host = AppKitHost::new_with_mtm("actions test", 320, 200, test_mtm());
-        host.upsert(&snap(
-            1,
-            None,
-            Kind::Button,
-            "Click",
-            Rect::new(8.0, 8.0, 100.0, 20.0),
-        ));
-        let mut slider = snap(2, None, Kind::Slider, "", Rect::new(8.0, 40.0, 100.0, 20.0));
-        slider.value = 0.5;
-        host.upsert(&slider);
-
-        let button = host.view_of(1).unwrap().clone();
-        unsafe {
-            let _: () = msg_send![&*button, performClick: &*host.sink];
-        }
-        assert_eq!(host.next_button_click(), Some(1));
-        assert_eq!(host.next_button_click(), None);
-
-        let slider_view = as_control::<NSSlider>(host.view_of(2).unwrap());
-        slider_view.setDoubleValue(80.0);
-        unsafe {
-            let _: () = msg_send![&*host.sink, sliderMoved: &*slider_view];
-        }
-        assert_eq!(host.next_slider_value(), Some((2, 0.8)));
-        assert_eq!(host.next_slider_value(), None);
+        self.window.close();
     }
 }

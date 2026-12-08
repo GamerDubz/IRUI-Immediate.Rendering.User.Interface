@@ -21,6 +21,9 @@ use irui_core::backend::{Frame, IRUIBackend};
 use irui_core::core::{Color, Interner, Rect};
 use irui_core::render::{CpuRenderer, DisplayItem};
 
+// Strip raster coordinates must represent every integer pixel boundary.
+const MAX_RASTER_DIMENSION: u32 = 1 << 24;
+
 /// Caller-owned framebuffer plus strip scratch. Rendering paints through
 /// [`CpuRenderer::render_strips`] into scratch strips and copies into the
 /// framebuffer — every row for a full repaint, or only the rows
@@ -36,7 +39,8 @@ pub struct FixedSurface<'a> {
 
 impl<'a> FixedSurface<'a> {
     /// `fb` must hold exactly `w * h` ARGB pixels; `scratch` must hold a
-    /// nonzero whole number of rows. Returns `None` otherwise.
+    /// nonzero whole number of rows. Dimensions must be in 1..=2²⁴.
+    /// Returns `None` otherwise.
     pub fn new(
         w: u32,
         h: u32,
@@ -44,9 +48,11 @@ impl<'a> FixedSurface<'a> {
         fb: &'a mut [u32],
         scratch: &'a mut [u32],
     ) -> Option<Self> {
-        let pixels = w.checked_mul(h)? as usize;
+        let pixels = usize::try_from(w.checked_mul(h)?).ok()?;
         if w == 0
             || h == 0
+            || w > MAX_RASTER_DIMENSION
+            || h > MAX_RASTER_DIMENSION
             || fb.len() != pixels
             || scratch.is_empty()
             || !scratch.len().is_multiple_of(w as usize)
@@ -72,8 +78,7 @@ impl<'a> FixedSurface<'a> {
         (self.fb.len() + self.scratch.len()) * size_of::<u32>() + size_of::<Self>()
     }
 
-    /// Paint the full scene. Returns false only if the dimensions were
-    /// somehow invalidated after construction (they cannot be).
+    /// Paint the full scene.
     pub fn render(&mut self, items: &[DisplayItem], interner: &Interner) -> bool {
         self.paint_strips(items, interner, |_| true)
     }
@@ -93,14 +98,13 @@ impl<'a> FixedSurface<'a> {
             damage.iter().filter(|r| !r.is_empty()).any(|r| {
                 let y0 = r.y.max(0.0) as u32;
                 // Ceiling row without libm (no_std has no f32::ceil).
-                let bottom = r.bottom().max(0.0);
+                let bottom = r.bottom().clamp(0.0, height as f32);
                 let truncated = bottom as u32;
                 let y1 = if (truncated as f32) < bottom {
                     truncated + 1
                 } else {
                     truncated
-                }
-                .min(height);
+                };
                 y0 <= row && row < y1
             })
         })
@@ -434,6 +438,20 @@ mod tests {
             Color::rgb(200, 30, 30).to_argb(),
             "row below preserved"
         );
+    }
+
+    #[test]
+    fn damage_extending_past_the_surface_repaints_through_the_last_row() {
+        let mut fb = [0u32; 40 * 20];
+        let mut scratch = [0u32; 40 * 3];
+        let mut surface = filled_surface(&mut fb, &mut scratch);
+        assert!(surface.render_damage(
+            &fill(Color::WHITE),
+            &Interner::new(),
+            &[Rect::new(0.0, 19.0, 40.0, 5_000_000_000.0)],
+        ));
+        assert_eq!(surface.framebuffer()[18 * 40], 0);
+        assert_eq!(surface.framebuffer()[19 * 40], Color::WHITE.to_argb());
     }
 
     #[test]

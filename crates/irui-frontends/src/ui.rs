@@ -1332,8 +1332,9 @@ pub struct App<P: Program> {
     hit_index_valid: bool,
     clipboard: Option<Box<dyn Clipboard>>, // set via set_clipboard (feature `clipboard` impls)
     file_dialog: Option<Box<dyn FileDialog>>, // set via set_file_dialog (feature `file-dialog` impl)
+    perfetto: Option<crate::perfetto::Trace>,
     flight: std::collections::VecDeque<FlightRecord>, // ring, capped at FLIGHT_CAPACITY
-    bindings: Vec<(NodeId, BoundValue)>,      // rebuilt by view each frame; applied before hashing
+    bindings: Vec<(NodeId, BoundValue)>, // rebuilt by view each frame; applied before hashing
     motions_pending: Vec<(u64, irui_core::anim::Spring)>,
     executor: irui_core::executor::Executor,
     motion_states: FastMap<u64, [irui_core::anim::Spring; 4]>,
@@ -1382,7 +1383,6 @@ pub struct App<P: Program> {
     rec_ranges: FastMap<NodeId, (usize, usize)>,
     #[cfg(feature = "persistent-arena")]
     prev_subtree: FastMap<NodeId, u64>,
-    #[cfg(feature = "persistent-arena")]
     prev_viewport: Option<Rect>,
     _program: std::marker::PhantomData<P>,
 }
@@ -1404,6 +1404,7 @@ impl<P: Program> App<P> {
             hit_index_valid: false,
             clipboard: None,
             file_dialog: None,
+            perfetto: None,
             flight: std::collections::VecDeque::new(),
             bindings: Vec::new(),
             motions_pending: Vec::new(),
@@ -1455,7 +1456,6 @@ impl<P: Program> App<P> {
             rec_ranges: FastMap::default(),
             #[cfg(feature = "persistent-arena")]
             prev_subtree: FastMap::default(),
-            #[cfg(feature = "persistent-arena")]
             prev_viewport: None,
             _program: std::marker::PhantomData,
         }
@@ -1474,8 +1474,8 @@ impl<P: Program> App<P> {
         {
             self.prev_ranges.clear();
             self.prev_subtree.clear();
-            self.prev_viewport = None;
         }
+        self.prev_viewport = None;
         self.last_root_hash = None;
         self.deps.clear();
     }
@@ -1525,11 +1525,16 @@ impl<P: Program> App<P> {
         &self.last_damage
     }
 
-    fn record_flight(&mut self, s: &FrameStats, started: std::time::Instant) {
+    fn record_flight(
+        &mut self,
+        s: &FrameStats,
+        started: std::time::Instant,
+        marks: crate::perfetto::Marks,
+    ) {
         if self.flight.len() >= FLIGHT_CAPACITY {
             self.flight.pop_front();
         }
-        self.flight.push_back(FlightRecord {
+        let record = FlightRecord {
             frame: self.stats.frames,
             skipped: s.skipped,
             nodes: s.nodes,
@@ -1540,13 +1545,36 @@ impl<P: Program> App<P> {
             layout_hits: s.layout_hits,
             layout_misses: s.layout_misses,
             duration_us: started.elapsed().as_micros() as u64,
-        });
+        };
+        self.flight.push_back(record);
+        if let Some(trace) = &mut self.perfetto {
+            trace.push(started, record, marks, FLIGHT_CAPACITY);
+        }
     }
 
     /// Last [`FLIGHT_CAPACITY`] frames' records, oldest first. Attach this
     /// to bug reports — it shows skip/layout/damage behaviour frame by frame.
     pub fn flight_recorder(&self) -> &std::collections::VecDeque<FlightRecord> {
         &self.flight
+    }
+
+    /// Start a fresh, bounded capture of CPU frame phases. Disabled by default.
+    pub fn enable_perfetto_trace(&mut self) {
+        self.perfetto = Some(crate::perfetto::Trace::new(FLIGHT_CAPACITY));
+    }
+
+    /// Write the latest captured frames in Perfetto/Chrome Trace JSON format.
+    /// Device spans time the caller, not GPU completion or display presentation.
+    pub fn write_perfetto_trace(&self, out: impl std::io::Write) -> std::io::Result<()> {
+        self.perfetto
+            .as_ref()
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Perfetto tracing was not enabled",
+                )
+            })?
+            .write(out)
     }
 
     pub fn set_clipboard(&mut self, cb: Box<dyn Clipboard>) {
@@ -1600,6 +1628,9 @@ impl<P: Program> App<P> {
     /// receives the batched scene exactly when damage exists.
     pub fn frame_with(&mut self, input: &FrameInput, device: &mut dyn GpuDevice) -> FrameStats {
         let started = std::time::Instant::now();
+        let mut marks = [None; 4];
+        let trace_enabled = self.perfetto.is_some();
+        let timestamp = || trace_enabled.then(|| started.elapsed().as_micros() as u64);
         self.stats.frames += 1;
         if self.wake_at.is_some_and(|t| std::time::Instant::now() >= t) {
             self.wake_at = None;
@@ -1729,10 +1760,11 @@ impl<P: Program> App<P> {
                 items: self.scene.len(),
                 ..Default::default()
             };
-            self.record_flight(&out, started);
+            self.record_flight(&out, started, marks);
             return out;
         }
         self.last_root_hash = Some(root_hash);
+        marks[0] = timestamp();
         let hits0 = self.layout_cache.hits;
         let misses0 = self.layout_cache.misses;
         let viewport_rect = Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h);
@@ -1910,7 +1942,7 @@ impl<P: Program> App<P> {
                 items: self.scene.len(),
                 ..stats
             };
-            self.record_flight(&out, started);
+            self.record_flight(&out, started, marks);
             return out;
         }
 
@@ -1918,6 +1950,7 @@ impl<P: Program> App<P> {
         // bounds. Items outside both cannot paint this frame; overflow
         // content inside damage (e.g. virtual-list rows) survives, and
         // anything entering visibility dirties layout and is rebuilt.
+        marks[1] = timestamp();
         let content_viewport = viewport_rect.union(damage.bounds());
 
         #[cfg(not(feature = "persistent-arena"))]
@@ -1926,6 +1959,7 @@ impl<P: Program> App<P> {
                 && input.mouse.is_none()
                 && !hover_changed
                 && self.last_hover.is_none()
+                && self.prev_viewport == Some(content_viewport)
                 && self.scene_ranges.len() == self.arena.alive()
                 && forced_all.is_empty();
             if can_patch {
@@ -2037,9 +2071,9 @@ impl<P: Program> App<P> {
                 &mut self.rec_ranges,
                 Some(content_viewport),
             );
-            self.prev_viewport = Some(content_viewport);
             (false, false)
         };
+        self.prev_viewport = Some(content_viewport);
         if let Some(sys) = self.text_cache.system().filter(|_| track_ink) {
             self.ink_damage
                 .update(&self.scene, &self.interner, sys, &mut damage);
@@ -2065,7 +2099,9 @@ impl<P: Program> App<P> {
                 self.scene_chunk_y.clear();
             }
         }
+        marks[2] = timestamp();
         device.draw(&self.batches, &self.scene, &self.interner);
+        marks[3] = timestamp();
         let chunk_y = if self.scene_chunk_y.is_empty() {
             None
         } else {
@@ -2131,7 +2167,7 @@ impl<P: Program> App<P> {
             batches: self.batches.len(),
             ..stats
         };
-        self.record_flight(&out, started);
+        self.record_flight(&out, started, marks);
         out
     }
 
@@ -2552,6 +2588,46 @@ fn collect_info(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[cfg(not(feature = "persistent-arena"))]
+    #[test]
+    fn incremental_scene_rebuilds_after_the_damage_viewport_shrinks() {
+        if !irui_layout::USES_BUILT_IN_LAYOUT {
+            return;
+        }
+        struct Swatches;
+        impl Program for Swatches {
+            type Model = [Color; 2];
+            type Msg = ();
+
+            fn update(_: &mut Self::Model, _: ()) {}
+
+            fn view(colors: &mut Self::Model, ui: &mut Ui<'_, ()>) {
+                let swatch = Style::default().width(20.0).height(16.0);
+                ui.column(swatch.clone().bg(colors[0]), |_| {});
+                ui.spacer(Style::default().height(120.0));
+                ui.column(swatch.bg(colors[1]), |_| {});
+            }
+        }
+
+        let overflow = Color::from_hex(0x293af1);
+        let has_overflow = |app: &App<Swatches>| {
+            app.scene()
+                .iter()
+                .any(|item| matches!(item, DisplayItem::Rect { color, .. } if *color == overflow))
+        };
+        let input = FrameInput::default();
+        let mut app = App::<Swatches>::new([Color::WHITE, Color::WHITE], Size::new(100.0, 80.0));
+        app.frame(&input);
+        app.model[1] = overflow;
+        app.frame(&input);
+        assert!(has_overflow(&app));
+        assert!(!app.scene_ranges.is_empty());
+
+        app.model[0] = Color::BLACK;
+        app.frame(&input);
+        assert!(!has_overflow(&app));
+    }
 
     #[test]
     fn app_wake_deadline_can_be_cancelled() {

@@ -47,6 +47,13 @@ impl RopeEditor {
             self.rope.remove(index..index + 1);
         }
     }
+    #[cfg(feature = "grapheme")]
+    pub(crate) fn remove_bytes(&mut self, range: core::ops::Range<usize>) {
+        let start = self.rope.byte_to_char(range.start);
+        let end = self.rope.byte_to_char(range.end);
+        self.rope.remove(start..end);
+        self.cursor = range.start;
+    }
     pub fn move_left(&mut self) {
         self.cursor = self.rope.char_to_byte(self.cursor_char().saturating_sub(1));
     }

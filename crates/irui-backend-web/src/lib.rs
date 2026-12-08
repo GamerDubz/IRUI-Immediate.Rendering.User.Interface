@@ -137,6 +137,8 @@ pub fn to_state(snapshot: &[NodeSnapshot]) -> BTreeMap<u64, NodeSnapshot> {
 /// still decodes, yielding `seq: None`.
 pub const WIRE_VERSION: u8 = 2;
 const MAGIC: &[u8; 4] = b"IRUI";
+const FLAG_VIEWPORT: u8 = 1 << 0;
+const FLAG_SEQUENCE: u8 = 1 << 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -165,8 +167,11 @@ impl Patch {
         out.extend_from_slice(MAGIC);
         out.push(WIRE_VERSION);
         out.push(
-            (if self.viewport.is_some() { 1 } else { 0 })
-                | (if self.seq.is_some() { 2 } else { 0 }),
+            (if self.viewport.is_some() {
+                FLAG_VIEWPORT
+            } else {
+                0
+            }) | (if self.seq.is_some() { FLAG_SEQUENCE } else { 0 }),
         );
         if let Some(seq) = self.seq {
             out.extend_from_slice(&seq.to_le_bytes());
@@ -200,12 +205,20 @@ impl Patch {
             return Err(DecodeError::UnsupportedVersion(version));
         }
         let flags = c.byte()?;
-        let seq = if version == WIRE_VERSION && flags & 2 != 0 {
+        let allowed_flags = if version == 1 {
+            FLAG_VIEWPORT
+        } else {
+            FLAG_VIEWPORT | FLAG_SEQUENCE
+        };
+        if flags & !allowed_flags != 0 {
+            return Err(DecodeError::InvalidData("unknown patch header flags"));
+        }
+        let seq = if flags & FLAG_SEQUENCE != 0 {
             Some(c.u64()?)
         } else {
             None
         };
-        let viewport = if flags & 1 != 0 {
+        let viewport = if flags & FLAG_VIEWPORT != 0 {
             Some((c.f32()?, c.f32()?))
         } else {
             None
@@ -694,5 +707,17 @@ mod tests {
         let mut bytes = diff(&old, &new, (300.0, 100.0)).encode();
         bytes.truncate(bytes.len() - 3);
         assert!(Patch::decode(&bytes).is_err(), "truncated patch");
+    }
+
+    #[test]
+    fn patch_versions_reject_undefined_header_flags() {
+        assert!(matches!(
+            Patch::decode(b"IRUI\x01\x02\0\0\0"),
+            Err(DecodeError::InvalidData(_))
+        ));
+        assert!(matches!(
+            Patch::decode(b"IRUI\x02\x04\0\0\0"),
+            Err(DecodeError::InvalidData(_))
+        ));
     }
 }
