@@ -1,19 +1,19 @@
 //! Win32 native host (feature `windows`, Windows targets only):
 //! maps arena snapshots onto live HWND controls — changed
 //! properties only (the projector diffs; this host just applies).
-//! Button activations can be forwarded to the frontend by node ID.
+//! Button activations and opt-in native text edits are reported by node ID.
 
 use crate::NativeHost;
 use irui_core::core::{FastMap, NodeId, Rect};
 use irui_core::tree::{Kind, NodeSnapshot};
 use std::{cell::RefCell, collections::VecDeque};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{GetLastError, SetLastError, HWND, WIN32_ERROR};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, IsChild, IsDialogMessageW,
-    MoveWindow, RegisterClassW, SetWindowTextW, ShowWindow, BN_CLICKED, GA_ROOT, MSG, WINDOW_STYLE,
-    WM_COMMAND, WM_KEYDOWN, WNDCLASSW, WS_CHILD, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
-    WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetWindowTextLengthW,
+    GetWindowTextW, IsChild, IsDialogMessageW, MoveWindow, RegisterClassW, SetWindowTextW,
+    ShowWindow, BN_CLICKED, EN_CHANGE, GA_ROOT, MSG, WINDOW_STYLE, WM_COMMAND, WM_KEYDOWN,
+    WNDCLASSW, WS_CHILD, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 const CLASS_NAME: &str = "IRUIProjectorWindow\0";
@@ -29,19 +29,45 @@ const VK_TAB: usize = 0x09;
 const MAX_PENDING_CLICKS: usize = 64;
 
 #[derive(Default)]
-struct Clicks {
+struct Input {
     buttons: FastMap<usize, NodeId>,
     pending: VecDeque<NodeId>,
+    edits: FastMap<usize, Edit>,
+    changed: VecDeque<HWND>,
 }
 
-// Win32 invokes the parent procedure on its owning UI thread. Keep click
+struct Edit {
+    id: NodeId,
+    bound: bool,
+}
+
+// Win32 invokes the parent procedure on its owning UI thread. Keep input
 // state outside the host so synchronous Win32 calls cannot alias &mut self.
 thread_local! {
-    static CLICKS: RefCell<FastMap<usize, Clicks>> = RefCell::default();
+    static INPUT: RefCell<FastMap<usize, Input>> = RefCell::default();
 }
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(core::iter::once(0)).collect()
+}
+
+fn read_edit(hwnd: HWND) -> Option<String> {
+    unsafe {
+        SetLastError(WIN32_ERROR(0));
+        let len = GetWindowTextLengthW(hwnd);
+        if len == 0 && GetLastError() != WIN32_ERROR(0) {
+            return None;
+        }
+        let mut buffer = vec![0; len as usize + 1];
+        SetLastError(WIN32_ERROR(0));
+        let read = GetWindowTextW(hwnd, &mut buffer);
+        if read == 0 && GetLastError() != WIN32_ERROR(0) {
+            return None;
+        }
+        // If Win32 notified between a UTF-16 surrogate pair and the
+        // application drained immediately, don't publish a replacement char.
+        String::from_utf16(&buffer[..read as usize]).ok()
+    }
 }
 
 fn register_class_once() {
@@ -72,14 +98,27 @@ unsafe extern "system" fn def_wndproc(
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
     // Menu/accelerator WM_COMMAND messages have no child HWND.
-    if msg == WM_COMMAND && (wparam.0 >> 16) as u16 as u32 == BN_CLICKED && lparam.0 != 0 {
+    let code = (wparam.0 >> 16) as u16 as u32;
+    if msg == WM_COMMAND && matches!(code, BN_CLICKED | EN_CHANGE) && lparam.0 != 0 {
         let root = GetAncestor(hwnd, GA_ROOT).0 as usize;
-        CLICKS.with(|clicks| {
-            if let Some(clicks) = clicks.borrow_mut().get_mut(&root) {
-                if let Some(&id) = clicks.buttons.get(&(lparam.0 as usize)) {
-                    if clicks.pending.len() < MAX_PENDING_CLICKS {
-                        clicks.pending.push_back(id);
+        let child = HWND(lparam.0 as _);
+        INPUT.with(|input| {
+            if let Some(input) = input.borrow_mut().get_mut(&root) {
+                if code == BN_CLICKED {
+                    if let Some(&id) = input.buttons.get(&(child.0 as usize)) {
+                        if input.pending.len() < MAX_PENDING_CLICKS {
+                            input.pending.push_back(id);
+                        }
                     }
+                } else if input
+                    .edits
+                    .get(&(child.0 as usize))
+                    .is_some_and(|edit| edit.bound)
+                    && !input.changed.contains(&child)
+                {
+                    // Keep one notification per live control; read the final
+                    // text after dispatch, not during a synchronous callback.
+                    input.changed.push_back(child);
                 }
             }
         });
@@ -138,10 +177,10 @@ impl Win32Host {
         unsafe {
             let _ = ShowWindow(root, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
         }
-        CLICKS.with(|clicks| {
+        INPUT.with(|clicks| {
             clicks
                 .borrow_mut()
-                .insert(root.0 as usize, Clicks::default())
+                .insert(root.0 as usize, Input::default())
         });
         Ok(Self {
             root,
@@ -173,13 +212,66 @@ impl Win32Host {
     /// checkbox) after dispatching messages. Feed the ID into `access_click`.
     /// The queue keeps the first 64 pending clicks when full.
     pub fn next_button_click(&mut self) -> Option<NodeId> {
-        CLICKS.with(|clicks| {
-            clicks
-                .borrow_mut()
-                .get_mut(&(self.root.0 as usize))?
-                .pending
-                .pop_front()
-        })
+        self.with_input(|input| input.pending.pop_front())
+    }
+
+    /// Bind an EDIT control to its raw app value, not its snapshot display
+    /// text (which may contain a placeholder or preview). Call after the first
+    /// snapshot and again when the app changes the value. Echoing the current
+    /// value leaves the native caret and selection alone; a different value
+    /// replaces the contents and any pending edit for this control.
+    pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
+        let hwnd = self.hwnd_of(id).ok_or("unknown node")?;
+        if value.contains('\0') {
+            return Err("native EDIT values cannot contain NUL".into());
+        }
+        let key = hwnd.0 as usize;
+        let same = read_edit(hwnd).as_deref() == Some(value);
+        let was_bound = self
+            .with_input(|input| {
+                let edit = input.edits.get_mut(&key)?;
+                // Temporarily unbind during synchronous WM_SETTEXT.
+                let was_bound = core::mem::replace(&mut edit.bound, same);
+                if same {
+                    input.changed.retain(|&child| child != hwnd);
+                }
+                Some(was_bound)
+            })
+            .ok_or("node is not a text input")?;
+        if same {
+            return Ok(());
+        }
+        let text = wide(value);
+        let result = unsafe { SetWindowTextW(hwnd, PCWSTR(text.as_ptr())) };
+        self.with_input(|input| {
+            input.edits.get_mut(&key)?.bound = result.is_ok() || was_bound;
+            if result.is_ok() {
+                input.changed.retain(|&child| child != hwnd);
+            }
+            Some(())
+        });
+        result.map_err(|error| error.to_string())
+    }
+
+    /// Drain the latest native value for one changed bound EDIT control.
+    /// Forward the value to the app model by node ID before syncing it back.
+    /// Changes coalesce per control until drained after Win32 dispatch.
+    /// Drain after each message if ordering relative to button clicks matters.
+    /// Win32 owns the caret and selection; this is not an IME event stream.
+    pub fn next_text_edit(&mut self) -> Option<(NodeId, String)> {
+        loop {
+            let (hwnd, id) = self.with_input(|input| {
+                let hwnd = input.changed.pop_front()?;
+                Some((hwnd, input.edits.get(&(hwnd.0 as usize))?.id))
+            })?;
+            if let Some(text) = read_edit(hwnd) {
+                return Some((id, text));
+            }
+        }
+    }
+
+    fn with_input<T>(&self, f: impl FnOnce(&mut Input) -> Option<T>) -> Option<T> {
+        INPUT.with(|input| f(input.borrow_mut().get_mut(&(self.root.0 as usize))?))
     }
 
     fn relative_rect(&self, node: &NodeSnapshot) -> Rect {
@@ -202,7 +294,11 @@ impl Win32Host {
                 r.h.max(0.0) as i32,
                 true,
             );
-            if is_text_kind(node.kind) {
+            let bound_edit = node.kind == Kind::TextInput
+                && self
+                    .with_input(|input| input.edits.get(&(hwnd.0 as usize)).map(|edit| edit.bound))
+                    == Some(true);
+            if is_text_kind(node.kind) && !bound_edit {
                 let text = wide(&node.text);
                 let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
             }
@@ -285,13 +381,24 @@ impl NativeHost for Win32Host {
         match hwnd {
             Ok(h) => {
                 self.map.insert(node.id, h);
-                if matches!(node.kind, Kind::Button | Kind::Checkbox) {
-                    CLICKS.with(|clicks| {
-                        if let Some(clicks) = clicks.borrow_mut().get_mut(&(self.root.0 as usize)) {
-                            clicks.buttons.insert(h.0 as usize, node.id);
+                self.with_input(|input| {
+                    match node.kind {
+                        Kind::Button | Kind::Checkbox => {
+                            input.buttons.insert(h.0 as usize, node.id);
                         }
-                    });
-                }
+                        Kind::TextInput => {
+                            input.edits.insert(
+                                h.0 as usize,
+                                Edit {
+                                    id: node.id,
+                                    bound: false,
+                                },
+                            );
+                        }
+                        _ => {}
+                    }
+                    Some(())
+                });
                 self.origins.insert(node.id, (node.rect.x, node.rect.y));
                 self.apply_state(h, node);
             }
@@ -302,11 +409,12 @@ impl NativeHost for Win32Host {
     fn remove(&mut self, id: NodeId) {
         self.origins.remove(&id);
         if let Some(hwnd) = self.map.remove(&id) {
-            CLICKS.with(|clicks| {
-                if let Some(clicks) = clicks.borrow_mut().get_mut(&(self.root.0 as usize)) {
-                    clicks.buttons.remove(&(hwnd.0 as usize));
-                    clicks.pending.retain(|&pending| pending != id);
-                }
+            self.with_input(|input| {
+                input.buttons.remove(&(hwnd.0 as usize));
+                input.pending.retain(|&pending| pending != id);
+                input.edits.remove(&(hwnd.0 as usize));
+                input.changed.retain(|&child| child != hwnd);
+                Some(())
             });
             unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -317,7 +425,7 @@ impl NativeHost for Win32Host {
 
 impl Drop for Win32Host {
     fn drop(&mut self) {
-        CLICKS.with(|clicks| clicks.borrow_mut().remove(&(self.root.0 as usize)));
+        INPUT.with(|clicks| clicks.borrow_mut().remove(&(self.root.0 as usize)));
         unsafe {
             let _ = DestroyWindow(self.root);
         }
@@ -328,8 +436,6 @@ impl Drop for Win32Host {
 mod tests {
     use super::*;
     use irui_core::core::Style;
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
-
     fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str, rect: Rect) -> NodeSnapshot {
         NodeSnapshot {
             id,
@@ -403,6 +509,111 @@ mod tests {
             app.frame(&FrameInput::default());
             assert_eq!(app.app.model, checked);
         }
+    }
+
+    #[test]
+    fn native_edit_updates_frontend_without_replay_or_caret_reset() {
+        use crate::Projector;
+        use irui_core::core::Size;
+        use irui_frontends::ui::{FrameInput, Program, TestHarness, Ui};
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::{
+                Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL},
+                Input::KeyboardAndMouse::SetFocus,
+                WindowsAndMessaging::{SendMessageW, WM_CHAR},
+            },
+        };
+
+        struct Form;
+        impl Program for Form {
+            type Model = String;
+            type Msg = String;
+            fn update(model: &mut String, value: String) {
+                *model = value;
+            }
+            fn view(model: &mut String, ui: &mut Ui<'_, String>) {
+                ui.text_input(model, "Placeholder", Style::default());
+            }
+        }
+
+        let mut app = TestHarness::<Form>::new(String::new(), Size::new(320.0, 200.0));
+        let tree = app.app.arena_snapshot();
+        let mut field = tree
+            .iter()
+            .find(|node| node.kind == Kind::TextInput)
+            .unwrap()
+            .clone();
+        let id = field.id;
+        let mut projector = Projector::new(
+            Win32Host::new("edit test", 320, 200).unwrap(),
+            (320.0, 200.0),
+        );
+        projector.apply_snapshot(&tree);
+        let hwnd = projector.host().hwnd_of(id).unwrap();
+        assert_eq!(window_text(hwnd), "Placeholder");
+
+        projector.host().set_text_input_value(id, "").unwrap();
+        assert_eq!(window_text(hwnd), "");
+        assert_eq!(projector.host().next_text_edit(), None);
+        projector.host().set_text_input_value(id, "AB").unwrap();
+        assert!(projector
+            .host()
+            .set_text_input_value(id, "bad\0value")
+            .is_err());
+        assert_eq!(projector.host().next_text_edit(), None);
+        let selection = || unsafe { SendMessageW(hwnd, EM_GETSEL, None, None).0 };
+        unsafe {
+            let _ = SetFocus(Some(hwnd));
+            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(1)), Some(LPARAM(2)));
+        }
+        assert_eq!(selection(), 0x0002_0001);
+        // Size-only snapshot changes must not reset native selection or
+        // replace raw app text with the empty-field display placeholder.
+        field.rect.w += 8.0;
+        let updated: Vec<_> = tree
+            .into_iter()
+            .map(|n| if n.id == id { field.clone() } else { n })
+            .collect();
+        projector.apply_snapshot(&updated);
+        projector.host().set_text_input_value(id, "AB").unwrap();
+        assert_eq!(window_text(hwnd), "AB");
+        assert_eq!(selection(), 0x0002_0001);
+        assert_eq!(projector.host().next_text_edit(), None);
+
+        let utf16 = wide("é🙂");
+        unsafe {
+            SendMessageW(
+                hwnd,
+                EM_REPLACESEL,
+                Some(WPARAM(1)),
+                Some(LPARAM(utf16.as_ptr() as isize)),
+            );
+            SendMessageW(hwnd, WM_CHAR, Some(WPARAM(b'!' as usize)), Some(LPARAM(1)));
+        }
+        assert_eq!(selection(), 0x0005_0005);
+        let (changed, value) = projector.host().next_text_edit().unwrap();
+        assert_eq!(changed, id);
+        assert_eq!(value, "Aé🙂!");
+        assert_eq!(projector.host().next_text_edit(), None);
+
+        app.app.dispatch(value);
+        app.frame(&FrameInput::default());
+        assert_eq!(app.app.model, "Aé🙂!");
+        projector.apply_snapshot(&app.app.arena_snapshot());
+        projector
+            .host()
+            .set_text_input_value(id, &app.app.model)
+            .unwrap();
+        assert_eq!(selection(), 0x0005_0005);
+        assert_eq!(projector.host().next_text_edit(), None);
+
+        // A pending native edit must be purged when its HWND is removed.
+        unsafe {
+            SendMessageW(hwnd, WM_CHAR, Some(WPARAM(b'?' as usize)), Some(LPARAM(1)));
+        }
+        projector.apply_snapshot(&[]);
+        assert_eq!(projector.host().next_text_edit(), None);
     }
 
     #[test]
