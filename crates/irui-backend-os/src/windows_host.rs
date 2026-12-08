@@ -3,8 +3,9 @@
 //! properties only (the projector diffs; this host just applies).
 //! Offer Tab messages to [`Win32Host::handle_tab`] before normal dispatch.
 //! After dispatch, hosts can drain button and checkbox activations for
-//! `FrameInput::access_click`, send text edits and menu commands to their
-//! app model, and mirror [`Win32Host::focused_node`] into app focus.
+//! `FrameInput::access_click`, send text edits, slider values, and menu
+//! commands to their app model, and mirror [`Win32Host::focused_node`]
+//! into app focus.
 
 use crate::NativeHost;
 use irui_core::core::{FastMap, NodeId, Rect};
@@ -22,13 +23,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const CLASS_NAME: &str = "IRUIProjectorWindow\0";
-// BS_AUTOCHECKBOX / ES_AUTOHSCROLL / TBM_SETPOS / PBM_SETPOS / BM_SETCHECK
-// as literals: stable Win32 ABI constants, avoids feature-flag hunting.
+// BS_AUTOCHECKBOX / ES_AUTOHSCROLL / TBM_* / PBM_SETPOS / BM_SETCHECK /
+// WM_HSCROLL as literals: stable Win32 ABI constants, avoids feature-flag hunting.
 const BS_AUTOCHECKBOX: u32 = 0x0000_0003;
 const ES_AUTOHSCROLL: u32 = 0x0080;
+const TBM_GETPOS: u32 = 0x0400;
+const TBM_SETRANGE: u32 = 0x0401;
 const TBM_SETPOS: u32 = 0x0405;
 const PBM_SETPOS: u32 = 0x0402;
 const BM_SETCHECK: u32 = 0x00F1;
+const WM_HSCROLL: u32 = 0x0114;
 
 const VK_TAB: usize = 0x09;
 const MAX_PENDING_CLICKS: usize = 64;
@@ -40,6 +44,8 @@ struct Input {
     pending: VecDeque<NodeId>,
     edits: FastMap<usize, Edit>,
     changed: VecDeque<HWND>,
+    sliders: FastMap<usize, NodeId>,
+    slider_changed: VecDeque<HWND>,
     menu: Option<Box<MenuCommands>>,
 }
 
@@ -155,6 +161,20 @@ unsafe extern "system" fn def_wndproc(
                     // Keep one notification per live control; read the final
                     // text after dispatch, not during a synchronous callback.
                     input.changed.push_back(child);
+                }
+            }
+        });
+    } else if msg == WM_HSCROLL && lparam.0 != 0 {
+        // Trackbar notifications carry the child HWND in lParam; programmatic
+        // TBM_SETPOS sends none, so applying state never echoes back here.
+        let root = GetAncestor(hwnd, GA_ROOT).0 as usize;
+        let child = HWND(lparam.0 as _);
+        INPUT.with(|input| {
+            if let Some(input) = input.borrow_mut().get_mut(&root) {
+                if input.sliders.contains_key(&(child.0 as usize))
+                    && !input.slider_changed.contains(&child)
+                {
+                    input.slider_changed.push_back(child);
                 }
             }
         });
@@ -370,6 +390,21 @@ impl Win32Host {
         }
     }
 
+    /// Drain the latest native value (0..1) for one changed trackbar.
+    /// Forward the value to the app model by node ID before syncing it back.
+    /// Changes coalesce per control until drained after Win32 dispatch,
+    /// like [`Win32Host::next_text_edit`].
+    pub fn next_slider_value(&mut self) -> Option<(NodeId, f64)> {
+        let (hwnd, id) = self.with_input(|input| {
+            let hwnd = input.slider_changed.pop_front()?;
+            Some((hwnd, *input.sliders.get(&(hwnd.0 as usize))?))
+        })?;
+        let pos = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(hwnd, TBM_GETPOS, None, None).0
+        };
+        Some((id, pos.clamp(0, 100) as f64 / 100.0))
+    }
+
     fn with_input<T>(&self, f: impl FnOnce(&mut Input) -> Option<T>) -> Option<T> {
         INPUT.with(|input| f(input.borrow_mut().get_mut(&(self.root.0 as usize))?))
     }
@@ -415,18 +450,30 @@ impl Win32Host {
                         Some(windows::Win32::Foundation::LPARAM(0)),
                     );
                 }
-                Kind::Slider | Kind::Progress => {
-                    let pos = (node.value.clamp(0.0, 1.0) * 100.0) as usize;
-                    let (message, wparam, lparam) = if node.kind == Kind::Slider {
-                        (TBM_SETPOS, 1, pos as isize)
-                    } else {
-                        (PBM_SETPOS, pos, 0)
-                    };
+                Kind::Slider => {
+                    // Pin the range the drain divides by; TBM_SETRANGE sends
+                    // no WM_HSCROLL, so this cannot echo into the queue.
                     let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
                         hwnd,
-                        message,
-                        Some(windows::Win32::Foundation::WPARAM(wparam)),
-                        Some(windows::Win32::Foundation::LPARAM(lparam)),
+                        TBM_SETRANGE,
+                        Some(windows::Win32::Foundation::WPARAM(1)),
+                        Some(windows::Win32::Foundation::LPARAM((100 << 16) as isize)),
+                    );
+                    let pos = (node.value.clamp(0.0, 1.0) * 100.0) as usize;
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                        hwnd,
+                        TBM_SETPOS,
+                        Some(windows::Win32::Foundation::WPARAM(1)),
+                        Some(windows::Win32::Foundation::LPARAM(pos as isize)),
+                    );
+                }
+                Kind::Progress => {
+                    let pos = (node.value.clamp(0.0, 1.0) * 100.0) as usize;
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                        hwnd,
+                        PBM_SETPOS,
+                        Some(windows::Win32::Foundation::WPARAM(pos)),
+                        Some(windows::Win32::Foundation::LPARAM(0)),
                     );
                 }
                 _ => {}
@@ -495,6 +542,9 @@ impl NativeHost for Win32Host {
                                 },
                             );
                         }
+                        Kind::Slider => {
+                            input.sliders.insert(h.0 as usize, node.id);
+                        }
                         _ => {}
                     }
                     Some(())
@@ -514,6 +564,8 @@ impl NativeHost for Win32Host {
                 input.pending.retain(|&pending| pending != id);
                 input.edits.remove(&(hwnd.0 as usize));
                 input.changed.retain(|&child| child != hwnd);
+                input.sliders.remove(&(hwnd.0 as usize));
+                input.slider_changed.retain(|&child| child != hwnd);
                 Some(())
             });
             unsafe {
@@ -726,6 +778,77 @@ mod tests {
     }
 
     #[test]
+    fn native_slider_updates_frontend_model_without_replay() {
+        use crate::Projector;
+        use irui_core::core::Size;
+        use irui_frontends::ui::{FrameInput, Program, TestHarness, Ui};
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+        const TB_THUMBTRACK: usize = 5;
+
+        struct Volume;
+        impl Program for Volume {
+            type Model = f64;
+            type Msg = f64;
+            fn update(model: &mut f64, value: f64) {
+                *model = value;
+            }
+            fn view(model: &mut f64, ui: &mut Ui<'_, f64>) {
+                let (changed, value) =
+                    ui.slider(*model, Style::default().width(200.0).height(20.0));
+                if changed {
+                    *model = value;
+                }
+            }
+        }
+
+        let mut app = TestHarness::<Volume>::new(0.25, Size::new(320.0, 200.0));
+        let tree = app.app.arena_snapshot();
+        let id = tree
+            .iter()
+            .find(|node| node.kind == Kind::Slider)
+            .unwrap()
+            .id;
+        let mut projector = Projector::new(
+            Win32Host::new("slider bridge test", 320, 200).unwrap(),
+            (320.0, 200.0),
+        );
+        projector.apply_snapshot(&tree);
+        let hwnd = projector.host().hwnd_of(id).unwrap();
+        let native_pos = || unsafe { SendMessageW(hwnd, TBM_GETPOS, None, None).0 };
+        assert_eq!(native_pos(), 25);
+        assert_eq!(projector.host().next_slider_value(), None);
+
+        unsafe {
+            SendMessageW(hwnd, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(80)));
+            SendMessageW(
+                projector.host().root,
+                WM_HSCROLL,
+                Some(WPARAM(TB_THUMBTRACK)),
+                Some(LPARAM(hwnd.0 as isize)),
+            );
+        }
+        let (changed, value) = projector.host().next_slider_value().unwrap();
+        assert_eq!(changed, id);
+        assert_eq!(value, 0.8);
+        assert_eq!(projector.host().next_slider_value(), None);
+
+        app.app.dispatch(value);
+        app.frame(&FrameInput::default());
+        assert_eq!(app.app.model, 0.8);
+        projector.apply_snapshot(&app.app.arena_snapshot());
+        assert_eq!(native_pos(), 80);
+        // Syncing the value back must not echo into the queue or replay.
+        assert_eq!(projector.host().next_slider_value(), None);
+        app.frame(&FrameInput::default());
+        projector.apply_snapshot(&app.app.arena_snapshot());
+        assert_eq!(app.app.model, 0.8);
+        assert_eq!(native_pos(), 80);
+        assert_eq!(projector.host().next_slider_value(), None);
+    }
+
+    #[test]
     fn native_menu_routes_only_registered_root_commands() {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -829,6 +952,91 @@ mod tests {
             assert_eq!(control_rect.left - parent_rect.left, x as i32 - 16);
             assert_eq!(control_rect.top - parent_rect.top, 8);
         }
+    }
+
+    #[test]
+    fn native_slider_queues_latest_value_for_its_own_host() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+        const TB_THUMBTRACK: usize = 5;
+        const TB_ENDSCROLL: usize = 8;
+
+        let mut host = Win32Host::new("slider test", 320, 200).unwrap();
+        let mut other = Win32Host::new("other slider test", 320, 200).unwrap();
+        host.upsert(&snap(
+            1,
+            None,
+            Kind::Container,
+            "",
+            Rect::new(16.0, 16.0, 200.0, 100.0),
+        ));
+        let mut slider = snap(
+            2,
+            Some(1),
+            Kind::Slider,
+            "",
+            Rect::new(24.0, 24.0, 100.0, 20.0),
+        );
+        slider.value = 0.75;
+        host.upsert(&slider);
+        let trackbar = host.hwnd_of(2).unwrap();
+        let pos = |host: &Win32Host| unsafe {
+            SendMessageW(host.hwnd_of(2).unwrap(), TBM_GETPOS, None, None).0
+        };
+        assert_eq!(pos(&host), 75);
+
+        // A thumb move notifies the root with WM_HSCROLL; repeated moves
+        // coalesce into one pending entry carrying the latest position.
+        unsafe {
+            for target in [25, 40] {
+                SendMessageW(trackbar, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(target)));
+                SendMessageW(
+                    host.root,
+                    WM_HSCROLL,
+                    Some(WPARAM(TB_THUMBTRACK)),
+                    Some(LPARAM(trackbar.0 as isize)),
+                );
+            }
+        }
+        assert_eq!(other.next_slider_value(), None);
+        assert_eq!(host.next_slider_value(), Some((2, 0.4)));
+        assert_eq!(host.next_slider_value(), None);
+
+        // The same notification sent to another host's root is not ours.
+        unsafe {
+            SendMessageW(trackbar, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(90)));
+            SendMessageW(
+                other.root,
+                WM_HSCROLL,
+                Some(WPARAM(TB_ENDSCROLL)),
+                Some(LPARAM(trackbar.0 as isize)),
+            );
+        }
+        assert_eq!(other.next_slider_value(), None);
+        assert_eq!(host.next_slider_value(), None);
+        unsafe {
+            SendMessageW(
+                host.root,
+                WM_HSCROLL,
+                Some(WPARAM(TB_ENDSCROLL)),
+                Some(LPARAM(trackbar.0 as isize)),
+            );
+        }
+        assert_eq!(host.next_slider_value(), Some((2, 0.9)));
+
+        // A pending value is purged when its trackbar is removed.
+        unsafe {
+            SendMessageW(trackbar, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(10)));
+            SendMessageW(
+                host.root,
+                WM_HSCROLL,
+                Some(WPARAM(TB_THUMBTRACK)),
+                Some(LPARAM(trackbar.0 as isize)),
+            );
+        }
+        host.remove(2);
+        assert_eq!(host.next_slider_value(), None);
     }
 
     #[test]

@@ -10,10 +10,11 @@ remove check. The Web patch protocol and its round-trip tests changed in the
 same slice to carry control values and checked state.
 
 The Win32 host now exposes button and checkbox activations, Tab traversal,
-bound EDIT changes, menu commands, and native focus by node ID. Win32 owns
-text composition. Physical IME and assistive technology checks, plus the
-AppKit/UIKit and GTK hosts, remain open. Exercise each host on its own
-platform before closing P3.2.
+bound EDIT changes, slider values, menu commands, and native focus by node
+ID. Slider changes coalesce per trackbar like text edits and drain as
+0..1 through `next_slider_value`. Win32 owns text composition. Physical IME
+and assistive technology checks, plus the AppKit/UIKit and GTK hosts,
+remain open. Exercise each host on its own platform before closing P3.2.
 
 ## Milestones
 
