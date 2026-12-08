@@ -243,6 +243,8 @@ pub enum ClientKey {
     Tab,
     BackTab,
     Space,
+    PageUp,
+    PageDown,
 }
 
 impl From<irui_core::core::KeyAction> for ClientKey {
@@ -257,6 +259,8 @@ impl From<irui_core::core::KeyAction> for ClientKey {
             irui_core::core::KeyAction::BackTab => ClientKey::BackTab,
             irui_core::core::KeyAction::Enter => ClientKey::Enter,
             irui_core::core::KeyAction::Space => ClientKey::Space,
+            irui_core::core::KeyAction::PageUp => ClientKey::PageUp,
+            irui_core::core::KeyAction::PageDown => ClientKey::PageDown,
         }
     }
 }
@@ -301,6 +305,8 @@ fn key_to_wire(key: ClientKey) -> u8 {
         ClientKey::Tab => 7,
         ClientKey::BackTab => 8,
         ClientKey::Space => 9,
+        ClientKey::PageUp => 10,
+        ClientKey::PageDown => 11,
     }
 }
 
@@ -316,6 +322,8 @@ fn key_from_wire(b: u8) -> Result<ClientKey, DecodeError> {
         7 => ClientKey::Tab,
         8 => ClientKey::BackTab,
         9 => ClientKey::Space,
+        10 => ClientKey::PageUp,
+        11 => ClientKey::PageDown,
         _ => return Err(DecodeError::InvalidData("unknown key code")),
     })
 }

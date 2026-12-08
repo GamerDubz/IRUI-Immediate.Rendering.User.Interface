@@ -11,7 +11,8 @@
 //! x86_64-unknown-linux-gnu`) without system GTK headers; swap in gtk4-rs
 //! bindings when a Linux host can verify them. Runtime behaviour is
 //! exercised on Linux; everywhere else this module is only type-checked.
-//! Menus use a GTK4 menu button with a popover of commands.
+//! Menus use the model-based `GtkPopoverMenuBar` + `GSimpleActionGroup`
+//! (the `GtkMenuBar` widget family was removed from current libgtk-4).
 
 use crate::NativeHost;
 use irui_core::core::{FastMap, NodeId, Rect};
@@ -58,8 +59,9 @@ mod ffi {
         pub fn gtk_check_button_set_label(button: Widget, text: *const c_char);
         pub fn gtk_check_button_set_active(button: Widget, active: c_int);
         pub fn gtk_entry_new() -> Widget;
-        pub fn gtk_editable_set_text(entry: Widget, text: *const c_char);
-        pub fn gtk_editable_get_text(entry: Widget) -> *const c_char;
+        // GtkEntry text accessors moved to the GtkEditable interface.
+        pub fn gtk_editable_set_text(editable: Widget, text: *const c_char);
+        pub fn gtk_editable_get_text(editable: Widget) -> *const c_char;
         pub fn gtk_scale_new(orientation: c_int, adjustment: *mut c_void) -> Widget;
         pub fn gtk_scale_set_draw_value(scale: Widget, draw_value: c_int);
         pub fn gtk_adjustment_new(
@@ -80,14 +82,12 @@ mod ffi {
         pub fn gtk_box_new(orientation: c_int, spacing: c_int) -> Widget;
         pub fn gtk_box_append(bx: Widget, child: Widget);
         pub fn gtk_box_prepend(bx: Widget, child: Widget);
-        pub fn gtk_menu_button_new() -> Widget;
-        pub fn gtk_menu_button_set_label(button: Widget, label: *const c_char);
-        pub fn gtk_menu_button_set_popover(button: Widget, popover: Widget);
-        pub fn gtk_popover_new() -> Widget;
-        pub fn gtk_popover_set_child(popover: Widget, child: Widget);
-        pub fn gtk_popover_popdown(popover: Widget);
-        pub fn gtk_popover_get_type() -> usize;
-        pub fn gtk_widget_get_ancestor(widget: Widget, widget_type: usize) -> Widget;
+        pub fn gtk_popover_menu_bar_new_from_model(model: *mut c_void) -> Widget;
+        pub fn gtk_widget_insert_action_group(
+            widget: Widget,
+            prefix: *const c_char,
+            group: *mut c_void,
+        );
         pub fn gtk_widget_unparent(widget: Widget);
         pub fn gtk_widget_get_root(widget: Widget) -> Widget;
         pub fn gtk_widget_get_parent(widget: Widget) -> Widget;
@@ -124,6 +124,26 @@ mod ffi {
         #[cfg(test)]
         pub fn g_signal_emit_by_name(instance: *mut c_void, signal: *const c_char, ...);
     }
+
+    #[link(name = "gio-2.0")]
+    unsafe extern "C" {
+        pub fn g_menu_new() -> *mut c_void;
+        pub fn g_menu_append(
+            menu: *mut c_void,
+            label: *const c_char,
+            detailed_action: *const c_char,
+        );
+        pub fn g_menu_append_submenu(menu: *mut c_void, label: *const c_char, submenu: *mut c_void);
+        pub fn g_simple_action_new(
+            name: *const c_char,
+            parameter_type: *const c_void,
+        ) -> *mut c_void;
+        pub fn g_simple_action_group_new() -> *mut c_void;
+        // GSimpleActionGroup is a GActionMap; add_action lives there.
+        pub fn g_action_map_add_action(map: *mut c_void, action: *mut c_void);
+        #[cfg(test)]
+        pub fn g_action_activate(action: *mut c_void, parameter: *mut c_void);
+    }
 }
 
 #[derive(Default)]
@@ -134,7 +154,7 @@ struct Input {
     changed: VecDeque<Widget>,
     sliders: FastMap<usize, NodeId>,
     slider_changed: VecDeque<Widget>,
-    menu_items: FastMap<usize, u16>,
+    menu_actions: FastMap<usize, u16>,
     menu_pending: VecDeque<u16>,
     menu_installed: bool,
 }
@@ -232,19 +252,24 @@ unsafe extern "C" fn on_value_changed(widget: Widget, _data: *mut c_void) {
     });
 }
 
-unsafe extern "C" fn on_menu_activate(widget: Widget, _data: *mut c_void) {
-    with_input(widget, |input| {
-        if let Some(&command) = input.menu_items.get(&widget_key(widget)) {
-            if input.menu_pending.len() < MAX_PENDING_CLICKS {
-                input.menu_pending.push_back(command);
+// GAction "activate" has no widget back-reference: find the owning
+// host input by scanning registered action pointers.
+unsafe extern "C" fn on_action_activate(
+    action: *mut c_void,
+    _param: *mut c_void,
+    _data: *mut c_void,
+) {
+    INPUT.with(|input| {
+        let mut inputs = input.borrow_mut();
+        for host_input in inputs.values_mut() {
+            if let Some(&command) = host_input.menu_actions.get(&(action as usize)) {
+                if host_input.menu_pending.len() < MAX_PENDING_CLICKS {
+                    host_input.menu_pending.push_back(command);
+                }
+                return;
             }
         }
-        Some(())
     });
-    let popover = unsafe { ffi::gtk_widget_get_ancestor(widget, ffi::gtk_popover_get_type()) };
-    if !popover.is_null() {
-        unsafe { ffi::gtk_popover_popdown(popover) };
-    }
 }
 
 fn connect(widget: Widget, signal: &str, handler: *mut c_void) {
@@ -353,23 +378,35 @@ impl GtkHost {
             }
         }
 
-        let menu = unsafe { ffi::gtk_menu_button_new() };
-        let popover = unsafe { ffi::gtk_popover_new() };
-        let items = unsafe { ffi::gtk_box_new(GTK_ORIENTATION_VERTICAL, 0) };
+        // Model-based menu (GtkPopoverMenuBar + GSimpleActions): the
+        // GtkMenuBar widget family was removed from current libgtk-4.
+        let group = unsafe { ffi::g_simple_action_group_new() };
+        let submenu = unsafe { ffi::g_menu_new() };
         for &(id, label) in commands {
-            let item = unsafe { ffi::gtk_button_new_with_label(cstr(label).as_ptr()) };
-            connect(item, "clicked", on_menu_activate as *mut c_void);
+            let action_name = cstr(&format!("cmd{id}"));
+            let action =
+                unsafe { ffi::g_simple_action_new(action_name.as_ptr(), std::ptr::null()) };
+            connect(
+                action as Widget,
+                "activate",
+                on_action_activate as *mut c_void,
+            );
             self.with_root_input(|input| {
-                input.menu_items.insert(widget_key(item), id);
+                input.menu_actions.insert(action as usize, id);
                 Some(())
             });
-            unsafe { ffi::gtk_box_append(items, item) };
+            unsafe {
+                ffi::g_action_map_add_action(group, action);
+                let detailed = cstr(&format!("app.cmd{id}"));
+                ffi::g_menu_append(submenu, cstr(label).as_ptr(), detailed.as_ptr());
+            }
         }
+        let bar_model = unsafe { ffi::g_menu_new() };
         unsafe {
-            ffi::gtk_popover_set_child(popover, items);
-            ffi::gtk_menu_button_set_label(menu, cstr(title).as_ptr());
-            ffi::gtk_menu_button_set_popover(menu, popover);
-            ffi::gtk_box_prepend(self.menu_box, menu);
+            ffi::g_menu_append_submenu(bar_model, cstr(title).as_ptr(), submenu);
+            ffi::gtk_widget_insert_action_group(self.window, cstr("app").as_ptr(), group);
+            let bar = ffi::gtk_popover_menu_bar_new_from_model(bar_model);
+            ffi::gtk_box_prepend(self.menu_box, bar);
         }
         self.with_root_input(|input| {
             input.menu_installed = true;
@@ -705,12 +742,12 @@ mod tests {
         let open = host
             .with_root_input(|input| {
                 input
-                    .menu_items
+                    .menu_actions
                     .iter()
-                    .find_map(|(&widget, &id)| (id == 7).then_some(widget as Widget))
+                    .find_map(|(&action, &id)| (id == 7).then_some(action as Widget))
             })
             .unwrap();
-        emit(open, "clicked");
+        unsafe { ffi::g_action_activate(open as *mut c_void, std::ptr::null_mut()) };
         assert_eq!(host.next_menu_command(), Some(7));
         assert_eq!(host.next_menu_command(), None);
     }
