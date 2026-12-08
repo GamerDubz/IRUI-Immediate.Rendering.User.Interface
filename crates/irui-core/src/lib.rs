@@ -45,9 +45,9 @@ pub use core::{deps_changed, register_wakeup, signal_version, track, FileDialog}
 pub use executor::{Executor, TaskId};
 pub use render::{batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem};
 pub use tree::{
-    arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,
-    AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node, Retained,
-    SpatialIndex, WidgetEvent, WidgetRegistry,
+    arrange_ex, build_scene_ex, build_scene_ex_vp, capture_subtree, diff, hash_subtree, measure,
+    measure_ex, AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,
+    Retained, SpatialIndex, WidgetEvent, WidgetRegistry,
 };
 #[cfg(feature = "persistent-arena")]
 pub use tree::{build_scene_persistent, PrevScene};

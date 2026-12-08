@@ -1212,6 +1212,9 @@ pub struct PrevScene<'a> {
     pub rects: &'a FastMap<NodeId, Rect>,
     pub items_flat: &'a [DisplayItem],
     pub ranges: &'a FastMap<NodeId, (usize, usize)>,
+    /// Viewport the previous build pruned against; reuse is only valid
+    /// when the current build uses the same one (`None` = unpruned).
+    pub viewport: Option<Rect>,
 }
 
 /// `build_scene` with a custom-widget registry (for `Kind::Custom` subtrees).
@@ -1227,7 +1230,37 @@ pub fn build_scene_ex(
     customs: Option<&WidgetRegistry>,
 ) {
     build_scene_inner(
-        arena, idx, rects, interner, text, hover, items, customs, None, None,
+        arena, idx, rects, interner, text, hover, items, customs, None, None, None,
+    )
+}
+
+/// `build_scene_ex` with viewport culling: nodes whose rect misses
+/// `viewport` emit no items (children still recurse, so overflowing
+/// descendants can still paint). `Custom` nodes always emit.
+#[allow(clippy::too_many_arguments)]
+pub fn build_scene_ex_vp(
+    arena: &Arena<Node>,
+    idx: usize,
+    rects: &FastMap<NodeId, Rect>,
+    interner: &mut Interner,
+    text: &mut TextCache,
+    hover: Option<Point>,
+    items: &mut Vec<DisplayItem>,
+    customs: Option<&WidgetRegistry>,
+    viewport: Rect,
+) {
+    build_scene_inner(
+        arena,
+        idx,
+        rects,
+        interner,
+        text,
+        hover,
+        items,
+        customs,
+        None,
+        None,
+        Some(viewport),
     )
 }
 
@@ -1250,6 +1283,7 @@ pub fn build_scene_persistent(
     customs: Option<&WidgetRegistry>,
     prev: Option<&PrevScene<'_>>,
     record: &mut FastMap<NodeId, (usize, usize)>,
+    viewport: Option<Rect>,
 ) {
     build_scene_inner(
         arena,
@@ -1262,6 +1296,7 @@ pub fn build_scene_persistent(
         customs,
         prev,
         Some(record),
+        viewport,
     )
 }
 
@@ -1277,6 +1312,7 @@ fn build_scene_inner(
     customs: Option<&WidgetRegistry>,
     prev: Option<&PrevScene<'_>>,
     mut record: Option<&mut FastMap<NodeId, (usize, usize)>>,
+    viewport: Option<Rect>,
 ) {
     let node = arena.get(idx);
     let rect = rects[&node.id];
@@ -1284,6 +1320,7 @@ fn build_scene_inner(
     if let Some(prev) = prev {
         if node.kind != Kind::Custom
             && !(node.kind == Kind::Button && hover.is_some())
+            && prev.viewport == viewport
             && prev.subtree_hashes.get(&node.id) == Some(&node.hash)
             && prev.rects.get(&node.id) == Some(&rect)
         {
@@ -1296,7 +1333,9 @@ fn build_scene_inner(
             }
         }
     }
-    emit_node_items(node, rect, interner, text, hover, items, customs);
+    if emit_visible(node.kind, rect, viewport) {
+        emit_node_items(node, rect, interner, text, hover, items, customs);
+    }
     let mut cur = node.first_child;
     while let Some(c) = cur {
         cur = arena.get(c).next_sibling;
@@ -1311,6 +1350,7 @@ fn build_scene_inner(
             customs,
             prev,
             record.as_deref_mut(),
+            viewport,
         );
     }
     if let Some(rec) = record {
@@ -1394,6 +1434,12 @@ pub fn patch_scene_slots(
         }
     }
     Some(batches_valid)
+}
+
+/// Whether `node`'s own items should emit under `viewport` pruning.
+/// `Custom` paint may exceed the node rect, so it always emits.
+fn emit_visible(kind: Kind, rect: Rect, viewport: Option<Rect>) -> bool {
+    kind == Kind::Custom || viewport.is_none_or(|vp| !rect.intersect(vp).is_empty())
 }
 
 #[inline]
@@ -1899,6 +1945,7 @@ mod tests {
             None,
             None,
             &mut rec1,
+            None,
         );
         assert_eq!(items1.len(), 3);
 
@@ -1911,6 +1958,7 @@ mod tests {
             rects: &rects1,
             items_flat: &items1,
             ranges: &rec1,
+            viewport: None,
         };
         let mut rec2 = FastMap::default();
         let mut items2 = Vec::new();
@@ -1925,6 +1973,7 @@ mod tests {
             None,
             Some(&prev),
             &mut rec2,
+            None,
         );
         let mut items_fresh = Vec::new();
         build_scene_ex(
@@ -1958,6 +2007,7 @@ mod tests {
             rects: &rects1,
             items_flat: &items1,
             ranges: &rec1,
+            viewport: None,
         };
         let mut items3 = Vec::new();
         let mut rec3 = FastMap::default();
@@ -1972,11 +2022,174 @@ mod tests {
             None,
             Some(&prev),
             &mut rec3,
+            None,
         );
         assert_eq!(
             format!("{:?}", items3.first()),
             format!("{:?}", Some(&sentinel)),
             "unchanged subtree must be reused"
+        );
+    }
+
+    #[test]
+    fn viewport_pruning_skips_offscreen_but_recurses_to_visible_overflow() {
+        let mut arena: Arena<Node> = Arena::default();
+        let mut inr = Interner::new();
+        let bg = |c: u32| Style::default().bg(Color::from_hex(c));
+        let mut mk = |id: u64, kind: Kind, style: Style| {
+            let mut n = Node::new(id, kind);
+            n.style = style;
+            arena.alloc(n)
+        };
+        let root = mk(1, Kind::Container, bg(0x111111));
+        let off = mk(2, Kind::Container, bg(0x222222));
+        let on = mk(3, Kind::Container, bg(0x333333));
+        let mut label = Node::new(4, Kind::Label);
+        label.text = inr.get_or_intern("overflow");
+        let lab = arena.alloc(label);
+        arena.get_mut(root).first_child = Some(off);
+        arena.get_mut(root).last_child = Some(on);
+        arena.get_mut(off).next_sibling = Some(on);
+        arena.get_mut(off).first_child = Some(lab);
+        arena.get_mut(off).last_child = Some(lab);
+
+        let mut rects: FastMap<NodeId, Rect> = FastMap::default();
+        rects.insert(1, Rect::new(0.0, 0.0, 320.0, 200.0));
+        rects.insert(2, Rect::new(500.0, 0.0, 50.0, 50.0));
+        rects.insert(3, Rect::new(10.0, 10.0, 50.0, 50.0));
+        rects.insert(4, Rect::new(20.0, 20.0, 80.0, 20.0));
+
+        let mut text = TextCache::default();
+        let mut items = Vec::new();
+        build_scene_ex_vp(
+            &arena,
+            root,
+            &rects,
+            &mut inr,
+            &mut text,
+            None,
+            &mut items,
+            None,
+            Rect::new(0.0, 0.0, 320.0, 200.0),
+        );
+        let rects_emitted: Vec<Rect> = items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Rect { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            rects_emitted.contains(&Rect::new(0.0, 0.0, 320.0, 200.0)),
+            "root kept: {rects_emitted:?}"
+        );
+        assert!(
+            rects_emitted.contains(&Rect::new(10.0, 10.0, 50.0, 50.0)),
+            "visible child kept"
+        );
+        assert!(
+            !rects_emitted.contains(&Rect::new(500.0, 0.0, 50.0, 50.0)),
+            "offscreen child pruned: {rects_emitted:?}"
+        );
+        assert!(
+            items.iter().any(|i| matches!(i, DisplayItem::Text(_))),
+            "visible overflow descendant of pruned parent still emits"
+        );
+    }
+
+    #[test]
+    fn persistent_reuse_requires_matching_viewport() {
+        let mut arena: Arena<Node> = Arena::default();
+        let mut inr = Interner::new();
+        let mut root_node = Node::new(1, Kind::Container);
+        root_node.style = Style::default().bg(Color::from_hex(0x111111));
+        let root = arena.alloc(root_node);
+        let mut lab = Node::new(2, Kind::Label);
+        lab.text = inr.get_or_intern("hello");
+        let child = arena.alloc(lab);
+        arena.get_mut(root).first_child = Some(child);
+        arena.get_mut(root).last_child = Some(child);
+
+        let rects: FastMap<NodeId, Rect> = FastMap::default();
+        let mut rects = rects;
+        rects.insert(1, Rect::new(0.0, 0.0, 320.0, 200.0));
+        rects.insert(2, Rect::new(0.0, 0.0, 100.0, 20.0));
+        let mut text = TextCache::default();
+        hash_subtree(&mut arena, root);
+        let hashes: FastMap<NodeId, u64> =
+            arena.iter_alive().map(|(_, n)| (n.id, n.hash)).collect();
+        let vp1 = Rect::new(0.0, 0.0, 320.0, 200.0);
+
+        let mut rec1 = FastMap::default();
+        let mut items1 = Vec::new();
+        build_scene_persistent(
+            &arena,
+            root,
+            &rects,
+            &mut inr,
+            &mut text,
+            None,
+            &mut items1,
+            None,
+            None,
+            &mut rec1,
+            Some(vp1),
+        );
+        let sentinel = DisplayItem::Rect {
+            rect: Rect::new(1.0, 2.0, 3.0, 4.0),
+            color: Color::from_hex(0xff00ff),
+            radius: 0.0,
+            border: None,
+        };
+        items1[0] = sentinel.clone();
+        let prev = PrevScene {
+            subtree_hashes: &hashes,
+            rects: &rects,
+            items_flat: &items1,
+            ranges: &rec1,
+            viewport: Some(vp1),
+        };
+        // Same viewport: poisoned range is reused.
+        let mut rec2 = FastMap::default();
+        let mut items_same = Vec::new();
+        build_scene_persistent(
+            &arena,
+            root,
+            &rects,
+            &mut inr,
+            &mut text,
+            None,
+            &mut items_same,
+            None,
+            Some(&prev),
+            &mut rec2,
+            Some(vp1),
+        );
+        assert_eq!(
+            format!("{:?}", items_same.first()),
+            format!("{:?}", Some(&sentinel)),
+            "same viewport reuses"
+        );
+        // Different viewport: no reuse, scene regenerated.
+        let mut rec3 = FastMap::default();
+        let mut items_diff = Vec::new();
+        build_scene_persistent(
+            &arena,
+            root,
+            &rects,
+            &mut inr,
+            &mut text,
+            None,
+            &mut items_diff,
+            None,
+            Some(&prev),
+            &mut rec3,
+            Some(Rect::new(0.0, 0.0, 100.0, 100.0)),
+        );
+        assert_ne!(
+            format!("{:?}", items_diff.first()),
+            format!("{:?}", Some(&sentinel)),
+            "changed viewport rebuilds"
         );
     }
 }

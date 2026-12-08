@@ -1792,6 +1792,7 @@ impl<P: Program> App<P> {
                 rects: &self.retained.rects,
                 items_flat: &self.prev_flat,
                 ranges: &self.prev_ranges,
+                viewport: None,
             };
             let prev = if self.prev_subtree.is_empty() {
                 None
@@ -1809,6 +1810,7 @@ impl<P: Program> App<P> {
                 Some(&self.customs),
                 prev,
                 &mut self.rec_ranges,
+                None,
             );
             (false, false)
         };

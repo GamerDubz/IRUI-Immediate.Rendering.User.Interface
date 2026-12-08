@@ -114,9 +114,13 @@ every item is still iterated and batched every frame.
 Scope: core prototype `cull_to_viewport` (in-place retain by
 `DisplayItem::bounds`, conservative for text) with measurement tests —
 painted-item counts and pixel-identical output on a synthetic
-10k-item scene. Wiring into scene build (viewport-pruned emit) is the
-follow-up slice; it needs a viewport parameter threaded through
-`build_scene_*` and the incremental range bookkeeping.
+10k-item scene. Build-time wiring attempted and reverted: pruning
+against the root rect breaks `virtual_list`, whose rows legitimately
+live at scroll-offset coordinates outside it (existing tests assert
+those items). `build_scene_ex_vp` + persistent-viewport guard landed
+as opt-in core API (per-node emit skip, never `Custom`, children still
+recurse); pipeline wiring waits until a content-viewport semantics
+exists that matches the overflow-coordinate model.
 
 Verification: cull counts (10k synthetic items → 641 visible), batch
 count before/after, framebuffer pixel equality with/without culling,
