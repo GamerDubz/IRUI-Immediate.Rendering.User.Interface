@@ -423,13 +423,24 @@ impl CpuRenderer {
         sys: Option<&dyn TextSystem>,
         chunk_y: Option<&[(f32, f32)]>,
     ) {
+        self.render_rects(items, interner, &damage.rects, sys, chunk_y);
+    }
+
+    pub(crate) fn render_rects(
+        &mut self,
+        items: &[DisplayItem],
+        interner: &Interner,
+        damage: &[Rect],
+        sys: Option<&dyn TextSystem>,
+        chunk_y: Option<&[(f32, f32)]>,
+    ) {
         if damage.is_empty() {
             return;
         }
         let fb_rect = Rect::new(0.0, 0.0, self.w as f32, self.h as f32);
         // Chunk bounds are only valid for bitmap text (shaped glyphs may overhang).
         let chunks = if sys.is_none() { chunk_y } else { None };
-        for &dr in &damage.rects {
+        for &dr in damage {
             let clip = dr.intersect(fb_rect);
             if clip.is_empty() {
                 continue;

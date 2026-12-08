@@ -9,7 +9,6 @@
 
 use crate::core::{Interner, Rect};
 use crate::render::{Batch, CpuRenderer, DisplayItem};
-use crate::tree::Damage;
 use alloc::vec::Vec;
 
 /// One frame's worth of backend input: the batched scene plus the
@@ -39,16 +38,13 @@ impl IRUIBackend for CpuRenderer {
     type Error = core::convert::Infallible;
     type Input = ();
     fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), Self::Error> {
+        let full = [Rect::new(0.0, 0.0, self.w as f32, self.h as f32)];
         let damage = if frame.damage_rects.is_empty() {
-            Damage {
-                rects: alloc::vec![Rect::new(0.0, 0.0, self.w as f32, self.h as f32)],
-            }
+            &full
         } else {
-            Damage {
-                rects: frame.damage_rects.to_vec(),
-            }
+            frame.damage_rects
         };
-        self.render(frame.items, frame.interner, &damage);
+        self.render_rects(frame.items, frame.interner, damage, None, None);
         Ok(())
     }
     fn poll_events(&mut self, _out: &mut Vec<Self::Input>) -> Result<(), Self::Error> {
@@ -123,5 +119,19 @@ mod tests {
         let painted = dev.fb[5 * 20 + 5];
         assert_ne!(painted, Color::BLACK.to_argb(), "rect pixel painted");
         assert_eq!(painted, Color::rgb(200, 30, 30).to_argb());
+
+        dev.fb.fill(Color::WHITE.to_argb());
+        let damage = [
+            Rect::new(4.0, 4.0, 2.0, 2.0),
+            Rect::new(15.0, 15.0, 2.0, 2.0),
+        ];
+        dev.render_frame(&Frame {
+            damage_rects: &damage,
+            ..frame
+        })
+        .unwrap();
+        assert_eq!(dev.pixel(5, 5), Color::rgb(200, 30, 30));
+        assert_eq!(dev.pixel(15, 15), Color::BLACK);
+        assert_eq!(dev.pixel(8, 8), Color::WHITE, "outside both damage rects");
     }
 }
