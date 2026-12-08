@@ -10,6 +10,10 @@
 #![no_std]
 
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+pub mod eval_scanline;
 
 use alloc::vec::Vec;
 use core::convert::Infallible;

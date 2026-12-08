@@ -5,5 +5,13 @@ edition = "2021"
 description = "IRUI Layer 4 bare-metal backend: caller-owned fixed buffers, strip rendering, bounded input queue, exact RAM budget. `no_std`, depends only on irui-core."
 license = "MIT OR Apache-2.0"
 
+[features]
+# Scanline-painting evaluation (P3.3): embedded-graphics mono-font painting.
+embedded-graphics = ["dep:embedded-graphics"]
+# Scanline-painting evaluation (P3.3): fontdue TTF rasterization.
+fontdue = ["dep:fontdue"]
+
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.1.0", default-features = false }
+embedded-graphics = { version = "0.8", optional = true }
+fontdue = { version = "0.9", optional = true }

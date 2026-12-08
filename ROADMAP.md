@@ -54,7 +54,10 @@ queue. Evaluate embedded-graphics and fontdue for scanline painting.
 First slice: `irui-backend-baremetal` fixed surface (caller-owned
 framebuffer + strip scratch, exact `ram_bytes()`) and bounded input queue,
 type-checked for thumbv7em in the gates. Damage-scoped row repaint landed
-next. Runtime on real MCU hardware and the painting evaluations remain open.
+next. Painting evaluation measured (core 665 B/~0.33 ms vs
+embedded-graphics 720 B vs fontdue 31 KB + parse-once; both engines
+thumbv7em-clean) — core painter stays default. Runtime on real MCU
+hardware remains open.
 
 ### P3.4 — HTML and CSS frontend
 

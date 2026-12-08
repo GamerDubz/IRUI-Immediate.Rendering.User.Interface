@@ -54,6 +54,26 @@ queue bounds and wrap-around, exact budget bytes), plus
 (the same gate CI runs). P3.2 above stays open until its runtime and
 physical-input checks pass on their own platforms.
 
+Scanline-painting evaluation (slice): measure the core 5×7 bitmap
+painter (665 static bytes, scaled-rect fills) against embedded-graphics
+`FONT_6X10` and fontdue rasterization of the vendored Cantarell TTF
+(31,236 bytes) behind features in `irui-backend-baremetal` — pixel
+writes, static bytes, and wall time on the same sample string, recorded
+here as the adoption evidence. Neither engine replaces the core painter
+until a target needs its quality/footprint point.
+
+Findings (debug host build, "Hello, World! 123" at ~14px into 200×24):
+core — 665 B static, 6,048 writes (scaled fills), ~0.33 ms;
+embedded-graphics — 720 B, 181 writes (exact unscaled glyph pixels),
+~0.4 ms, fixed bitmap sizes only (no scaling);
+fontdue — 31,236 B font file (+907 B sample rasters), 565 writes
+(anti-aliased coverage), ~26 ms incl. 19.6 ms font parse (parse-once
+is mandatory; rasterize+paint ≈ 6 ms). Both engines type-check for
+thumbv7em. Adoption line: core painter stays default (smallest,
+fastest); embedded-graphics if a target wants its DrawTarget ecosystem
+at similar bytes; fontdue only where AA text quality justifies ~50×
+the font bytes. Revisit when a concrete MCU target appears.
+
 ### P3.4 — HTML and CSS frontend (first slice)
 
 Evaluation: Stylo carries Servo's full style-cascade/DOM machinery and
