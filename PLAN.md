@@ -145,6 +145,8 @@ above the core: `unicode-segmentation` behind the `grapheme` feature in
 `irui-layout`, exposed as a `GraphemeEdit` trait implemented for both
 editor types; `irui-frontends` forwards the feature and dispatches
 cursor keys through it when enabled. Default builds unchanged.
+Single-line `text_input` (cursor pinned at end) follows suit: its
+Backspace pops the trailing grapheme cluster instead of one char.
 
 Verification: layout tests on combining sequences, regional-indicator
 flags, ZWJ emoji, and CRLF for both editors; facade suite under

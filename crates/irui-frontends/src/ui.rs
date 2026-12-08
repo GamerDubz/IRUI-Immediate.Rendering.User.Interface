@@ -804,8 +804,18 @@ impl<'a, M> Ui<'a, M> {
 
     fn apply_edit(&self, buf: &mut String) -> bool {
         let mut changed = false;
-        if self.input.backspace && buf.pop().is_some() {
-            changed = true;
+        if self.input.backspace {
+            #[cfg(feature = "grapheme")]
+            {
+                // Cursor is pinned at the end here: pop one whole cluster.
+                let prev = irui_layout::grapheme::prev_grapheme_boundary(buf, buf.len());
+                changed = prev < buf.len();
+                buf.truncate(prev);
+            }
+            #[cfg(not(feature = "grapheme"))]
+            {
+                changed = buf.pop().is_some();
+            }
         }
         if let Some(p) = &self.input.paste {
             if !p.is_empty() {
@@ -2397,5 +2407,33 @@ mod tests {
         assert!(app.wake_deadline().is_some());
         app.frame(&input);
         assert_eq!(app.wake_deadline(), None);
+    }
+
+    #[cfg(feature = "grapheme")]
+    #[test]
+    fn single_line_backspace_pops_whole_grapheme_cluster() {
+        struct Field;
+        impl Program for Field {
+            type Model = String;
+            type Msg = ();
+            fn update(_: &mut String, _: ()) {}
+            fn view(model: &mut String, ui: &mut Ui<'_, ()>) {
+                ui.text_input(model, "placeholder", Style::default());
+            }
+        }
+        let backspace = FrameInput {
+            backspace: true,
+            ..FrameInput::default()
+        };
+        let mut app = TestHarness::<Field>::new("e\u{301}x".into(), Size::new(200.0, 40.0));
+        app.frame(&backspace);
+        assert_eq!(app.app.model, "e\u{301}", "first backspace removes x");
+        app.frame(&backspace);
+        assert_eq!(
+            app.app.model, "",
+            "second removes the whole é cluster, not one char"
+        );
+        app.frame(&backspace);
+        assert_eq!(app.app.model, "", "backspace on empty is a no-op");
     }
 }

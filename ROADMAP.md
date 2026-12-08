@@ -92,7 +92,8 @@ WGSL/XR/animation-driver evaluations remain open.
 - Evaluate grapheme-aware Left, Right, Backspace, and Delete for both
   editors, keeping segmentation dependencies above the core. Landed:
   `grapheme` feature (unicode-segmentation in `irui-layout`, trait over
-  both editors, frontends dispatch opt-in); facade suite gated under it.
+  both editors, frontends dispatch opt-in, single-line Backspace pops
+  whole clusters); facade suite gated under it.
   LiveView transport and C/Lua FFI evaluations remain trigger-based.
 
 Candidate crates need a compatibility, maintenance, and license check
