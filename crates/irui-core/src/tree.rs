@@ -1374,18 +1374,21 @@ pub fn build_scene_slots(
     items: &mut Vec<DisplayItem>,
     ranges: &mut [(u32, u32)],
     customs: Option<&WidgetRegistry>,
+    viewport: Rect,
 ) {
     let node = arena.get(idx);
     let rect = slots[idx].rect;
     let start = items.len() as u32;
-    emit_node_items(node, rect, interner, text, hover, items, customs);
+    if emit_visible(node.kind, rect, Some(viewport)) {
+        emit_node_items(node, rect, interner, text, hover, items, customs);
+    }
     let len = items.len() as u32 - start;
     ranges[idx] = (start, len);
     let mut cur = node.first_child;
     while let Some(c) = cur {
         cur = arena.get(c).next_sibling;
         build_scene_slots(
-            arena, c, slots, interner, text, hover, items, ranges, customs,
+            arena, c, slots, interner, text, hover, items, ranges, customs, viewport,
         );
     }
 }
@@ -1406,20 +1409,24 @@ pub fn patch_scene_slots(
     ranges: &[(u32, u32)],
     customs: Option<&WidgetRegistry>,
     scratch: &mut Vec<DisplayItem>,
+    viewport: Rect,
 ) -> Option<bool> {
     let mut batches_valid = true;
     for &idx in dirty_slots {
         let (start, old_len) = ranges[idx];
         scratch.clear();
-        emit_node_items(
-            arena.get(idx),
-            slots[idx].rect,
-            interner,
-            text,
-            hover,
-            scratch,
-            customs,
-        );
+        let slot_rect = slots[idx].rect;
+        if emit_visible(arena.get(idx).kind, slot_rect, Some(viewport)) {
+            emit_node_items(
+                arena.get(idx),
+                slot_rect,
+                interner,
+                text,
+                hover,
+                scratch,
+                customs,
+            );
+        }
         if scratch.len() != old_len as usize {
             return None;
         }

@@ -78,9 +78,8 @@ in development tooling. First slice: OKLCH token surface
 (`to_oklch`/`from_oklch`/`parse_oklch`) over the existing OKLab
 conversions, with CSS-reference round-trip tests. Spatial culling next:
 `cull_to_viewport` prototype measured (paint work already damage-clipped;
-win is iteration/batching); build-time pruning landed as opt-in core API
-only — pipeline wiring is unsafe under the overflow-coordinate model
-(`virtual_list`) until content-viewport semantics exist.
+win is iteration/batching); build-time pruning wired into the pipeline
+against root ∪ damage bounds (overflow content inside damage survives).
 WGSL/XR/animation-driver evaluations remain open.
 
 ### Trigger-based work

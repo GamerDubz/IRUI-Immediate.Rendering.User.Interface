@@ -1175,6 +1175,8 @@ pub struct App<P: Program> {
     rec_ranges: FastMap<NodeId, (usize, usize)>,
     #[cfg(feature = "persistent-arena")]
     prev_subtree: FastMap<NodeId, u64>,
+    #[cfg(feature = "persistent-arena")]
+    prev_viewport: Option<Rect>,
     _program: std::marker::PhantomData<P>,
 }
 
@@ -1246,6 +1248,8 @@ impl<P: Program> App<P> {
             rec_ranges: FastMap::default(),
             #[cfg(feature = "persistent-arena")]
             prev_subtree: FastMap::default(),
+            #[cfg(feature = "persistent-arena")]
+            prev_viewport: None,
             _program: std::marker::PhantomData,
         }
     }
@@ -1263,6 +1267,7 @@ impl<P: Program> App<P> {
         {
             self.prev_ranges.clear();
             self.prev_subtree.clear();
+            self.prev_viewport = None;
         }
         self.last_root_hash = None;
         self.deps.clear();
@@ -1699,6 +1704,12 @@ impl<P: Program> App<P> {
             return out;
         }
 
+        // Content viewport for build-time pruning: root rect ∪ damage
+        // bounds. Items outside both cannot paint this frame; overflow
+        // content inside damage (e.g. virtual-list rows) survives, and
+        // anything entering visibility dirties layout and is rebuilt.
+        let content_viewport = viewport_rect.union(damage.bounds());
+
         #[cfg(not(feature = "persistent-arena"))]
         let (batches_valid, patched_scene) = {
             let can_patch = used_incremental
@@ -1719,6 +1730,7 @@ impl<P: Program> App<P> {
                     &self.scene_ranges,
                     Some(&self.customs),
                     &mut self.patch_scratch,
+                    content_viewport,
                 ) {
                     // Expand touched chunk Y bounds conservatively so culling stays exact.
                     if !self.scene_chunk_y.is_empty() {
@@ -1747,6 +1759,7 @@ impl<P: Program> App<P> {
                         &mut self.scene,
                         &mut self.scene_ranges,
                         Some(&self.customs),
+                        content_viewport,
                     );
                     (false, false)
                 }
@@ -1763,12 +1776,13 @@ impl<P: Program> App<P> {
                     &mut self.scene,
                     &mut self.scene_ranges,
                     Some(&self.customs),
+                    content_viewport,
                 );
                 (false, false)
             } else {
                 self.scene.clear();
                 self.scene_ranges.clear();
-                build_scene_ex(
+                build_scene_ex_vp(
                     &self.arena,
                     root,
                     &self.new_rects,
@@ -1777,6 +1791,7 @@ impl<P: Program> App<P> {
                     input.mouse,
                     &mut self.scene,
                     Some(&self.customs),
+                    content_viewport,
                 );
                 (false, false)
             }
@@ -1792,7 +1807,7 @@ impl<P: Program> App<P> {
                 rects: &self.retained.rects,
                 items_flat: &self.prev_flat,
                 ranges: &self.prev_ranges,
-                viewport: None,
+                viewport: self.prev_viewport,
             };
             let prev = if self.prev_subtree.is_empty() {
                 None
@@ -1810,8 +1825,9 @@ impl<P: Program> App<P> {
                 Some(&self.customs),
                 prev,
                 &mut self.rec_ranges,
-                None,
+                Some(content_viewport),
             );
+            self.prev_viewport = Some(content_viewport);
             (false, false)
         };
         if let Some(sys) = self.text_cache.system().filter(|_| track_ink) {

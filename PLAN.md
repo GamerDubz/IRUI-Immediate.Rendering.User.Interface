@@ -114,13 +114,14 @@ every item is still iterated and batched every frame.
 Scope: core prototype `cull_to_viewport` (in-place retain by
 `DisplayItem::bounds`, conservative for text) with measurement tests —
 painted-item counts and pixel-identical output on a synthetic
-10k-item scene. Build-time wiring attempted and reverted: pruning
-against the root rect breaks `virtual_list`, whose rows legitimately
-live at scroll-offset coordinates outside it (existing tests assert
-those items). `build_scene_ex_vp` + persistent-viewport guard landed
-as opt-in core API (per-node emit skip, never `Custom`, children still
-recurse); pipeline wiring waits until a content-viewport semantics
-exists that matches the overflow-coordinate model.
+10k-item scene. Build-time wiring: pruning against the root rect alone
+breaks `virtual_list` (rows at scroll-offset coordinates outside it),
+so the content viewport is defined as **root rect ∪ damage bounds** —
+items outside both cannot paint this frame, and anything entering the
+visible region changes layout/damage and is rebuilt. The frame
+pipeline passes it at every build site (slots patch falls back to a
+full rebuild on count mismatch; persistent reuse requires the same
+computed content viewport as the previous build).
 
 Verification: cull counts (10k synthetic items → 641 visible), batch
 count before/after, framebuffer pixel equality with/without culling,
