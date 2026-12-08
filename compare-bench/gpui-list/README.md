@@ -1,4 +1,4 @@
-# IRUI vs GPUI Kit: scrolling list preparation
+# IRUI vs standalone GPUI and egui: scrolling list preparation
 
 Use Rust 1.100 or newer. The GPUI macro dependency uses the standard library's
 `str::trim_prefix` API. Run from the repository root:
@@ -7,13 +7,12 @@ Use Rust 1.100 or newer. The GPUI macro dependency uses the standard library's
 cargo run --locked --release --manifest-path compare-bench/gpui-list/Cargo.toml
 ```
 
-On Debian/Ubuntu, the GPUI Kit headless test build needs development libraries
-such as `libfontconfig-dev` and `libxkbcommon-dev`. The comparison uses
-the virtual list from [GPUI Kit 0.12.0](https://github.com/longbridge/gpui-kit/tree/v0.12.0)
-through `gpui-base` and the same GPUI Pre 0.3.15 engine. The benchmark
-depends directly on those crates and the platform adapter. It needs no window or GPU.
+On Debian/Ubuntu, the GPUI headless test build needs development libraries
+such as `libfontconfig-dev` and `libxkbcommon-dev`. The benchmark uses the
+GPUI Pre 0.3.15 engine and its platform adapter directly, not GPUI Kit,
+and egui 0.38 directly, not Fastframe. It requires no display server or GPU.
 
-This standalone crate pins upstream commits for HarfRust and Weezl and shares
+This standalone crate pins upstream commits for Cosmic Text, GIF, and TIFF and shares
 the workspace's Wayland scanner backport for quick-xml 0.42. The Linux GPUI
 renderer uses the patched Cosmic Text API with automatic text direction. Cargo
 also records quick-xml 0.41 for optional XCB support, which the benchmark does
@@ -34,22 +33,24 @@ upgrades. The original crates and their licenses are retained there.
 Remove these patches when the benchmark's upstream parents support the fixed
 versions directly.
 
-Both sides show the same ten labeled rows out of 100,000, in the same 320×280
-layout with 28-pixel rows. A 480-frame trace moves through four 120-frame
-forward-and-back bursts, one row per frame within each burst. GPUI Kit uses
-its built-in `v_virtual_list` and scroll handle; IRUI uses a row-aligned
-viewport slice as in the gallery. GPUI Kit does its own overscan outside the
-clip; both expose exactly the same labels in the viewport.
+All three show the same ten `Row {index:05}` labels out of 100,000, in the
+same 320×280 layout with 28-pixel rows. A 480-frame trace moves through four
+120-frame forward-and-back bursts, one row per frame within each burst.
+GPUI uses its built-in `uniform_list` and scroll handle; egui uses
+`ScrollArea::show_rows` and includes a clipped overscan row. IRUI uses a
+row-aligned viewport slice as in the gallery.
 
-The untimed preflight warms both sides with the full trace and validates
-visibility and label IDs at every offset and at both ends of the list.
-Six 480-frame samples are taken per side, alternating execution order.
+The untimed preflight warms all implementations with the full trace and
+validates visible label IDs and row positions at every offset and at both
+ends of the list. Six 480-frame samples per framework cover all six execution
+orders.
 The printed values are the per-sample p50 and p95 in microseconds.
 
 This compares headless layout and scene preparation for changed scroll
 positions. It does not time input delivery, physical display, or end-to-end
 scrolling FPS. GPUI's headless test window builds a scene with its platform
 text system without presenting; IRUI uses shaped text and a null GPU, with a
-zero-sized CPU framebuffer to avoid charging only IRUI for rasterizing. The
-text and rendering pipelines still differ, so don't use this result as a
-general renderer or framework ranking.
+zero-sized CPU framebuffer to avoid charging only IRUI for rasterizing.
+egui builds clipped paint shapes but does not tessellate or submit them.
+Text and output pipelines differ, so don't use this result as a general
+renderer or framework ranking.
