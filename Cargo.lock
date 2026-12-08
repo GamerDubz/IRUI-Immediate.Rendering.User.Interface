@@ -1447,6 +1447,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "irui-backend-baremetal"
+version = "0.1.0"
+dependencies = [
+ "irui-core",
+]
+
+[[package]]
 name = "irui-backend-cpu"
 version = "0.1.0"
 dependencies = [

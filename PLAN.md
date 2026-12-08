@@ -27,6 +27,23 @@ once a Linux host can verify them. Physical IME and assistive technology
 checks, the UIKit host, menus on AppKit/GTK, and macOS/Linux runtime runs
 remain open. Exercise each host on its own platform before closing P3.2.
 
+### P3.3 — Bare-metal backend (first slice)
+
+Scope: a `no_std` crate (`irui-backend-baremetal`, depends only on
+`irui-core` with default features off) providing a fixed-buffer surface —
+caller-owned framebuffer and strip scratch, rendered through the core
+strip rasterizer — with exact RAM accounting (`ram_bytes()` reports the
+slice bytes plus the device state, nothing allocated), a bounded input
+ring queue that rejects (and counts) overflow instead of growing, and an
+`IRUIBackend` device draining that queue. Damage-scoped strip repaint and
+embedded-graphics/fontdue painting stay evaluations for later slices.
+
+Verification: host tests (strip output matches the owned `CpuRenderer`,
+queue bounds and wrap-around, exact budget bytes), plus
+`cargo check --target thumbv7em-none-eabi` wired into `scripts/check.py`
+(the same gate CI runs). P3.2 above stays open until its runtime and
+physical-input checks pass on their own platforms.
+
 ## Milestones
 
 | Milestone | Completed work |

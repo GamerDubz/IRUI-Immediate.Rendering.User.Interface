@@ -48,6 +48,10 @@ Candidate dependencies include `windows-rs`, `objc2`, `muda`, and `rfd`.
 
 Provide a fixed-buffer mode with a measured RAM budget and bounded input
 queue. Evaluate embedded-graphics and fontdue for scanline painting.
+First slice: `irui-backend-baremetal` fixed surface (caller-owned
+framebuffer + strip scratch, exact `ram_bytes()`) and bounded input queue,
+type-checked for thumbv7em in the gates. Runtime on real MCU hardware and
+the painting evaluations remain open.
 
 ### P3.4 — HTML and CSS frontend
 

@@ -30,7 +30,7 @@ def main() -> None:
     run(sys.executable, ".claude/hooks/test_hooks.py")
     for target in ("wasm32-unknown-unknown", "thumbv7em-none-eabi"):
         run(*cargo, "check", "--locked", "-p", "irui-core", "-p", "irui-backend-web",
-            "--no-default-features", "--target", target)
+            "-p", "irui-backend-baremetal", "--no-default-features", "--target", target)
     run(*cargo, "test", "--locked", "--workspace")
     for feature in ("window", "shaped-text"):
         run(*cargo, "test", "--locked", "-p", "irui", "--features", feature)
