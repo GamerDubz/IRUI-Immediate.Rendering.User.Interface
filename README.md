@@ -121,6 +121,18 @@ The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/
 without pulling egui into IRUI. The standalone [Fastframe comparison](compare-bench/fastframe-list/)
 measures fixed-viewport updates without adding a core dependency.
 
+## Read-only data grid
+
+Run `cargo run --locked --features window,clipboard --example data_grid` to
+explore 100,000 synthetic inventory records. Click headers to sort, drag the
+width sliders or use the width buttons to resize columns. Use Tab and Enter to
+operate the width buttons, select a cell, or page through the grid.
+**Copy row as TSV** copies the selected record in column order.
+The example keeps selection by record ID across sorts and builds only 10 rows
+at a time. For a headless preview, omit the features to write
+`target/data-grid.ppm`. Inspired by [RustGrid](https://github.com/yisier/rustgrid),
+with no database or GPUI dependency.
+
 ## Examples and extensions
 
 - [Guide](GUIDE.md) for state, signals, virtual lists and custom widgets.
