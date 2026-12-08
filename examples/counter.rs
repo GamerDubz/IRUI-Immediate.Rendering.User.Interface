@@ -88,6 +88,7 @@ fn main() {
     assert!(s.skipped);
     assert_eq!(app.model.count, 2);
 
+    std::fs::create_dir_all("target").expect("counter output directory");
     app.write_ppm("target/counter.ppm").expect("write ppm");
     println!(
         "wrote target/counter.ppm  stats={:?} gpu_batches_seen={}",

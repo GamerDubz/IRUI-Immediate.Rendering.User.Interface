@@ -1,19 +1,13 @@
 # Changelog
 
-All notable changes to IRUI, one entry per milestone.
-Format follows [Keep a Changelog](https://keepachangelog.com/);
-milestone labels (M0–M9) match `PLAN.md`.
+Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-### Branding and migration
+### Removed
 
-- The project is now IRUI (Immediate Rendering User Interface). Update Cargo dependencies and Rust imports
-  from `fusion-ui` / `fusion_ui` to `irui`, and use the `irui` executable.
-- Refresh MCP tooling to use the advertised `irui_*` names. Existing read-only
-  tool call names still work; file export remains an explicit CLI action.
-- Use `IRUI_SMOKE_SECONDS` for window smoke tests. The earlier environment
-  variable and wake-event type remain compatibility aliases.
+- Legacy compatibility aliases. Use the advertised `irui_*` MCP tools,
+  `IRUI_SMOKE_SECONDS` for window smoke tests, and the `IruiWake` event type.
 
 ### Fixed
 
@@ -58,12 +52,8 @@ milestone labels (M0–M9) match `PLAN.md`.
 - wgpu unified on 30 (downgraded from 31; vello 0.12 pins wgpu 30 and no
   wgpu-31 vello is released): one wgpu major in the tree, `VelloDevice`
   can share the quad pipeline's device via `new_with`. Only descriptor
-  fields differed. Repo-local `.cargo/config.toml` caps build jobs at 2
-  (this machine's paging file: parallel builds failed with os error 1455).
-  Measured: fresh-target all-features test at `-j 8` fails (227s, corrupt
-  rlibs); under the cap it passes (388s, 62/62) — see PERF.md.
-
-### Changed
+  fields differed. The repository caps concurrent Cargo jobs at two to
+  accommodate Windows builders with limited paging space.
 
 - Upgraded wgpu 26 → 31 (Surface `CurrentSurfaceTexture` enum, explicit
   `Queue::present`, new descriptor fields, `QueueDep` timestamp period);
@@ -73,18 +63,15 @@ milestone labels (M0–M9) match `PLAN.md`.
   (initial tree + per-frame `TreeUpdate`s, Click/Focus actions mapped to
   clicks/focus) behind feature `accesskit-winit`.
 
-### In progress — M6: whole-frame competitive benchmarks
+### Earlier development
 
 - `compare-bench/`: same-program (tick + 60 rows) frame-cost comparison.
-  IRUI vs egui 0.38 (layout+shapes+tessellation) published in `PERF.md`;
-  Iced whole-frame (diff+layout+draw+tiny-skia paint) and Slint 1.19
-  software-renderer rows are implemented and awaiting a clean run.
+  IRUI, egui, Iced, and Slint have separate paths for the workload.
 - Executor-lite (`Executor`, `App::spawn_task` stepped per frame),
   signal bindings + derived labels, keyboard focus model with Tab
   cycling, call-site widget identity, view-build memoization (`ui.motion`
   springs, `ui.memo`), generational arena handles, `geom.rs` extraction
-  (first no_std-split step), 10k-node bench (`bench_large`, 18.9ms tick —
-  persistent-arena prototype trigger recorded in PLAN M10).
+  and the `bench_large` example for 10,000-node workloads.
 - Blit blueprint adoption (ADR 0005): frame-to-frame rect motion springs
   (`ui.motion`), typed ambient context (`set_context`/`Ui::context`),
   derived text bindings (`label_derived`), external repaint requests,
@@ -100,12 +87,10 @@ milestone labels (M0–M9) match `PLAN.md`.
   `accesskit`), zero-GPU softbuffer window path (feature `softbuffer`),
   signal-bound retained widgets, keyboard focus model, and view-build
   memoization (`ui.memo`).
-- Docs: added `AGENTS.md`, `CONVENTIONS.md`, `ARCHITECTURE.md`, `PLAN.md`,
-  `PERF.md`, `GUIDE.md`, `TESTING.md`, `CONTRIBUTING.md`, `SECURITY.md`,
-  ADRs under `docs/adr/`, and `llms.txt`.
-- Tooling prep only (CLI/MCP themselves deferred to PLAN M9): public
-  `VERSION` / `compiled_features()` entry points and a reserved empty
-  `mcp` cargo feature, so a future `src/bin/irui.rs` is a small add.
+- Added the guide, testing instructions, contribution and security policies,
+  and architecture decision records.
+- Added the optional CLI and read-only MCP demo tools, with version and
+  compiled-feature reporting.
 
 ## [M4] — 2026-12-06 — Execution-model hardening
 

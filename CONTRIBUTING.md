@@ -2,22 +2,33 @@
 
 Fork the repository, make your changes on a branch, and open a pull request
 against `main`. Include the behavior you changed and the checks you ran.
+Check [open issues](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/issues)
+for related work. Use [Discussions](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/discussions)
+for questions or to discuss a larger change before implementing it.
 The [IRUI Maintainers](https://github.com/orgs/QromaDigital/teams/irui-maintainers)
 review contributions and merge pull requests after the required checks pass.
 See the [Code of Conduct](CODE_OF_CONDUCT.md) for community expectations.
 
-Install Python 3.11+ and stable Rust with Clippy and rustfmt. Use the MSVC
-toolchain on Windows. Install both cross-check targets for that toolchain:
-`wasm32-unknown-unknown` and `thumbv7em-none-eabi`.
+## Local checks
 
-Run `python scripts/check.py` from the repository root. The same command
-runs in CI. [Testing](TESTING.md) covers the headless harness and smoke runs.
+Run `cargo test --locked -p irui-core` for a quick check of the core. For
+other changes, test the affected crate with the features you changed.
+
+The full checks also need Python 3.11+, Clippy, rustfmt, and both cross-check
+targets. On Windows, replace `stable` with `stable-x86_64-pc-windows-msvc`
+in the install command.
+
+```sh
+rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown,thumbv7em-none-eabi
+python scripts/check.py
+```
+
+GitHub also checks Linux feature combinations and runs the AppKit, GTK, and
+Windows GPU suites. The GPU job requires an adapter for readback tests.
+For all-feature checks on Linux, install the GTK4 development library
+(`libgtk-4-dev` on Debian and Ubuntu).
+[Testing](TESTING.md) covers headless tests and native smoke runs.
 List in-tree path dependencies in the root manifest's `workspace.members`.
-
-The Windows workflow runs the all-feature GPU crate suite on Server 2022
-with an adapter required for readback tests. Both jobs must pass. The other
-workspace checks run on `windows-latest`. The local check command above
-runs the GPU suite alongside the workspace tests.
 
 For a bug report, include a small reproduction, expected and actual
 behavior, and enabled Cargo features. A headless screenshot from

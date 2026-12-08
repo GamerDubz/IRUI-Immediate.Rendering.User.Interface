@@ -3,14 +3,11 @@
 //! Geometry, the slab arena + style interner + signals, flex layout with
 //! the structural-hash skip gate, own-hash diff/damage, the batched scene
 //! and `GpuDevice` seam, the CPU rasterizer, animation springs and the
-//! task executor. Extracted from the single `irui` crate by ROADMAP P1.1
-//! slice 1 (behaviour unchanged); the `irui` facade re-exports every item
-//! here at its original path.
+//! task executor. The `irui` facade re-exports the core.
 //!
-//! Dependency-free: no dependencies at all —
-//! solver plugins live in `irui-layout` (P1.1 slice 2).
+//! The core is dependency-free. Solver plugins live in `irui-layout`.
 //!
-//! `#![no_std]` + `alloc` (P1.2): the default `std` feature adds only
+//! `#![no_std]` + `alloc`: the default `std` feature adds only
 //! the std-gated surface (thread-local signal registries, `FileDialog`,
 //! PPM/terminal io). `--no-default-features` builds pure no_std+alloc
 //! with local signals. Dependency tracking and wakeup registration require `std`.

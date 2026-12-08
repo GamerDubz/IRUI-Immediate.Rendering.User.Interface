@@ -1,6 +1,6 @@
 //! # irui-backend-web — IRUI Layer 4, web target (first slice)
 //!
-//! The binary arena-patch protocol (ROADMAP P2.3): a remote shell
+//! In the binary arena-patch protocol, a remote shell
 //! (DOM, canvas, or a test double) receives `Patch`es instead of the
 //! retained tree and replays them onto its own node map. Producer
 //! side is `App::arena_snapshot()` (front-ends) over core-owned
@@ -133,7 +133,7 @@ pub fn to_state(snapshot: &[NodeSnapshot]) -> BTreeMap<u64, NodeSnapshot> {
 
 // ---------------------------------------------------------------- wire format
 
-/// Wire version emitted by [`encode`]. Version 1 (no sequence field)
+/// Wire version emitted by [`Patch::encode`]. Version 1 (no sequence field)
 /// still decodes, yielding `seq: None`.
 pub const WIRE_VERSION: u8 = 2;
 const MAGIC: &[u8; 4] = b"IRUI";

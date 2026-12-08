@@ -146,7 +146,7 @@ impl GpuDevice for TinySkiaDevice {
     }
 }
 
-/// Layer-4 contract (P1.5): delegates to `GpuDevice::draw`; damage
+/// Layer-4 contract: delegates to `GpuDevice::draw`; damage
 /// rects accepted, full repaint (use `render_damage` directly for
 /// damage-scoped present).
 impl IRUIBackend for TinySkiaDevice {

@@ -53,22 +53,17 @@ IRUI needs its own arena node metadata for structural hashing
   closures/layouts): our typed slab arena covers the same ground for
   IRUI's node types; untyped bumps would fight the borrow checker
   for no measured gain.
-- **Executor/task scope, profile crate**: deferred (PLAN M9); signals +
-  wakeups cover today's async needs.
-- **no_std core split**: blit's zero-dep no_std core is the model for a
-  future `irui-core` crate split (geometry/arena/scene are alloc-only);
-  not done now because signals use thread-locals and the crate targets
-  desktop first. Recorded in PLAN M9.
+- **Task scoping and a profiling crate** were deferred in the original study.
+- **Dependency-free core** informed the split into `irui-core`, which supports
+  `no_std` with `alloc` when default features are disabled.
 
 ## Addendum (measurement, 10k nodes)
 
-`examples/bench_large.rs` on this machine, 10,003 unvirtualized labels:
-idle 2.75ms/frame, tick 18.9ms/frame (over 60fps budget). The persistent
-arena question is therefore no longer hypothetical at >10k live nodes:
-virtualization (already shipped) and memoization cover the common cases;
-a persistent-arena prototype is scheduled as PLAN M10 with bench_large
-as its regression harness, to be adopted only if it beats 18.9ms at 10k
-without regressing the 303-node tick (~0.28ms).
+The [large-tree benchmark](../../examples/bench_large.rs) measures
+unvirtualized labels. Use it with the [smaller workload](../../examples/bench.rs)
+to check the optional `persistent-arena` feature for large-tree improvements
+and small-tree regressions. Virtualization and memoization reduce work in
+the default path.
 
 ## Consequences
 

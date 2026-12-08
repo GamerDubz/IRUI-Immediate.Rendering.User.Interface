@@ -4,7 +4,7 @@
 //! changes to a [`NativeHost`]. The Win32 host (feature `windows`), the
 //! AppKit host (feature `appkit`), the GTK4 host (feature `gtk`), and the
 //! UIKit host (feature `uikit`) project controls and expose native events
-//! for the application to consume. See PLAN.md P3.2 for the remaining work.
+//! for the application to consume.
 
 use irui_core::core::NodeId;
 use irui_core::tree::NodeSnapshot;

@@ -1,4 +1,4 @@
-"""Record and summarize repeated release benchmarks without editing PERF.md."""
+"""Record and summarize repeated release benchmarks under target/perf-runs."""
 
 import argparse
 import platform

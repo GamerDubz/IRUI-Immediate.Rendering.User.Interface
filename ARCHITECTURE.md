@@ -16,6 +16,6 @@ host. It draws through a common scene on CPU and GPU. The
 
 The frame ordering contract is defined on [`Program`](crates/irui-frontends/src/ui.rs).
 The backend boundary is defined by [`IRUIBackend`](crates/irui-core/src/backend.rs).
-See [the guide](GUIDE.md) for extending a UI, [the roadmap](ROADMAP.md)
-for planned hosts, and [dependency triage](docs/dependency-triage.md)
+See [the guide](GUIDE.md) for extending a UI and
+[dependency triage](docs/dependency-triage.md)
 for the reason behind native dependency pins.

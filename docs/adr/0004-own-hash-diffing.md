@@ -21,8 +21,8 @@ text edit damaged the full screen (caught by
 
 - Each node carries `own_hash` (own fields only: kind, text, style, value,
   checked, custom damage key) and `hash` (subtree aggregate).
-- Layout cache keys on the **subtree** hash — unchanged subtrees reuse
-  measured sizes (86% hit rate in `PERF.md`).
+- The layout cache keys on the **subtree** hash so unchanged subtrees can
+  reuse their measured sizes.
 - Frame skipping compares the root **subtree** hash.
 - Diffing compares per-node **own** hash *and* rect: a node is damaged
   when its own hash changed or its laid-out rect moved/resized; damage is

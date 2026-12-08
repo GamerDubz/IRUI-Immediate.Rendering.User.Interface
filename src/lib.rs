@@ -42,7 +42,7 @@
 //! }
 //! ```
 
-/// Crate version (for future CLI/MCP tooling and diagnostics; see PLAN.md M9).
+/// Crate version reported by the CLI and MCP server.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Optional features compiled into this build (for tooling/diagnostics).
@@ -117,21 +117,17 @@ pub mod svg;
 #[cfg(feature = "tiny-skia")]
 pub use irui_backend_cpu::tiny_skia_backend;
 
-// Layer 2 (ROADMAP P1.1 slice 1): moved to the `irui-core` workspace
-// member, re-exported here so every public path is unchanged.
+// Re-export the dependency-free core through the facade.
 pub use irui_core::{anim, core, executor, geom};
 pub mod render {
     pub use irui_backend_tui::TerminalDevice;
     pub use irui_core::render::*;
 }
 
-// Layer 1 (ROADMAP P1.1 slice 3): immediate/Elm front-end in
-// `irui-frontends` (`input` carries the FrameInput cycle with it).
 #[cfg(feature = "ui-events")]
 pub use irui_frontends::input;
 pub use irui_frontends::{extend, ui};
 
-// Layer 3 (ROADMAP P1.1 slice 2): solver plugins in `irui-layout`.
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text;
 #[cfg(feature = "rope")]
@@ -139,8 +135,7 @@ pub use irui_layout::rope_editor;
 #[cfg(feature = "shaped-text")]
 pub use irui_layout::shaping;
 
-/// `tree` from `irui-core`, plus the taffy solver from `irui-layout`
-/// (P1.1 slice 2) so `irui::tree::arrange_taffy` keeps its path.
+/// Tree types from `irui-core` and the optional taffy solver.
 pub mod tree {
     pub use irui_core::tree::*;
     #[cfg(feature = "taffy-layout")]
@@ -151,7 +146,7 @@ pub use irui_backend_cpu::vello_backend;
 #[cfg(feature = "vello")]
 pub use irui_backend_gpu::vello_gpu_backend;
 
-/// Automatic GPU→CPU fallback (P1.5): device-level composition and
+/// Automatic GPU→CPU fallback: device-level composition and
 /// the runtime-choice windowed runner. Items are individually gated.
 #[cfg(feature = "window")]
 pub mod fallback;
@@ -162,9 +157,7 @@ pub use fallback::run_windowed_auto;
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 pub use fallback::FallbackDevice;
 
-/// `gpu` shim (ROADMAP P1.1 slice 4): renderer + wgpu runner from
-/// `irui-backend-gpu`, softbuffer CPU runner from `irui-backend-cpu`,
-/// so `irui::gpu::*` keeps its path.
+/// GPU renderer and window runner, with the optional softbuffer CPU runner.
 #[cfg(feature = "window")]
 pub mod gpu {
     #[cfg(feature = "softbuffer")]
@@ -179,9 +172,6 @@ pub use clipboard::ArboardClipboard;
 pub use file_dialog::RfdFileDialog;
 #[cfg(feature = "softbuffer")]
 pub use gpu::run_windowed_cpu;
-#[cfg(feature = "window")]
-#[allow(deprecated)]
-pub use gpu::FusionWake;
 #[cfg(feature = "window")]
 pub use gpu::{run_windowed, IruiWake, WgpuRenderer};
 #[cfg(feature = "tiny-skia")]

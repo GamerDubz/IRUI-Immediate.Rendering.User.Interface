@@ -418,7 +418,7 @@ impl GpuDevice for VelloDevice {
     }
 }
 
-/// Layer-4 contract (P1.4): delegates to `GpuDevice::draw`. Damage
+/// Layer-4 contract: delegates to `GpuDevice::draw`. Damage
 /// rects are accepted but currently ignored — vello re-renders the
 /// whole scene into its target texture per frame.
 impl IRUIBackend for VelloDevice {

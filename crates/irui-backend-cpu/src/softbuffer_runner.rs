@@ -1,6 +1,5 @@
 //! CPU window runner (feature `softbuffer`): winit event loop over
-//! the softbuffer present of the CPU renderer. Split from `gpu.rs`
-//! by ROADMAP P1.1 slice 4; logic unchanged.
+//! softbuffer presentation from the CPU renderer.
 
 use irui_core::core::*;
 use irui_frontends::ui::{App, FrameInput, Program};
@@ -635,7 +634,6 @@ pub fn run_windowed_cpu<P: Program>(
         pending_comp: None,
         pending_commit: None,
         deadline: std::env::var("IRUI_SMOKE_SECONDS")
-            .or_else(|_| std::env::var("FUSION_SMOKE_SECONDS"))
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s)),

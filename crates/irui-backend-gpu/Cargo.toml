@@ -24,9 +24,9 @@ ui-events-winit = ["dep:ui-events-winit", "ui-events", "window"]
 clipboard = ["dep:arboard"]
 # cosmic-text text system in the runner (pure forwarding feature).
 shaped-text = ["irui-layout/shaped-text"]
-# Atlas packing evaluation (P3.5): etagere skyline allocator comparison.
+# Atlas packing evaluation: etagere skyline allocator comparison.
 etagere = ["dep:etagere"]
-# Glyphon text-renderer evaluation (P3.5): measured comparison test only.
+# Glyphon text-renderer evaluation: measured comparison test only.
 glyphon-eval = ["dep:glyphon"]
 
 [dependencies]

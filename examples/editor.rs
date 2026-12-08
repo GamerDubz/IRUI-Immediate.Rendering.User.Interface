@@ -86,6 +86,7 @@ fn main() {
     let s = app.frame(&FrameInput::default());
 
     let doc = app.model.ed.text.clone();
+    std::fs::create_dir_all("target").expect("editor output directory");
     std::fs::write("target/editor.txt", &doc).expect("write editor.txt");
     app.write_ppm("target/editor.ppm")
         .expect("write editor.ppm");

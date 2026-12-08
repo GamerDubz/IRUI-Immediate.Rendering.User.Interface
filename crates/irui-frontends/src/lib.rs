@@ -2,9 +2,8 @@
 //!
 //! Immediate/Elm API: `Ui` + widgets, `Program`/`App` frame pipeline,
 //! app-shape adapters (`ImmediateApp`, `ViewProgram`, AccessKit builders)
-//! and the normalized `UiEventsInput` accumulator. Extracted from the
-//! single `irui` crate by ROADMAP P1.1 slice 3 (behaviour unchanged);
-//! the `irui` facade re-exports every item at its original path.
+//! and the normalized `UiEventsInput` accumulator. The `irui` facade
+//! re-exports the Rust frontend.
 //! `FrameInput` lives here in `ui`, which is what lets `input` sit in
 //! this crate instead of cycling through the facade.
 

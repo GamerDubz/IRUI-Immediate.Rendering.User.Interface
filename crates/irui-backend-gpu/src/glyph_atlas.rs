@@ -295,7 +295,7 @@ mod tests {
             .all(|px| *px == [clear.r, clear.g, clear.b, 255]));
     }
 
-    /// P3.5 atlas evaluation: current single-shelf packer vs etagere
+    /// Atlas evaluation: current single-shelf packer vs etagere
     /// skyline allocator on identical deterministic glyph demand.
     #[cfg(feature = "etagere")]
     #[test]

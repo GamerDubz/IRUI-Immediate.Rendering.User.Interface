@@ -1,4 +1,4 @@
-//! Terminal counter (P2.2): the Elm loop over crossterm + ANSI cells.
+//! Terminal counter: the Elm loop over crossterm + ANSI cells.
 //! Run in a real terminal: cargo run --release --features tui --example tui_counter
 //! (Esc/Ctrl-C quits. Not run headlessly in CI; the runner's event
 //! mapping is unit-tested in irui-backend-tui.)

@@ -15,7 +15,7 @@ parley-text = ["dep:parley"]
 rope = ["dep:ropey"]
 # Taffy whole-tree flex/grid/block solver plugin.
 taffy-layout = ["dep:taffy"]
-# kasuari linear-constraint solver plugin (P3.5 evaluation).
+# kasuari linear-constraint solver plugin.
 kasuari-layout = ["dep:kasuari"]
 # Grapheme-aware cursor movement for both editors (unicode-segmentation).
 grapheme = ["dep:unicode-segmentation"]

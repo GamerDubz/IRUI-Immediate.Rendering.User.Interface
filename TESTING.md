@@ -26,9 +26,10 @@ Run `cargo run --locked --release --features window,shaped-text --example gpu_sm
 on a machine with a GPU adapter. It checks offscreen readback against
 sampled CPU pixels.
 
-For native presentation, run the `windowed` example with `IRUI_SMOKE_SECONDS=8`
-in the environment. Inspect the window before the runner exits.
-Recorded runs and comparison methodology live in [PERF.md](PERF.md).
+For native presentation, set `IRUI_SMOKE_SECONDS` to `8` and run
+`cargo run --locked --features window,shaped-text --example windowed`.
+In PowerShell, use `$env:IRUI_SMOKE_SECONDS = '8'`. Inspect the window
+before the runner exits.
 
 ## Inspect a frame in Perfetto
 

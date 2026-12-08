@@ -1,11 +1,6 @@
-//! Core backend seam (frozen at P1.2, widened at P1.4 to carry the
-//! exact inputs backends consume). Types are core-owned: the scene
-//! slice every backend draws today (cf. `GpuDevice::draw`) plus
-//! damage rects. The ROADMAP sketch's `accesskit::TreeUpdate`
-//! parameter is deferred (accesskit is wasm-clean per the P1.2 probe,
-//! but core stays dependency-free; it joins when a backend needs it)
-//! and `FrameInput` stays a front-end type behind the associated
-//! `Input`.
+//! Backends consume a core-owned scene and damage rectangles. Platform
+//! accessibility adapters belong in the host. The associated `Input` type
+//! lets frontends supply their own input representation.
 
 use crate::core::{Interner, Rect};
 use crate::render::{Batch, CpuRenderer, DisplayItem};
@@ -29,7 +24,7 @@ pub trait IRUIBackend {
     fn poll_events(&mut self, out: &mut Vec<Self::Input>) -> Result<(), Self::Error>;
 }
 
-/// Built-in CPU rasterizer behind the Layer-4 contract (P1.5).
+/// Built-in CPU rasterizer behind the Layer-4 contract.
 /// `Input = ()`: core owns no event source — front-end runners feed
 /// `FrameInput` through `App`, not through the device. An empty
 /// damage list means "paint the whole frame" (the inherent

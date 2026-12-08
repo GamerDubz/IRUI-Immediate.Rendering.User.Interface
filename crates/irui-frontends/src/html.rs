@@ -1,8 +1,7 @@
 //! HTML-subset frontend (feature `html`): parses markup into a small tree
-//! and renders it through [`Ui`](crate::ui::Ui) widgets into the same arena
-//! as the Rust frontend. Dependency-free by design — Stylo/Lightning CSS
-//! evaluation is recorded in PLAN.md P3.4 and deferred until a concrete
-//! need justifies a DOM/style layer.
+//! and renders it through [`Ui`] widgets into the same arena
+//! as the Rust frontend. The parser and stylesheet support use the
+//! existing frontend without an external DOM or CSS engine.
 //!
 //! Supported: div/span/p/section/main/header/footer/ul/li/label/body/html
 //! containers, button, input (text + checkbox), img, h1–h6, br, hr, text

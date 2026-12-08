@@ -1,4 +1,7 @@
 /target
+/PLAN.md
+/ROADMAP.md
+/PERF.md
 /compare-bench/target
 /compare-bench/fastframe-list/target
 *.ppm

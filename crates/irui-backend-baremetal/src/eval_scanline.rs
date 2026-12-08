@@ -1,9 +1,9 @@
-//! P3.3 scanline-painting evaluation prototypes: the same sample string
+//! Scanline-painting prototypes: the same sample string
 //! painted into an ARGB framebuffer by (a) the core 5×7 bitmap painter,
 //! (b) embedded-graphics `FONT_6X10` (feature `embedded-graphics`), and
 //! (c) fontdue rasterization of a TTF (feature `fontdue`). Metrics are
-//! static font bytes, pixel writes, and wall time; findings are recorded
-//! in PLAN.md P3.3. Nothing here is on a default build path.
+//! static font bytes, pixel writes, and wall time. The external painters
+//! are gated by their respective features.
 
 use irui_core::core::{Color, Interner, Point, Rect};
 use irui_core::render::{CpuRenderer, DisplayItem, TextItem};

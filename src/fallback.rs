@@ -1,4 +1,4 @@
-//! Automatic GPU→CPU fallback (P1.5): one binary, runtime choice.
+//! Automatic GPU→CPU fallback: one binary, runtime choice.
 //!
 //! [`FallbackDevice`] tries the wgpu renderer first and falls back to
 //! the tiny-skia CPU device (device-level composition for offscreen /
@@ -86,7 +86,7 @@ impl IRUIBackend for FallbackDevice {
     }
 }
 
-/// The minimal entry point (P1.6 happy path): run a `Program` in a
+/// The minimal entry point: run a `Program` in a
 /// window. With `softbuffer` compiled in this dispatches through
 /// [`run_windowed_auto`] (GPU probed at startup, CPU fallback);
 /// without it, the wgpu runner directly.

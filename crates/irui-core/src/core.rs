@@ -383,12 +383,12 @@ fn bidi_class(ch: char) -> BidiClass {
 }
 
 /// Reorder `text` from logical to visual order for per-character glyph
-/// drawing (M7). Implements the implicit-level core of the Unicode bidi
+/// drawing. Implements the implicit-level core of the Unicode bidi
 /// algorithm (rules W/N/I/L1 simplified): paragraph direction from the
 /// first strong character, neutral runs resolved by their neighbours,
 /// levels assigned, then level-by-level run reversal. No explicit
 /// embedding/override controls and no bracket mirroring — those need the
-/// shaped glyph-run seam (see PLAN M7). Pure-LTR text (the common case)
+/// shaped glyph-run interface. Pure-LTR text (the common case)
 /// returns the input unallocated.
 #[inline]
 pub fn visual_order(text: &str) -> alloc::borrow::Cow<'_, str> {
@@ -842,7 +842,7 @@ pub enum KeyAction {
 }
 
 /// Cursor-based multi-line text buffer for editor widgets (a `String` with a
-/// byte cursor; a rope replaces it at very large scales — see PLAN M7).
+/// byte cursor; the optional rope-backed editor supports larger documents).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextEditor {
     pub text: String,
