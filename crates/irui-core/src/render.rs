@@ -206,6 +206,17 @@ pub fn batch_into(items: &[DisplayItem], out: &mut Vec<Batch>) {
     }
 }
 
+/// Remove every item whose bounds miss `viewport`, returning how many
+/// were removed. Bounds are conservative (text estimates 400px wide), so
+/// nothing visible is ever dropped. For owned scenes (exporters,
+/// bare-metal strips); the retained-scene pipeline must cull at build
+/// time instead, since batches and incremental ranges index into it.
+pub fn cull_to_viewport(items: &mut Vec<DisplayItem>, viewport: Rect) -> usize {
+    let before = items.len();
+    items.retain(|item| !item.bounds().intersect(viewport).is_empty());
+    before - items.len()
+}
+
 /// Group *consecutive* same-material items (painter's order is preserved, so
 /// overlapping correctness never depends on the batcher).
 pub fn batch(items: &[DisplayItem]) -> Vec<Batch> {
@@ -1206,6 +1217,102 @@ mod tests {
             "rounded corner must be cut out"
         );
         assert_eq!(r.pixel(6, 17), Color::WHITE);
+    }
+
+    #[test]
+    fn cull_to_viewport_drops_only_offscreen_items_and_paints_identically() {
+        // 100x100 grid of 10px rects (10_000 items); viewport covers the
+        // top-left 320x200 region = 32x20 items fully, plus edge-straddlers
+        // whose bounds intersect it.
+        let mut interner = Interner::new();
+        let label = interner.get_or_intern("x");
+        let mut items: Vec<DisplayItem> = (0..100)
+            .flat_map(|row| {
+                (0..100).map(move |col| DisplayItem::Rect {
+                    rect: Rect::new((col * 10) as f32, (row * 10) as f32, 10.0, 10.0),
+                    color: Color::rgb(col as u8, row as u8, 128),
+                    radius: 0.0,
+                    border: None,
+                })
+            })
+            .collect();
+        // One text item well inside, one well outside.
+        items.push(DisplayItem::Text(TextItem {
+            origin: Point::new(5.0, 5.0),
+            text: label,
+            size: 14.0,
+            color: Color::WHITE,
+        }));
+        items.push(DisplayItem::Text(TextItem {
+            origin: Point::new(5000.0, 5000.0),
+            text: label,
+            size: 14.0,
+            color: Color::WHITE,
+        }));
+        assert_eq!(items.len(), 10_002);
+
+        let viewport = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let mut reference = CpuRenderer::new(320, 200, Color::BLACK);
+        let mut damage = Damage::default();
+        damage.add(viewport);
+        reference.render(&items, &interner, &damage);
+        let painted_before = reference.items_painted;
+        let batches_before = batch(&items).len();
+
+        let removed = cull_to_viewport(&mut items, viewport);
+        // Visible rects: cols 0..32, rows 0..20 = 640, plus the inside text.
+        assert_eq!(items.len(), 641, "removed={removed}");
+        assert_eq!(removed, 10_002 - 641);
+
+        let mut culled = CpuRenderer::new(320, 200, Color::BLACK);
+        culled.render(&items, &interner, &damage);
+        if culled.fb != reference.fb {
+            let at = culled
+                .fb
+                .iter()
+                .zip(&reference.fb)
+                .position(|(a, b)| a != b)
+                .unwrap();
+            panic!(
+                "first differing pixel at ({}, {}): culled={:#x} reference={:#x} painted_before={painted_before} items_left={}",
+                at % 320,
+                at / 320,
+                culled.fb[at],
+                reference.fb[at],
+                items.len()
+            );
+        }
+        // Damage clipping already limits repaint work to the 641 visible
+        // items; culling's win is iteration/batching over the other 9361.
+        assert_eq!(culled.items_painted, painted_before);
+        let batches_after = batch(&items).len();
+        assert!(
+            batches_after < batches_before,
+            "batches drop from {batches_before} to {batches_after}"
+        );
+    }
+
+    #[test]
+    fn cull_to_viewport_edge_touching_items_are_removed() {
+        let mut items = vec![
+            DisplayItem::Rect {
+                rect: Rect::new(320.0, 0.0, 10.0, 10.0), // shares only the x=320 edge
+                color: Color::WHITE,
+                radius: 0.0,
+                border: None,
+            },
+            DisplayItem::Rect {
+                rect: Rect::new(319.0, 0.0, 10.0, 10.0), // 1px inside
+                color: Color::WHITE,
+                radius: 0.0,
+                border: None,
+            },
+        ];
+        assert_eq!(
+            cull_to_viewport(&mut items, Rect::new(0.0, 0.0, 320.0, 200.0)),
+            1
+        );
+        assert_eq!(items.len(), 1);
     }
 
     #[test]

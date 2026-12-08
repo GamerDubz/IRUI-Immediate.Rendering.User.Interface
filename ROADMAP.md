@@ -76,7 +76,9 @@ Evaluate custom WGSL rendering, OKLCH color tokens, animation drivers,
 and spatial culling against the existing implementations. Keep hot reload
 in development tooling. First slice: OKLCH token surface
 (`to_oklch`/`from_oklch`/`parse_oklch`) over the existing OKLab
-conversions, with CSS-reference round-trip tests. WGSL/XR/animation-driver
+conversions, with CSS-reference round-trip tests. Spatial culling next:
+`cull_to_viewport` prototype measured (paint work already damage-clipped;
+win is iteration/batching) — build-time wiring remains. WGSL/XR/animation-driver
 evaluations remain open.
 
 ### Trigger-based work

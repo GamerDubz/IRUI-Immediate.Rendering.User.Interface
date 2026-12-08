@@ -103,6 +103,27 @@ Verification: round-trip and CSS-reference-value tests in `geom.rs`
 (red/blue spec anchors, achromatic hue, hue wrap, alpha, parse rejects),
 plus the full `check.py` gates.
 
+### P3.6 — Spatial culling evaluation (slice 2)
+
+Audit of the current path: scene build (`build_scene_*`) emits every
+item; batches index into the retained scene, so in-place culling after
+build would corrupt incremental patch ranges. Paint-side clipping
+already exists (damage rects CPU-side, chunk-y spans, strip rows), but
+every item is still iterated and batched every frame.
+
+Scope: core prototype `cull_to_viewport` (in-place retain by
+`DisplayItem::bounds`, conservative for text) with measurement tests —
+painted-item counts and pixel-identical output on a synthetic
+10k-item scene. Wiring into scene build (viewport-pruned emit) is the
+follow-up slice; it needs a viewport parameter threaded through
+`build_scene_*` and the incremental range bookkeeping.
+
+Verification: cull counts (10k synthetic items → 641 visible), batch
+count before/after, framebuffer pixel equality with/without culling,
+plus full `check.py` gates. Finding: damage clipping already limits
+paint work to visible items, so culling's win is iteration/batching —
+worthwhile only when wired at scene build, not as a post-pass.
+
 ## Milestones
 
 | Milestone | Completed work |
