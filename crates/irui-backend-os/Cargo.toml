@@ -21,3 +21,4 @@ windows = { version = "0.62", optional = true, features = [
 
 [target.'cfg(windows)'.dev-dependencies]
 irui-frontends = { path = "../irui-frontends", version = "0.1.0" }
+windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse"] }
