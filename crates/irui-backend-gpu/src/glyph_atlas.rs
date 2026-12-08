@@ -21,6 +21,8 @@ pub(super) struct DynamicAtlas {
     /// Min x/y, max x/y of the new masks. One copy per dirty frame.
     dirty: Option<[u32; 4]>,
     pressure: bool,
+    #[cfg(test)]
+    uploads: usize,
 }
 
 impl DynamicAtlas {
@@ -41,6 +43,8 @@ impl DynamicAtlas {
             shelf: Shelf::default(),
             dirty: None,
             pressure: false,
+            #[cfg(test)]
+            uploads: 0,
         }
     }
 
@@ -123,6 +127,10 @@ impl DynamicAtlas {
 
     pub(super) fn upload(&mut self, queue: &wgpu::Queue) {
         if let Some([x, y, r, b]) = self.dirty.take() {
+            #[cfg(test)]
+            {
+                self.uploads += 1;
+            }
             upload_mask(
                 queue,
                 &self.texture,
@@ -247,6 +255,7 @@ mod tests {
         damage.add(Rect::new(0.0, 0.0, w as f32, h as f32));
         cpu.render_with_sys(&items, &interner, &damage, Some(sys.as_ref()));
         gpu.draw(&[], &items, &interner);
+        assert_eq!(gpu.dynamic.as_ref().unwrap().uploads, 1, "batch new masks");
         let (_, _, first) = gpu.read_offscreen().unwrap();
         let reference: Vec<_> = cpu
             .fb
@@ -272,8 +281,10 @@ mod tests {
         let calls = sys.calls.get();
         gpu.draw(&[], &items, &interner);
         assert_eq!(sys.calls.get(), calls);
+        assert_eq!(gpu.dynamic.as_ref().unwrap().uploads, 1, "warm atlas");
         assert_eq!(gpu.read_offscreen().unwrap().2, first);
         gpu.draw(&[], &[], &interner);
+        assert_eq!(gpu.dynamic.as_ref().unwrap().uploads, 1, "empty scene");
         assert!(gpu
             .read_offscreen()
             .unwrap()
