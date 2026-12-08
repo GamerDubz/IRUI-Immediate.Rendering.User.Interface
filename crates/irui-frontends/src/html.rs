@@ -7,8 +7,10 @@
 //! Supported: div/span/p/section/main/header/footer/ul/li/label/body/html
 //! containers, button, input (text + checkbox), img, h1–h6, br, hr, text
 //! with entities, and inline `style` for width, height, background,
-//! color, flex-direction, gap, padding, margin, font-size. Unknown tags
-//! render as transparent containers over their children.
+//! color, flex-direction, gap, padding, margin, font-size. `<style>`
+//! blocks add tag/class/id rules (comma lists) cascaded tag < class <
+//! id < inline; combinators and inheritance are not supported. Unknown
+//! tags render as transparent containers over their children.
 
 use crate::ui::Ui;
 use irui_core::core::{Color, Direction, Edges, FastMap, Style};
@@ -346,17 +348,112 @@ fn parse_color(value: &str) -> Option<Color> {
     None
 }
 
-fn style_from(element: &Element) -> Style {
-    let mut style = Style::default();
-    let Some(raw) = element.attr("style") else {
-        return style;
-    };
-    for declaration in raw.split(';') {
-        let Some((property, value)) = declaration.split_once(':') else {
+/// One simple selector from a stylesheet: tag name, `.class`, or `#id`.
+#[derive(Debug, Clone, PartialEq)]
+enum Selector {
+    Tag(String),
+    Class(String),
+    Id(String),
+}
+
+#[derive(Debug, Clone)]
+struct CssRule {
+    selector: Selector,
+    /// `(property, value)` pairs in source order, property lowercased.
+    decls: Vec<(String, String)>,
+}
+
+fn parse_decls(raw: &str) -> Vec<(String, String)> {
+    raw.split(';')
+        .filter_map(|declaration| declaration.split_once(':'))
+        .map(|(property, value)| {
+            (
+                property.trim().to_ascii_lowercase(),
+                value.trim().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn valid_selector_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Parse a stylesheet body (`selector { decls }` rules, comma-separated
+/// selector lists). Combinators, pseudo-classes, and nested blocks are
+/// unsupported and their rules are skipped.
+fn parse_css(css: &str) -> Vec<CssRule> {
+    // Strip /* ... */ comments.
+    let mut stripped = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        stripped.push_str(&rest[..start]);
+        match rest[start + 2..].find("*/") {
+            Some(end) => rest = &rest[start + 2 + end + 2..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    stripped.push_str(rest);
+
+    let mut rules = Vec::new();
+    for chunk in stripped.split('}') {
+        let Some((selectors, body)) = chunk.split_once('{') else {
             continue;
         };
-        let value = value.trim();
-        match property.trim().to_ascii_lowercase().as_str() {
+        let decls = parse_decls(body);
+        for raw in selectors.split(',') {
+            let raw = raw.trim();
+            let selector = if let Some(cls) = raw.strip_prefix('.') {
+                valid_selector_name(cls).then(|| Selector::Class(cls.to_owned()))
+            } else if let Some(id) = raw.strip_prefix('#') {
+                valid_selector_name(id).then(|| Selector::Id(id.to_owned()))
+            } else if valid_selector_name(raw) {
+                Some(Selector::Tag(raw.to_ascii_lowercase()))
+            } else {
+                None
+            };
+            if let Some(selector) = selector {
+                rules.push(CssRule {
+                    selector,
+                    decls: decls.clone(),
+                });
+            }
+        }
+    }
+    rules
+}
+
+fn collect_stylesheets(nodes: &[HtmlNode], out: &mut Vec<CssRule>) {
+    for node in nodes {
+        if let HtmlNode::Element(element) = node {
+            if element.tag == "style" {
+                out.extend(parse_css(&element.text_content()));
+            }
+            collect_stylesheets(&element.children, out);
+        }
+    }
+}
+
+fn selector_matches(selector: &Selector, element: &Element) -> bool {
+    match selector {
+        Selector::Tag(tag) => element.tag == *tag,
+        Selector::Class(cls) => element
+            .attr("class")
+            .is_some_and(|classes| classes.split_whitespace().any(|c| c == *cls)),
+        Selector::Id(id) => element.attr("id") == Some(id.as_str()),
+    }
+}
+
+fn apply_decls(style: &mut Style, decls: &[(String, String)]) {
+    for (property, value) in decls {
+        let value = value.as_str();
+        match property.as_str() {
             "width" => style.width = parse_length(value),
             "height" => style.height = parse_length(value),
             "background" | "background-color" => style.bg = parse_color(value),
@@ -386,6 +483,28 @@ fn style_from(element: &Element) -> Style {
             _ => {}
         }
     }
+}
+
+/// Cascaded style for `element`: matching tag rules, then class rules,
+/// then id rules (source order within each level), then the inline
+/// `style` attribute — later declarations overwrite per property.
+fn style_from(element: &Element, rules: &[CssRule]) -> Style {
+    let mut style = Style::default();
+    for level in 0..3 {
+        for rule in rules {
+            let rule_level = match &rule.selector {
+                Selector::Tag(_) => 0,
+                Selector::Class(_) => 1,
+                Selector::Id(_) => 2,
+            };
+            if rule_level == level && selector_matches(&rule.selector, element) {
+                apply_decls(&mut style, &rule.decls);
+            }
+        }
+    }
+    if let Some(raw) = element.attr("style") {
+        apply_decls(&mut style, &parse_decls(raw));
+    }
     style
 }
 
@@ -408,7 +527,9 @@ impl HtmlState {
     /// after the frame.
     pub fn render<M>(&mut self, ui: &mut Ui<'_, M>, nodes: &[HtmlNode]) {
         self.clicks.clear();
-        render_nodes(ui, self, nodes, "");
+        let mut rules = Vec::new();
+        collect_stylesheets(nodes, &mut rules);
+        render_nodes(ui, self, nodes, "", &rules);
     }
 
     pub fn take_clicks(&mut self) -> Vec<String> {
@@ -425,22 +546,43 @@ impl HtmlState {
     }
 }
 
-fn render_nodes<M>(ui: &mut Ui<'_, M>, state: &mut HtmlState, nodes: &[HtmlNode], prefix: &str) {
+fn render_nodes<M>(
+    ui: &mut Ui<'_, M>,
+    state: &mut HtmlState,
+    nodes: &[HtmlNode],
+    prefix: &str,
+    rules: &[CssRule],
+) {
     for (index, node) in nodes.iter().enumerate() {
         let path = format!("{prefix}/{index}");
-        render_node(ui, state, node, &path);
+        render_node(ui, state, node, &path, rules);
     }
 }
 
-fn render_node<M>(ui: &mut Ui<'_, M>, state: &mut HtmlState, node: &HtmlNode, path: &str) {
+fn render_node<M>(
+    ui: &mut Ui<'_, M>,
+    state: &mut HtmlState,
+    node: &HtmlNode,
+    path: &str,
+    rules: &[CssRule],
+) {
     match node {
         HtmlNode::Text(text) => ui.label_styled(text, Style::default()),
-        HtmlNode::Element(element) => render_element(ui, state, element, path),
+        HtmlNode::Element(element) => render_element(ui, state, element, path, rules),
     }
 }
 
-fn render_element<M>(ui: &mut Ui<'_, M>, state: &mut HtmlState, element: &Element, path: &str) {
-    let style = style_from(element);
+fn render_element<M>(
+    ui: &mut Ui<'_, M>,
+    state: &mut HtmlState,
+    element: &Element,
+    path: &str,
+    rules: &[CssRule],
+) {
+    if element.tag == "style" {
+        return;
+    }
+    let style = style_from(element, rules);
     match element.tag.as_str() {
         "button" => {
             if ui.button_styled(&element.text_content(), style) {
@@ -480,7 +622,7 @@ fn render_element<M>(ui: &mut Ui<'_, M>, state: &mut HtmlState, element: &Elemen
             ui.label_styled(&element.text_content(), style.font_size(size));
         }
         _ => ui.container(style, |ui| {
-            render_nodes(ui, state, &element.children, path);
+            render_nodes(ui, state, &element.children, path, rules);
         }),
     }
 }
@@ -560,6 +702,94 @@ mod tests {
         assert_eq!(container.style.bg, Some(Color::from_hex(0xff0000)));
         assert_eq!(container.style.direction, Direction::Row);
         assert_eq!(container.style.gap, 4.0);
+    }
+
+    /// The styled host element of the text node carrying `near_text`
+    /// (snapshot text lives on leaf labels; style sits on the parent).
+    fn host_of(app: &TestHarness<Page>, near_text: &str) -> irui_core::tree::NodeSnapshot {
+        let tree = app.app.arena_snapshot();
+        let label = tree.iter().find(|n| n.text == near_text).unwrap();
+        let parent = label.parent.expect("text host parent");
+        tree.iter().find(|n| n.id == parent).unwrap().clone()
+    }
+
+    fn bg_of(app: &TestHarness<Page>, near_text: &str) -> Option<Color> {
+        host_of(app, near_text).style.bg
+    }
+
+    #[test]
+    fn stylesheet_cascade_tag_class_id_inline() {
+        // tag < class < id < inline, independent of rule order in the sheet.
+        let app = harness(
+            r#"<style>
+                 #main { background: #333333; }
+                 div { background: #111111; width: 10px; }
+                 .hot { background: #222222; }
+               </style>
+               <div id="main" class="hot wide" style="background: #444444">x</div>"#,
+        );
+        assert_eq!(
+            bg_of(&app, "x"),
+            Some(Color::from_hex(0x444444)),
+            "inline wins"
+        );
+
+        let app = harness(
+            r#"<style>#main { background: #333333; } div { background: #111111; } .hot { background: #222222; }</style><div id="main" class="hot">x</div>"#,
+        );
+        assert_eq!(
+            bg_of(&app, "x"),
+            Some(Color::from_hex(0x333333)),
+            "id beats class beats tag"
+        );
+
+        let app = harness(
+            r#"<style>div { background: #111111; } .hot { background: #222222; }</style><div class="hot">x</div>"#,
+        );
+        assert_eq!(
+            bg_of(&app, "x"),
+            Some(Color::from_hex(0x222222)),
+            "class beats tag"
+        );
+
+        // The style element itself renders nothing.
+        let tree = app.app.arena_snapshot();
+        assert!(
+            !tree.iter().any(|n| n.text.contains("background")),
+            "css text must not render: {:?}",
+            tree.iter().map(|n| &n.text).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn stylesheet_later_rule_wins_and_comma_selectors_match() {
+        let app = harness(
+            r#"<style>.hot { background: #111111; } .hot { background: #222222; } span, .wide { width: 10px; }</style><div class="hot wide">x</div>"#,
+        );
+        assert_eq!(
+            bg_of(&app, "x"),
+            Some(Color::from_hex(0x222222)),
+            "later rule wins"
+        );
+        assert_eq!(
+            host_of(&app, "x").style.width,
+            Some(10.0),
+            "comma selector applied"
+        );
+    }
+
+    #[test]
+    fn stylesheet_properties_merge_across_levels() {
+        let app = harness(
+            r#"<style>div { width: 10px; background: #111111; } #main { width: 99px; }</style><div id="main">x</div>"#,
+        );
+        let div = host_of(&app, "x");
+        assert_eq!(div.style.width, Some(99.0), "id width wins");
+        assert_eq!(
+            div.style.bg,
+            Some(Color::from_hex(0x111111)),
+            "tag background survives"
+        );
     }
 
     #[test]

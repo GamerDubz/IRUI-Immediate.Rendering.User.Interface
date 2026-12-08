@@ -62,7 +62,8 @@ Evaluate Stylo and Lightning CSS for parsing markup and styles into the
 same arena as the Rust frontend. Start with the existing GPU backend.
 First slice: dependency-free HTML-subset parser + inline-style mapping
 into the arena (feature `html`); Stylo/Lightning CSS deferred with the
-evaluation recorded in PLAN.md.
+evaluation recorded in PLAN.md. Stylesheet slice: `<style>` blocks with
+tag/class/id cascade into inline precedence (no combinators/inheritance).
 
 ### P3.5 — Constraint solver and embedded CAD/docking
 

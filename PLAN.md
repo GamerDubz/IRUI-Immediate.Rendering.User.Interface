@@ -72,8 +72,10 @@ structural path) lives in an `HtmlState` the app owns across frames.
 
 Verification: unit tests over snapshots (kinds, styles, entities, parse
 errors, input persistence, click routing) plus the full `check.py`
-gates. CSS cascade, external stylesheets, and Stylo/Lightning CSS remain
-open evaluations.
+gates. Stylesheet slice landed next: `<style>` blocks with tag/class/id
+selectors (comma lists) cascaded tag < class < id < inline, later rules
+winning within a level; no combinators, inheritance, or external sheets.
+Stylo/Lightning CSS remain open evaluations.
 
 ### P3.5 — Constraint solver evaluation (first slice)
 
