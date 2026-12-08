@@ -17,10 +17,15 @@ ID. Slider changes coalesce per trackbar like text edits and drain as
 The AppKit host (feature `appkit`) mirrors the Win32 contract — projection,
 activation, committed-text, and slider drains, bound text values, and
 first-responder focus — and type-checks for `x86_64-apple-darwin` in CI.
-Its runtime behaviour has not been exercised on macOS yet. Physical IME
-and assistive technology checks, the UIKit and GTK hosts, and a macOS
-runtime run remain open. Exercise each host on its own platform before
-closing P3.2.
+Its runtime behaviour has not been exercised on macOS yet.
+
+The GTK4 host (feature `gtk`) mirrors the same contract over a hand-written
+libgtk-4 FFI subset (no new crate dependencies) and type-checks for
+`x86_64-unknown-linux-gnu` in CI. Its runtime behaviour has not been
+exercised on Linux yet, and gtk4-rs bindings remain the swap-in candidate
+once a Linux host can verify them. Physical IME and assistive technology
+checks, the UIKit host, menus on AppKit/GTK, and macOS/Linux runtime runs
+remain open. Exercise each host on its own platform before closing P3.2.
 
 ## Milestones
 

@@ -10,6 +10,9 @@ license = "MIT OR Apache-2.0"
 windows = ["dep:windows"]
 # AppKit native host (objc2). Only builds on macOS targets.
 appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
+# GTK4 native host (hand-written libgtk-4 FFI subset, no crate deps).
+# Only builds on Linux targets.
+gtk = []
 
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.1.0" }
