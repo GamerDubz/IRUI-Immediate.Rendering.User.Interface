@@ -121,7 +121,7 @@ The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/
 without pulling egui into IRUI. The standalone [Fastframe comparison](compare-bench/fastframe-list/)
 measures fixed-viewport updates without adding a core dependency.
 
-### Read-only data grid
+## Read-only data grid
 
 Run `cargo run --locked --features window,clipboard --example data_grid` to
 explore 100,000 synthetic inventory records. Click headers to sort, drag the
@@ -132,7 +132,7 @@ at a time. For a headless preview, omit the features to write
 `target/data-grid.ppm`. Inspired by [RustGrid](https://github.com/yisier/rustgrid),
 with no database or GPUI dependency.
 
-# Examples and extensions
+## Examples and extensions
 
 - [Guide](GUIDE.md) for state, signals, virtual lists and custom widgets.
 - [Examples](examples) for headless, windowed, terminal and editor demos.
