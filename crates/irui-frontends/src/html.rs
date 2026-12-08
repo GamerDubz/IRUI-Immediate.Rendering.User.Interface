@@ -10,8 +10,9 @@
 //! color, flex-direction, gap, padding, margin, font-size. `<style>`
 //! blocks (and `<link rel="stylesheet">` via an app-supplied loader on
 //! [`HtmlState`]) add rules with tag/class/id/universal simple selectors,
-//! descendant and child combinators, `(ids, classes, tags)` specificity
-//! cascade into inline precedence, and inherited color/font-size.
+//! compound selectors, descendant, child and sibling combinators,
+//! `(ids, classes, tags)` specificity cascade into inline precedence,
+//! inherited color/font-size, and viewport width media queries.
 //! Unknown tags render as transparent containers over their children.
 
 use crate::ui::Ui;
@@ -125,34 +126,31 @@ fn decode_entities(text: &str) -> String {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let Some(semi) = rest.find(';') else {
-            out.push_str(rest);
-            return out;
-        };
-        let entity = &rest[1..semi];
-        let decoded = match entity {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ => entity
-                .strip_prefix("#x")
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse().ok()))
-                .and_then(char::from_u32),
-        };
-        match decoded {
-            Some(ch) => out.push(ch),
-            None => out.push_str(&rest[..=semi]),
+    let mut parts = text.split('&');
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        if let Some((entity, tail)) = part.split_once(';') {
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => entity
+                    .strip_prefix("#x")
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse().ok()))
+                    .and_then(char::from_u32),
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                out.push_str(tail);
+                continue;
+            }
         }
-        rest = &rest[semi + 1..];
+        out.push('&');
+        out.push_str(part);
     }
-    out.push_str(rest);
     out
 }
 
@@ -271,7 +269,7 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
                     None => return Err(format!("unterminated <{name}> at byte {}", scan.pos)),
                 }
             }
-            let element = Element {
+            let mut element = Element {
                 tag: name.clone(),
                 attrs,
                 children: Vec::new(),
@@ -283,6 +281,26 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
                     .children
                     .push(HtmlNode::Element(element));
             } else {
+                if name == "style" {
+                    let rest = scan.rest();
+                    let end = rest
+                        .match_indices('<')
+                        .map(|(index, _)| index)
+                        .find(|&index| {
+                            let candidate = &rest[index..];
+                            candidate
+                                .get(..7)
+                                .is_some_and(|tag| tag.eq_ignore_ascii_case("</style"))
+                                && candidate[7..]
+                                    .starts_with(|ch: char| ch == '>' || ch.is_whitespace())
+                        })
+                        .ok_or_else(|| "unclosed <style> at end of input".to_owned())?;
+                    let css = rest[..end].trim();
+                    if !css.is_empty() {
+                        element.children.push(HtmlNode::Text(css.to_owned()));
+                    }
+                    scan.pos += end;
+                }
                 stack.push(element);
             }
         } else {
@@ -319,6 +337,7 @@ fn parse_length(value: &str) -> Option<f32> {
         .trim()
         .parse()
         .ok()
+        .filter(|value: &f32| value.is_finite())
 }
 
 fn parse_color(value: &str) -> Option<Color> {
@@ -536,24 +555,37 @@ impl MediaQuery {
 /// Any unsupported feature or malformed part rejects the whole query.
 fn parse_media_query(raw: &str) -> Option<MediaQuery> {
     let lowered = raw.trim().to_ascii_lowercase();
-    if lowered.is_empty() {
-        return None;
-    }
+    let mut rest = lowered.as_str();
     let mut query = MediaQuery {
         min_width: None,
         max_width: None,
     };
-    for feature in lowered.split(" and ") {
-        let inner = feature.trim().strip_prefix('(')?.strip_suffix(')')?;
+    loop {
+        let (inner, tail) = rest.strip_prefix('(')?.split_once(')')?;
         let (name, value) = inner.split_once(':')?;
         let px = parse_length(value)?;
-        match name.trim() {
-            "min-width" => query.min_width = Some(px),
-            "max-width" => query.max_width = Some(px),
+        let bound = match name.trim() {
+            "min-width" => MediaQuery {
+                min_width: Some(px),
+                max_width: None,
+            },
+            "max-width" => MediaQuery {
+                min_width: None,
+                max_width: Some(px),
+            },
             _ => return None,
+        };
+        query = query.merged(bound);
+        let tail = tail.trim_start();
+        if tail.is_empty() {
+            return Some(query);
         }
+        let (op, next) = tail.split_once(char::is_whitespace)?;
+        if op != "and" {
+            return None;
+        }
+        rest = next.trim_start();
     }
-    (query.min_width.is_some() || query.max_width.is_some()).then_some(query)
 }
 
 /// Parse a stylesheet body (`selector { decls }` rules, comma-separated
@@ -581,7 +613,11 @@ fn parse_css(css: &str) -> Vec<CssRule> {
 
 fn parse_css_block(css: &str, media: Option<MediaQuery>, out: &mut Vec<CssRule>) {
     let mut rest = css;
-    while let Some(open) = rest.find('{') {
+    while let Some(open) = rest.find(['{', ';']) {
+        if rest.as_bytes()[open] == b';' {
+            rest = &rest[open + 1..];
+            continue;
+        }
         let prelude = rest[..open].trim();
         // Find the matching close brace (media blocks nest rules).
         let mut depth = 0i32;
@@ -601,10 +637,11 @@ fn parse_css_block(css: &str, media: Option<MediaQuery>, out: &mut Vec<CssRule>)
         }
         let Some(close) = close else { return };
         let body = &rest[open + 1..close];
-        if prelude.to_ascii_lowercase().starts_with("@media") {
-            let query_text = prelude[prelude.find('@').map(|i| i + 1).unwrap_or(0)..]
-                .trim_start_matches("media")
-                .trim();
+        if prelude
+            .get(..6)
+            .is_some_and(|name| name.eq_ignore_ascii_case("@media"))
+        {
+            let query_text = &prelude[6..];
             if let Some(query) = parse_media_query(query_text) {
                 let merged = Some(match media {
                     Some(parent) => parent.merged(query),
@@ -659,17 +696,22 @@ fn simple_matches(selector: &SimpleSelector, element: &Element) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ElementPosition<'a> {
+    element: &'a Element,
+    prev_siblings: &'a [HtmlNode],
+}
+
 fn matches_from(
     parts: &[(Combinator, Vec<SimpleSelector>)],
     index: usize,
-    element: &Element,
-    ancestors: &[&Element],
-    prev_siblings: &[&Element],
+    position: ElementPosition<'_>,
+    ancestors: &[ElementPosition<'_>],
 ) -> bool {
     if !parts[index]
         .1
         .iter()
-        .all(|simple| simple_matches(simple, element))
+        .all(|simple| simple_matches(simple, position.element))
     {
         return false;
     }
@@ -677,48 +719,46 @@ fn matches_from(
         return true;
     }
     match parts[index].0 {
-        Combinator::Child => ancestors.last().is_some_and(|parent| {
-            matches_from(
-                parts,
-                index - 1,
-                parent,
-                &ancestors[..ancestors.len() - 1],
-                &[],
-            )
-        }),
+        Combinator::Child => ancestors
+            .split_last()
+            .is_some_and(|(parent, above)| matches_from(parts, index - 1, *parent, above)),
         Combinator::Descendant => ancestors
             .iter()
             .enumerate()
             .rev()
-            .any(|(i, ancestor)| matches_from(parts, index - 1, ancestor, &ancestors[..i], &[])),
-        Combinator::AdjacentSibling => prev_siblings.last().is_some_and(|sibling| {
-            matches_from(
-                parts,
-                index - 1,
-                sibling,
-                ancestors,
-                &prev_siblings[..prev_siblings.len() - 1],
-            )
-        }),
-        Combinator::GeneralSibling => prev_siblings.iter().enumerate().rev().any(|(i, sibling)| {
-            matches_from(parts, index - 1, sibling, ancestors, &prev_siblings[..i])
-        }),
+            .any(|(i, ancestor)| matches_from(parts, index - 1, *ancestor, &ancestors[..i])),
+        Combinator::AdjacentSibling | Combinator::GeneralSibling => {
+            for (i, sibling) in position.prev_siblings.iter().enumerate().rev() {
+                let HtmlNode::Element(element) = sibling else {
+                    continue;
+                };
+                let sibling = ElementPosition {
+                    element,
+                    prev_siblings: &position.prev_siblings[..i],
+                };
+                if matches_from(parts, index - 1, sibling, ancestors) {
+                    return true;
+                }
+                if parts[index].0 == Combinator::AdjacentSibling {
+                    break;
+                }
+            }
+            false
+        }
         Combinator::Root => true,
     }
 }
 
 fn selector_matches(
     selector: &ComplexSelector,
-    element: &Element,
-    ancestors: &[&Element],
-    prev_siblings: &[&Element],
+    position: ElementPosition<'_>,
+    ancestors: &[ElementPosition<'_>],
 ) -> bool {
     matches_from(
         &selector.parts,
         selector.parts.len() - 1,
-        element,
+        position,
         ancestors,
-        prev_siblings,
     )
 }
 
@@ -728,9 +768,26 @@ fn apply_decls(style: &mut Style, decls: &[(String, String)]) -> (bool, bool) {
     for (property, value) in decls {
         let value = value.as_str();
         match property.as_str() {
-            "width" => style.width = parse_length(value),
-            "height" => style.height = parse_length(value),
-            "background" | "background-color" => style.bg = parse_color(value),
+            "width" | "height" => {
+                let length = match property.as_str() {
+                    "width" => &mut style.width,
+                    _ => &mut style.height,
+                };
+                if value.eq_ignore_ascii_case("auto") {
+                    *length = None;
+                } else if let Some(px) = parse_length(value) {
+                    *length = Some(px);
+                }
+            }
+            "background" | "background-color" => {
+                if value.eq_ignore_ascii_case("transparent")
+                    || (property == "background" && value.eq_ignore_ascii_case("none"))
+                {
+                    style.bg = None;
+                } else if let Some(color) = parse_color(value) {
+                    style.bg = Some(color);
+                }
+            }
             "color" => {
                 if let Some(color) = parse_color(value) {
                     style.fg = color;
@@ -738,10 +795,11 @@ fn apply_decls(style: &mut Style, decls: &[(String, String)]) -> (bool, bool) {
                 }
             }
             "flex-direction" => {
-                style.direction = match value.to_ascii_lowercase().as_str() {
-                    "row" => Direction::Row,
-                    _ => Direction::Column,
-                };
+                if value.eq_ignore_ascii_case("row") {
+                    style.direction = Direction::Row;
+                } else if value.eq_ignore_ascii_case("column") {
+                    style.direction = Direction::Column;
+                }
             }
             "gap" => style.gap = parse_length(value).unwrap_or(style.gap),
             "padding" => {
@@ -771,20 +829,22 @@ fn apply_decls(style: &mut Style, decls: &[(String, String)]) -> (bool, bool) {
 /// later declarations overwrite per property. Unset `color`/`font-size`
 /// inherit from the parent's computed style.
 fn style_from(
-    element: &Element,
+    position: ElementPosition<'_>,
     rules: &[CssRule],
-    ancestors: &[&Element],
-    prev_siblings: &[&Element],
+    ancestors: &[ElementPosition<'_>],
     parent_style: &Style,
     media_width: Option<f32>,
 ) -> Style {
     let mut style = Style::default();
+    if position.element.tag == "hr" {
+        style.height = Some(1.0);
+    }
     let mut matching: Vec<(u32, u32, u32, usize)> = rules
         .iter()
         .enumerate()
         .filter(|(_, rule)| {
             rule.media.is_none_or(|m| m.matches(media_width))
-                && selector_matches(&rule.selector, element, ancestors, prev_siblings)
+                && selector_matches(&rule.selector, position, ancestors)
         })
         .map(|(index, rule)| {
             let (ids, classes, tags) = rule.selector.specificity();
@@ -798,7 +858,7 @@ fn style_from(
         fg_set |= fg;
         font_set |= font;
     }
-    if let Some(raw) = element.attr("style") {
+    if let Some(raw) = position.element.attr("style") {
         let (fg, font) = apply_decls(&mut style, &parse_decls(raw));
         fg_set |= fg;
         font_set |= font;
@@ -807,7 +867,14 @@ fn style_from(
         style.fg = parent_style.fg;
     }
     if !font_set {
-        style.font_size = parent_style.font_size;
+        style.font_size = match position.element.tag.as_str() {
+            "h1" => 28.0,
+            "h2" => 22.0,
+            "h3" => 18.0,
+            "h4" => 16.0,
+            "h5" | "h6" => 14.0,
+            _ => parent_style.font_size,
+        };
     }
     style
 }
@@ -831,15 +898,13 @@ impl HtmlState {
         Self::default()
     }
 
-    /// Render the tree into `ui`. Button activations from this frame are
-    /// collected; read them with [`take_clicks`](HtmlState::take_clicks)
-    /// after the frame.
     /// Install the external-stylesheet loader: given an `href` from
     /// `<link rel="stylesheet">`, return the CSS text (or `None` to
     /// skip). Results are parsed once and cached per href; the frontend
-    /// itself performs no IO.
+    /// itself performs no IO. Installing a loader clears the cache.
     pub fn set_stylesheet_loader(&mut self, loader: impl Fn(&str) -> Option<String> + 'static) {
         self.stylesheet_loader = Some(Box::new(loader));
+        self.clear_stylesheet_cache();
     }
 
     /// Drop cached external stylesheets (next render re-loads them).
@@ -867,6 +932,8 @@ impl HtmlState {
         rules
     }
 
+    /// Render the tree into `ui`. Read this frame's button activations
+    /// with [`take_clicks`](HtmlState::take_clicks) after rendering.
     pub fn render<M>(&mut self, ui: &mut Ui<'_, M>, nodes: &[HtmlNode]) {
         self.clicks.clear();
         let mut rules = Vec::new();
@@ -896,7 +963,7 @@ impl HtmlState {
 
 struct RenderCtx<'a> {
     rules: &'a [CssRule],
-    ancestors: Vec<&'a Element>,
+    ancestors: Vec<ElementPosition<'a>>,
     parent_style: Style,
     media_width: Option<f32>,
 }
@@ -908,13 +975,9 @@ fn render_nodes<'a, M>(
     prefix: &str,
     ctx: &mut RenderCtx<'a>,
 ) {
-    let mut prev_siblings: Vec<&'a Element> = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         let path = format!("{prefix}/{index}");
-        render_node(ui, state, node, &path, ctx, &prev_siblings);
-        if let HtmlNode::Element(element) = node {
-            prev_siblings.push(element);
-        }
+        render_node(ui, state, node, &path, ctx, &nodes[..index]);
     }
 }
 
@@ -924,7 +987,7 @@ fn render_node<'a, M>(
     node: &'a HtmlNode,
     path: &str,
     ctx: &mut RenderCtx<'a>,
-    prev_siblings: &[&'a Element],
+    prev_siblings: &'a [HtmlNode],
 ) {
     match node {
         HtmlNode::Text(text) => {
@@ -935,26 +998,36 @@ fn render_node<'a, M>(
             };
             ui.label_styled(text, style);
         }
-        HtmlNode::Element(element) => render_element(ui, state, element, path, ctx, prev_siblings),
+        HtmlNode::Element(element) => {
+            render_element(
+                ui,
+                state,
+                ElementPosition {
+                    element,
+                    prev_siblings,
+                },
+                path,
+                ctx,
+            );
+        }
     }
 }
 
 fn render_element<'a, M>(
     ui: &mut Ui<'_, M>,
     state: &mut HtmlState,
-    element: &'a Element,
+    position: ElementPosition<'a>,
     path: &str,
     ctx: &mut RenderCtx<'a>,
-    prev_siblings: &[&'a Element],
 ) {
+    let element = position.element;
     if element.tag == "style" || element.tag == "link" {
         return;
     }
     let style = style_from(
-        element,
+        position,
         ctx.rules,
         &ctx.ancestors,
-        prev_siblings,
         &ctx.parent_style,
         ctx.media_width,
     );
@@ -984,20 +1057,12 @@ fn render_element<'a, M>(
         "img" => {
             ui.image(element.attr("src").unwrap_or(""), style);
         }
-        "br" => ui.spacer(style),
-        "hr" => ui.spacer(style.height(1.0)),
+        "br" | "hr" => ui.spacer(style),
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-            let size = match element.tag.as_str() {
-                "h1" => 28.0,
-                "h2" => 22.0,
-                "h3" => 18.0,
-                "h4" => 16.0,
-                _ => 14.0,
-            };
-            ui.label_styled(&element.text_content(), style.font_size(size));
+            ui.label_styled(&element.text_content(), style);
         }
         _ => {
-            ctx.ancestors.push(element);
+            ctx.ancestors.push(position);
             let saved = core::mem::replace(&mut ctx.parent_style, style.clone());
             ui.container(style, |ui| {
                 render_nodes(ui, state, &element.children, path, ctx);
@@ -1374,6 +1439,24 @@ mod tests {
     }
 
     #[test]
+    fn installing_a_stylesheet_loader_replaces_cached_results() {
+        let mut app = harness(r#"<link rel="stylesheet" href="a.css"><div>x</div>"#);
+        app.app
+            .model
+            .state
+            .set_stylesheet_loader(|_| Some("div { color: red; }".into()));
+        app.frame(&FrameInput::default());
+        assert_eq!(host_of(&app, "x").style.fg, Color::from_hex(0xff0000));
+
+        app.app
+            .model
+            .state
+            .set_stylesheet_loader(|_| Some("div { color: blue; }".into()));
+        app.frame(&FrameInput::default());
+        assert_eq!(host_of(&app, "x").style.fg, Color::from_hex(0x0000ff));
+    }
+
+    #[test]
     fn sibling_combinators_match_by_element_order() {
         let app = harness(
             r#"<style>
@@ -1429,6 +1512,30 @@ mod tests {
     }
 
     #[test]
+    fn ancestor_matching_keeps_sibling_context() {
+        let app = harness(
+            r#"<style>
+                 h1 + div > p { color: red; }
+                 h1 ~ div span { color: blue; }
+               </style>
+               <div><h1>title</h1><div><p>adjacent</p></div><aside></aside>
+                 <div><p>other</p><section><span>descendant</span></section></div></div>"#,
+        );
+        assert_eq!(
+            node_with_text(&app, "adjacent").style.fg,
+            Color::from_hex(0xff0000)
+        );
+        assert_ne!(
+            node_with_text(&app, "other").style.fg,
+            Color::from_hex(0xff0000)
+        );
+        assert_eq!(
+            node_with_text(&app, "descendant").style.fg,
+            Color::from_hex(0x0000ff)
+        );
+    }
+
+    #[test]
     fn media_width_queries_gate_rules() {
         let html = r#"<style>
                        @media (min-width: 600px) { div { color: #ff0000; } }
@@ -1481,6 +1588,73 @@ mod tests {
     }
 
     #[test]
+    fn media_keywords_are_case_insensitive() {
+        let html = "<style>@MEDIA (MIN-WIDTH: 400PX) { div { color: red; } }</style><div>x</div>";
+        let app = harness_at_width(html, Some(500.0));
+        assert_eq!(host_of(&app, "x").style.fg, Color::from_hex(0xff0000));
+    }
+
+    #[test]
+    fn media_conjunction_keeps_each_bound() {
+        let html = r#"<style>
+            @media (min-width: 600px) and (min-width: 400px) { div { color: red; } }
+            @media (max-width: 400px) and (max-width: 600px) { div { background: blue; } }
+        </style><div>x</div>"#;
+        let between = harness_at_width(html, Some(500.0));
+        assert_ne!(host_of(&between, "x").style.fg, Color::from_hex(0xff0000));
+        assert_eq!(bg_of(&between, "x"), None);
+        let wide = harness_at_width(html, Some(700.0));
+        assert_eq!(host_of(&wide, "x").style.fg, Color::from_hex(0xff0000));
+    }
+
+    #[test]
+    fn media_conjunction_accepts_line_breaks_between_conditions() {
+        let html = "<style>@media (min-width: 400px)\n and\t(max-width: 600px) { div { color: red; } }</style><div>x</div>";
+        let app = harness_at_width(html, Some(500.0));
+        assert_eq!(host_of(&app, "x").style.fg, Color::from_hex(0xff0000));
+    }
+
+    #[test]
+    fn stylesheet_rules_follow_unsupported_statements() {
+        let app = harness(r#"<style>@charset "UTF-8"; div { color: red; }</style><div>x</div>"#);
+        assert_eq!(host_of(&app, "x").style.fg, Color::from_hex(0xff0000));
+    }
+
+    #[test]
+    fn stylesheet_text_is_parsed_as_css_without_html_markup() {
+        let app = harness(r#"<style>/* 320 < 640 */ div { color: red; }</style><div>x</div>"#);
+        assert_eq!(host_of(&app, "x").style.fg, Color::from_hex(0xff0000));
+    }
+
+    #[test]
+    fn malformed_declarations_preserve_valid_cascaded_values() {
+        let app = harness(
+            r#"<style>div { width: 120px; height: 60px; background: blue; flex-direction: row; }</style>
+            <div style="width: bad; height: bad; background: bad; flex-direction: bad">x</div>"#,
+        );
+        let style = host_of(&app, "x").style;
+        assert_eq!(style.width, Some(120.0));
+        assert_eq!(style.height, Some(60.0));
+        assert_eq!(style.bg, Some(Color::from_hex(0x0000ff)));
+        assert_eq!(style.direction, Direction::Row);
+    }
+
+    #[test]
+    fn heading_font_size_and_horizontal_rule_height_are_styleable() {
+        let app = harness(
+            r#"<style>h1 { font-size: 18px; } hr { height: 4px; }</style>
+            <h1>heading</h1><hr><h2>default</h2>"#,
+        );
+        assert_eq!(node_with_text(&app, "heading").style.font_size, 18.0);
+        assert_eq!(node_with_text(&app, "default").style.font_size, 22.0);
+        assert!(app
+            .app
+            .arena_snapshot()
+            .iter()
+            .any(|node| node.style.height == Some(4.0)));
+    }
+
+    #[test]
     fn mismatched_and_unclosed_tags_error() {
         assert!(parse("<div><span></div>").is_err());
         assert!(parse("<div>").is_err());
@@ -1496,6 +1670,16 @@ mod tests {
         };
         assert_eq!(el.attr("title"), Some("a \"b\""));
         assert_eq!(el.text_content(), "1 < 2 A");
+    }
+
+    #[test]
+    fn literal_ampersand_leaves_following_entity_intact() {
+        let nodes = parse(r#"<p title="&&quot;">Fish &amp; chips & peas &lt; 12</p>"#).unwrap();
+        let HtmlNode::Element(el) = &nodes[0] else {
+            panic!("element")
+        };
+        assert_eq!(el.attr("title"), Some("&\""));
+        assert_eq!(el.text_content(), "Fish & chips & peas < 12");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! editors. Segmentation lives here in Layer 3 — `irui-core` stays
 //! dependency-free; frontends opt in via their `grapheme` feature.
 
+use core::ops::Range;
 use irui_core::core::TextEditor;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -31,6 +32,20 @@ pub fn next_grapheme_boundary(text: &str, byte: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+fn removal_range(text: &str, cursor: usize, backspace: bool) -> Range<usize> {
+    let cursor = text.floor_char_boundary(cursor);
+    text.grapheme_indices(true)
+        .map(|(start, cluster)| start..start + cluster.len())
+        .find(|range| {
+            if backspace {
+                range.start < cursor && cursor <= range.end
+            } else {
+                range.contains(&cursor)
+            }
+        })
+        .unwrap_or(cursor..cursor)
+}
+
 /// Grapheme-stepping edits for both editor buffers.
 pub trait GraphemeEdit {
     fn move_left_grapheme(&mut self);
@@ -47,58 +62,59 @@ impl GraphemeEdit for TextEditor {
         self.cursor = next_grapheme_boundary(&self.text, self.cursor);
     }
     fn backspace_grapheme(&mut self) {
-        self.cursor = self.text.floor_char_boundary(self.cursor);
-        let prev = prev_grapheme_boundary(&self.text, self.cursor);
-        self.text.drain(prev..self.cursor);
-        self.cursor = prev;
+        let range = removal_range(&self.text, self.cursor, true);
+        self.cursor = range.start;
+        self.text.drain(range);
     }
     fn delete_grapheme(&mut self) {
-        self.cursor = self.text.floor_char_boundary(self.cursor);
-        let next = next_grapheme_boundary(&self.text, self.cursor);
-        self.text.drain(self.cursor..next);
+        let range = removal_range(&self.text, self.cursor, false);
+        self.cursor = range.start;
+        self.text.drain(range);
     }
 }
 
 #[cfg(feature = "rope")]
 impl GraphemeEdit for crate::rope_editor::RopeEditor {
-    // Implemented over the char-stepping methods: step once per char in
-    // the cluster (editor-scale; the rope stays the only buffer).
     fn move_left_grapheme(&mut self) {
-        let text = self.text();
-        let prev = prev_grapheme_boundary(&text, self.cursor);
-        for _ in text[prev..text.floor_char_boundary(self.cursor.min(text.len()))].chars() {
-            self.move_left();
-        }
+        self.cursor = prev_grapheme_boundary(&self.text(), self.cursor);
     }
     fn move_right_grapheme(&mut self) {
-        let text = self.text();
-        let cur = text.floor_char_boundary(self.cursor.min(text.len()));
-        let next = next_grapheme_boundary(&text, cur);
-        for _ in text[cur..next].chars() {
-            self.move_right();
-        }
+        self.cursor = next_grapheme_boundary(&self.text(), self.cursor);
     }
     fn backspace_grapheme(&mut self) {
-        let text = self.text();
-        let cur = text.floor_char_boundary(self.cursor.min(text.len()));
-        let prev = prev_grapheme_boundary(&text, cur);
-        for _ in text[prev..cur].chars() {
-            self.backspace();
-        }
+        self.remove_bytes(removal_range(&self.text(), self.cursor, true));
     }
     fn delete_grapheme(&mut self) {
-        let text = self.text();
-        let cur = text.floor_char_boundary(self.cursor.min(text.len()));
-        let next = next_grapheme_boundary(&text, cur);
-        for _ in text[cur..next].chars() {
-            self.delete();
-        }
+        self.remove_bytes(removal_range(&self.text(), self.cursor, false));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removes_the_whole_cluster_when_the_cursor_is_inside_it() {
+        for edit in [TextEditor::backspace_grapheme, TextEditor::delete_grapheme] {
+            let mut editor = TextEditor::new("ae\u{301}b".into());
+            editor.cursor = 2;
+            edit(&mut editor);
+            assert_eq!((editor.text.as_str(), editor.cursor), ("ab", 1));
+        }
+    }
+
+    #[cfg(feature = "rope")]
+    #[test]
+    fn rope_removes_the_whole_cluster_when_the_cursor_is_inside_it() {
+        use crate::rope_editor::RopeEditor;
+
+        for edit in [RopeEditor::backspace_grapheme, RopeEditor::delete_grapheme] {
+            let mut editor = RopeEditor::new("ae\u{301}b".into());
+            editor.cursor = 2;
+            edit(&mut editor);
+            assert_eq!((editor.text(), editor.cursor), ("ab".into(), 1));
+        }
+    }
 
     // "a" + decomposed é (e + combining acute) + flag (regional-indicator
     // pair) + ZWJ family + CRLF + "b": 6 graphemes, 10 chars.
