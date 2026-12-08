@@ -144,3 +144,95 @@ fn non_utf8_render_path_fails_without_panicking() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("must be valid UTF-8"));
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }
+
+#[test]
+fn replays_pointer_and_keyboard_into_byte_identical_exports() {
+    let dir = TempDir::new();
+    let replay = |image: &str| {
+        let out = irui()
+            .current_dir(&dir.0)
+            .args(["replay", "trace.json", image])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        out.stdout
+    };
+
+    fs::write(dir.0.join("trace.json"), b"[]").unwrap();
+    let baseline: Value = serde_json::from_slice(&replay("initial.ppm")).unwrap();
+    let rect = &baseline["nodes"][1]["rect"];
+    let x = rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap() / 2.0;
+    let y = rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap() / 2.0;
+    fs::write(
+        dir.0.join("trace.json"),
+        json!([{"click": [x, y]}, {"key": "Tab"}, {"key": "Enter"}]).to_string(),
+    )
+    .unwrap();
+
+    let output = replay("first.ppm");
+    assert_eq!(output, replay("second.ppm"));
+    let report: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["scene"], "counter");
+    assert_eq!(report["events"], 3);
+    assert_eq!(report["nodes"][0]["id"], 0);
+    assert_eq!(report["nodes"][0]["role"], "text");
+    assert_eq!(report["nodes"][0]["label"], "count: 2");
+    assert_eq!(report["nodes"][0]["parent"], Value::Null);
+    assert_eq!(report["nodes"][1]["id"], 1);
+    assert_eq!(report["nodes"][1]["role"], "button");
+    assert_eq!(report["nodes"][1]["label"], "+");
+    assert_eq!(report["nodes"][1]["parent"], Value::Null);
+    assert_eq!(report["nodes"][1]["focused"], true);
+    assert_eq!(report["nodes"].as_array().unwrap().len(), 2);
+
+    let pixels = fs::read(dir.0.join("first.ppm")).unwrap();
+    let header = b"P6\n400 300\n255\n";
+    assert!(pixels.starts_with(header));
+    assert_eq!(pixels.len(), header.len() + 400 * 300 * 3);
+    assert_eq!(pixels, fs::read(dir.0.join("second.ppm")).unwrap());
+    assert_ne!(pixels, fs::read(dir.0.join("initial.ppm")).unwrap());
+}
+
+#[test]
+fn replay_bounds_input_and_never_overwrites_a_file() {
+    let dir = TempDir::new();
+    let trace = dir.0.join("trace.json");
+    let image = dir.0.join("image.ppm");
+    let replay = |output: &str| {
+        irui()
+            .current_dir(&dir.0)
+            .args(["replay", "trace.json", output])
+            .output()
+            .unwrap()
+    };
+    for (bad, message) in [
+        ("[".into(), "invalid replay trace"),
+        (
+            r#"[{"key":"Tab"},{"click":[400,0]}]"#.into(),
+            "invalid replay event 2",
+        ),
+        (
+            json!(vec![json!({"key":"Space"}); 257]).to_string(),
+            "256 events",
+        ),
+        (" ".repeat(64 * 1024 + 1), "64 KiB"),
+    ] {
+        fs::write(&trace, bad).unwrap();
+        let out = replay("image.ppm");
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(message));
+        assert!(!image.exists());
+    }
+    fs::write(&trace, b"[]").unwrap();
+    fs::write(&image, b"previous image").unwrap();
+    for target in ["trace.json", "image.ppm"] {
+        let out = replay(target);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("writing replay image"));
+    }
+    assert_eq!(fs::read(&trace).unwrap(), b"[]");
+    assert_eq!(fs::read(&image).unwrap(), b"previous image");
+}
