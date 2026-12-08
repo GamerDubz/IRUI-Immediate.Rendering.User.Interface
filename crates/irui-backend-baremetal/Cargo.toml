@@ -3,7 +3,8 @@ name = "irui-backend-baremetal"
 version = "0.1.0"
 edition = "2021"
 description = "IRUI Layer 4 bare-metal backend: caller-owned fixed buffers, strip rendering, bounded input queue, exact RAM budget. `no_std`, depends only on irui-core."
-license = "MIT OR Apache-2.0"
+license-file.workspace = true
+repository.workspace = true
 
 [features]
 # Scanline-painting evaluation (P3.3): embedded-graphics mono-font painting.

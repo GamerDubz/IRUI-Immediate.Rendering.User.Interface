@@ -7,13 +7,8 @@ branch receives fixes; older milestone snapshots do not.
 
 ## Reporting a vulnerability
 
-Please report privately instead of opening a public issue:
-
-- Preferred: GitHub private security advisory on this repository
-  ("Report a vulnerability" under the Security tab), once the repo is
-  published.
-- Until then: open an issue titled `security:` with no technical details,
-  and a maintainer will move it to a private channel.
+Use [GitHub private vulnerability reporting](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/security/advisories/new)
+to share reports with the maintainers.
 
 Include: affected feature (`window`/`shaped-text`/core), a minimal
 reproduction if you have one, and impact (memory safety, crash, data

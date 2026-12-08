@@ -3,7 +3,8 @@ name = "irui-backend-web"
 version = "0.1.0"
 edition = "2021"
 description = "IRUI Layer 4 web target: binary arena-patch protocol plus LiveView DOM projection (consumer session projecting patches to HTML), no_std+alloc."
-license = "MIT OR Apache-2.0"
+license-file.workspace = true
+repository.workspace = true
 
 [dependencies]
 # Pure no_std+alloc: the protocol layer must compile for

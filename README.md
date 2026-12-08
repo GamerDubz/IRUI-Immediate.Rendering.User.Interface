@@ -6,6 +6,11 @@ shared scene on CPU or GPU. The core has no external dependencies.
 See the [architecture](ARCHITECTURE.md) for design decisions and the
 [project index](PROJECT_INDEX.md) for design references.
 
+See [Contributing](CONTRIBUTING.md) for development and review, and
+[Discussions](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/discussions) for questions.
+IRUI is available under either the MIT License or Apache License 2.0.
+See [LICENSE](LICENSE) for both texts.
+
 ## Quickstart
 
 From an IRUI checkout, run the headless counter demo:
@@ -20,7 +25,7 @@ to match your directory layout:
 
 ```toml
 [dependencies]
-irui = { path = "../IRUI-Immediate.Rendering.User.Interface" }
+irui = { path = "../IRUI-ImmediateRenderingUserInterface" }
 ```
 
 Save the following as `src/main.rs` in your project, then run `cargo run`

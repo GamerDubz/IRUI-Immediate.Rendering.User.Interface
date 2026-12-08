@@ -3,7 +3,8 @@ name = "irui-backend-os"
 version = "0.1.0"
 edition = "2021"
 description = "IRUI Layer 4 native OS projector: diff arena snapshots onto live native widgets (changed properties only). Windows host behind feature `windows`; macOS/GTK hosts are later slices."
-license = "MIT OR Apache-2.0"
+license-file.workspace = true
+repository.workspace = true
 
 [features]
 # Win32 native host (windows-rs). Only builds on Windows targets.

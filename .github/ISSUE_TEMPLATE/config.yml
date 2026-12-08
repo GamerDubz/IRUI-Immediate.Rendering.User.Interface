@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and discussion
+    url: https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/discussions
+    about: Get help or discuss an idea with the community.
+  - name: Security vulnerability
+    url: https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/security/advisories/new
+    about: Report a vulnerability privately.

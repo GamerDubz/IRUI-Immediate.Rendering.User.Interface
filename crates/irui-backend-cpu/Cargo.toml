@@ -3,7 +3,8 @@ name = "irui-backend-cpu"
 version = "0.1.0"
 edition = "2021"
 description = "IRUI Layer 4 CPU targets: tiny-skia and vello_cpu scene devices plus the softbuffer/winit CPU window runner, over irui-core's batched scene."
-license = "MIT OR Apache-2.0"
+license-file.workspace = true
+repository.workspace = true
 
 [features]
 # CPU framebuffer window runner (softbuffer present via winit).
