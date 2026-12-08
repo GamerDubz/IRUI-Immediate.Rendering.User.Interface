@@ -18,3 +18,6 @@ windows = { version = "0.62", optional = true, features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Controls",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+irui-frontends = { path = "../irui-frontends", version = "0.1.0" }
