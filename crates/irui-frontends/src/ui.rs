@@ -837,9 +837,23 @@ impl<'a, M> Ui<'a, M> {
         let before = ed.clone();
         if focused {
             if let Some(k) = self.input.key {
+                #[cfg(feature = "grapheme")]
+                {
+                    use irui_layout::grapheme::GraphemeEdit;
+                    match k {
+                        KeyAction::Left => ed.move_left_grapheme(),
+                        KeyAction::Right => ed.move_right_grapheme(),
+                        KeyAction::Delete => ed.delete_grapheme(),
+                        _ => ed.apply_key(k),
+                    }
+                }
+                #[cfg(not(feature = "grapheme"))]
                 ed.apply_key(k);
             }
             if self.input.backspace {
+                #[cfg(feature = "grapheme")]
+                <TextEditor as irui_layout::grapheme::GraphemeEdit>::backspace_grapheme(ed);
+                #[cfg(not(feature = "grapheme"))]
                 ed.backspace();
             }
             if let Some(p) = &self.input.paste {
@@ -887,9 +901,23 @@ impl<'a, M> Ui<'a, M> {
         let before = ed.text();
         if focused {
             if let Some(k) = self.input.key {
+                #[cfg(feature = "grapheme")]
+                {
+                    use irui_layout::grapheme::GraphemeEdit;
+                    match k {
+                        KeyAction::Left => ed.move_left_grapheme(),
+                        KeyAction::Right => ed.move_right_grapheme(),
+                        KeyAction::Delete => ed.delete_grapheme(),
+                        _ => ed.apply_key(k),
+                    }
+                }
+                #[cfg(not(feature = "grapheme"))]
                 ed.apply_key(k);
             }
             if self.input.backspace {
+                #[cfg(feature = "grapheme")]
+                <irui_layout::rope_editor::RopeEditor as irui_layout::grapheme::GraphemeEdit>::backspace_grapheme(ed);
+                #[cfg(not(feature = "grapheme"))]
                 ed.backspace();
             }
             if let Some(p) = &self.input.paste {

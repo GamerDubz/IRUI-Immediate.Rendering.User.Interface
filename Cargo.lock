@@ -1544,6 +1544,7 @@ dependencies = [
  "parley",
  "ropey",
  "taffy",
+ "unicode-segmentation",
 ]
 
 [[package]]

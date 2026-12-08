@@ -89,7 +89,10 @@ WGSL/XR/animation-driver evaluations remain open.
 - Complete LiveView transport and DOM projection for a concrete remote UI
   use case. Evaluate C/Lua bindings when an application needs them.
 - Evaluate grapheme-aware Left, Right, Backspace, and Delete for both
-  editors, keeping segmentation dependencies above the core.
+  editors, keeping segmentation dependencies above the core. Landed:
+  `grapheme` feature (unicode-segmentation in `irui-layout`, trait over
+  both editors, frontends dispatch opt-in); facade suite gated under it.
+  LiveView transport and C/Lua FFI evaluations remain trigger-based.
 
 Candidate crates need a compatibility, maintenance, and license check
 against the target. Keep the built-in solver, bitmap font and CPU renderer

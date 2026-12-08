@@ -135,6 +135,19 @@ plus full `check.py` gates. Finding: damage clipping already limits
 paint work to visible items, so culling's win is iteration/batching —
 worthwhile only when wired at scene build, not as a post-pass.
 
+### Trigger-based — grapheme-aware editing
+
+Scope: Left/Right/Backspace/Delete move by grapheme cluster instead of
+char in BOTH editors (`TextEditor`, `RopeEditor`). Segmentation stays
+above the core: `unicode-segmentation` behind the `grapheme` feature in
+`irui-layout`, exposed as a `GraphemeEdit` trait implemented for both
+editor types; `irui-frontends` forwards the feature and dispatches
+cursor keys through it when enabled. Default builds unchanged.
+
+Verification: layout tests on combining sequences, regional-indicator
+flags, ZWJ emoji, and CRLF for both editors; facade suite under
+`--features grapheme` in `scripts/check.py`; full gates.
+
 ## Milestones
 
 | Milestone | Completed work |

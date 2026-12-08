@@ -18,6 +18,8 @@ taffy-layout = ["irui-layout/taffy-layout"]
 persistent-arena = ["irui-core/persistent-arena"]
 # HTML-subset frontend over Ui (html.rs): parse + render into the arena.
 html = []
+# Grapheme-aware cursor movement in editor widgets (irui-layout grapheme).
+grapheme = ["irui-layout/grapheme"]
 
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.1.0" }

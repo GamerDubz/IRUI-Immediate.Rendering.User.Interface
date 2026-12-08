@@ -17,6 +17,8 @@
 use irui_core::core::{Arena, FastMap, Interner, NodeId, Rect, TextCache};
 use irui_core::tree::{LayoutCache, Node, WidgetRegistry};
 
+#[cfg(feature = "grapheme")]
+pub mod grapheme;
 #[cfg(feature = "kasuari-layout")]
 pub mod kasuari_layout;
 #[cfg(feature = "parley-text")]

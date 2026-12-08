@@ -16,6 +16,8 @@ rope = ["dep:ropey"]
 taffy-layout = ["dep:taffy"]
 # kasuari linear-constraint solver plugin (P3.5 evaluation).
 kasuari-layout = ["dep:kasuari"]
+# Grapheme-aware cursor movement for both editors (unicode-segmentation).
+grapheme = ["dep:unicode-segmentation"]
 
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.1.0" }
@@ -24,3 +26,4 @@ parley = { version = "0.14", optional = true }
 ropey = { version = "1.6", optional = true }
 taffy = { version = "0.16", optional = true }
 kasuari = { version = "0.4.0-alpha.3", optional = true }
+unicode-segmentation = { version = "1", optional = true }
