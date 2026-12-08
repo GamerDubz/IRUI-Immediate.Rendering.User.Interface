@@ -105,6 +105,9 @@ app-supplied loader closure on `HtmlState` (no IO in the frontend
 itself), parsed rules cached per href, document order preserved with
 `<style>` blocks. Sibling slice: adjacent `+` and general `~`
 combinators over element siblings (text nodes ignored, per CSS).
+`@media` slice: `(min-width)`/`(max-width)` queries (incl. `and`
+conjunctions and nesting) gated on an app-supplied viewport width on
+`HtmlState`; unknown width never matches a width feature.
 Stylo/Lightning CSS remain open.
 
 ### P3.5 — Constraint solver evaluation (first slice)

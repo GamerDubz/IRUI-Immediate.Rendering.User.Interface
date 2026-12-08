@@ -397,6 +397,8 @@ struct CssRule {
     selector: ComplexSelector,
     /// `(property, value)` pairs in source order, property lowercased.
     decls: Vec<(String, String)>,
+    /// `@media` conditions this rule is gated on, if any.
+    media: Option<MediaQuery>,
 }
 
 fn parse_simple_selector(raw: &str) -> Option<Vec<SimpleSelector>> {
@@ -497,9 +499,66 @@ fn valid_selector_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Width conditions from an `@media` query. Neither bound present
+/// never happens (parsing requires at least one feature).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MediaQuery {
+    min_width: Option<f32>,
+    max_width: Option<f32>,
+}
+
+impl MediaQuery {
+    fn matches(&self, width: Option<f32>) -> bool {
+        match width {
+            None => self.min_width.is_none() && self.max_width.is_none(),
+            Some(w) => {
+                self.min_width.is_none_or(|min| w >= min)
+                    && self.max_width.is_none_or(|max| w <= max)
+            }
+        }
+    }
+
+    fn merged(self, other: MediaQuery) -> MediaQuery {
+        MediaQuery {
+            min_width: [self.min_width, other.min_width]
+                .into_iter()
+                .flatten()
+                .reduce(f32::max),
+            max_width: [self.max_width, other.max_width]
+                .into_iter()
+                .flatten()
+                .reduce(f32::min),
+        }
+    }
+}
+
+/// Parse `(min-width: Npx) and (max-width: Mpx)` conjunctions.
+/// Any unsupported feature or malformed part rejects the whole query.
+fn parse_media_query(raw: &str) -> Option<MediaQuery> {
+    let lowered = raw.trim().to_ascii_lowercase();
+    if lowered.is_empty() {
+        return None;
+    }
+    let mut query = MediaQuery {
+        min_width: None,
+        max_width: None,
+    };
+    for feature in lowered.split(" and ") {
+        let inner = feature.trim().strip_prefix('(')?.strip_suffix(')')?;
+        let (name, value) = inner.split_once(':')?;
+        let px = parse_length(value)?;
+        match name.trim() {
+            "min-width" => query.min_width = Some(px),
+            "max-width" => query.max_width = Some(px),
+            _ => return None,
+        }
+    }
+    (query.min_width.is_some() || query.max_width.is_some()).then_some(query)
+}
+
 /// Parse a stylesheet body (`selector { decls }` rules, comma-separated
-/// selector lists). Combinators, pseudo-classes, and nested blocks are
-/// unsupported and their rules are skipped.
+/// selector lists, `@media` blocks nested to any depth). Unsupported
+/// at-rules and malformed rules are skipped.
 fn parse_css(css: &str) -> Vec<CssRule> {
     // Strip /* ... */ comments.
     let mut stripped = String::with_capacity(css.len());
@@ -515,23 +574,58 @@ fn parse_css(css: &str) -> Vec<CssRule> {
         }
     }
     stripped.push_str(rest);
-
     let mut rules = Vec::new();
-    for chunk in stripped.split('}') {
-        let Some((selectors, body)) = chunk.split_once('{') else {
-            continue;
-        };
-        let decls = parse_decls(body);
-        for raw in selectors.split(',') {
-            if let Some(selector) = parse_selector(raw.trim()) {
-                rules.push(CssRule {
-                    selector,
-                    decls: decls.clone(),
-                });
+    parse_css_block(&stripped, None, &mut rules);
+    rules
+}
+
+fn parse_css_block(css: &str, media: Option<MediaQuery>, out: &mut Vec<CssRule>) {
+    let mut rest = css;
+    while let Some(open) = rest.find('{') {
+        let prelude = rest[..open].trim();
+        // Find the matching close brace (media blocks nest rules).
+        let mut depth = 0i32;
+        let mut close = None;
+        for (i, b) in rest.bytes().enumerate().skip(open) {
+            match b {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
             }
         }
+        let Some(close) = close else { return };
+        let body = &rest[open + 1..close];
+        if prelude.to_ascii_lowercase().starts_with("@media") {
+            let query_text = prelude[prelude.find('@').map(|i| i + 1).unwrap_or(0)..]
+                .trim_start_matches("media")
+                .trim();
+            if let Some(query) = parse_media_query(query_text) {
+                let merged = Some(match media {
+                    Some(parent) => parent.merged(query),
+                    None => query,
+                });
+                parse_css_block(body, merged, out);
+            }
+        } else if !prelude.starts_with('@') {
+            let decls = parse_decls(body);
+            for raw in prelude.split(',') {
+                if let Some(selector) = parse_selector(raw.trim()) {
+                    out.push(CssRule {
+                        selector,
+                        decls: decls.clone(),
+                        media,
+                    });
+                }
+            }
+        }
+        rest = &rest[close + 1..];
     }
-    rules
 }
 
 fn collect_stylesheets(nodes: &[HtmlNode], out: &mut Vec<CssRule>, state: &mut HtmlState) {
@@ -682,12 +776,16 @@ fn style_from(
     ancestors: &[&Element],
     prev_siblings: &[&Element],
     parent_style: &Style,
+    media_width: Option<f32>,
 ) -> Style {
     let mut style = Style::default();
     let mut matching: Vec<(u32, u32, u32, usize)> = rules
         .iter()
         .enumerate()
-        .filter(|(_, rule)| selector_matches(&rule.selector, element, ancestors, prev_siblings))
+        .filter(|(_, rule)| {
+            rule.media.is_none_or(|m| m.matches(media_width))
+                && selector_matches(&rule.selector, element, ancestors, prev_siblings)
+        })
         .map(|(index, rule)| {
             let (ids, classes, tags) = rule.selector.specificity();
             (ids, classes, tags, index)
@@ -725,6 +823,7 @@ pub struct HtmlState {
     clicks: Vec<String>,
     stylesheet_loader: Option<StylesheetLoader>,
     sheet_cache: FastMap<String, Vec<CssRule>>,
+    media_width: Option<f32>,
 }
 
 impl HtmlState {
@@ -746,6 +845,12 @@ impl HtmlState {
     /// Drop cached external stylesheets (next render re-loads them).
     pub fn clear_stylesheet_cache(&mut self) {
         self.sheet_cache.clear();
+    }
+
+    /// Set the viewport width `@media` width queries evaluate against
+    /// (`None` = unknown: width features never match).
+    pub fn set_media_width(&mut self, width: Option<f32>) {
+        self.media_width = width;
     }
 
     fn load_stylesheet(&mut self, href: &str) -> Vec<CssRule> {
@@ -770,6 +875,7 @@ impl HtmlState {
             rules: &rules,
             ancestors: Vec::new(),
             parent_style: Style::default(),
+            media_width: self.media_width,
         };
         render_nodes(ui, self, nodes, "", &mut ctx);
     }
@@ -792,6 +898,7 @@ struct RenderCtx<'a> {
     rules: &'a [CssRule],
     ancestors: Vec<&'a Element>,
     parent_style: Style,
+    media_width: Option<f32>,
 }
 
 fn render_nodes<'a, M>(
@@ -849,6 +956,7 @@ fn render_element<'a, M>(
         &ctx.ancestors,
         prev_siblings,
         &ctx.parent_style,
+        ctx.media_width,
     );
     match element.tag.as_str() {
         "button" => {
@@ -1305,6 +1413,70 @@ mod tests {
         assert_ne!(
             node_with_text(&app, "s2").style.fg,
             Color::from_hex(0x00ff00)
+        );
+    }
+
+    fn harness_at_width(html: &str, width: Option<f32>) -> TestHarness<Page> {
+        let mut state = HtmlState::new();
+        state.set_media_width(width);
+        TestHarness::<Page>::new(
+            Model {
+                state,
+                nodes: parse(html).unwrap(),
+            },
+            Size::new(320.0, 200.0),
+        )
+    }
+
+    #[test]
+    fn media_width_queries_gate_rules() {
+        let html = r#"<style>
+                       @media (min-width: 600px) { div { color: #ff0000; } }
+                       @media (min-width: 400px) and (max-width: 900px) { div { background: #00ff00; } }
+                       div { gap: 7px; }
+                     </style><div>x</div>"#;
+        let wide = harness_at_width(html, Some(800.0));
+        assert_eq!(
+            node_with_text(&wide, "x").style.fg,
+            Color::from_hex(0xff0000),
+            "min-width met"
+        );
+        assert_eq!(
+            host_of(&wide, "x").style.bg,
+            Some(Color::from_hex(0x00ff00)),
+            "range met"
+        );
+        assert_eq!(
+            host_of(&wide, "x").style.gap,
+            7.0,
+            "rule after media blocks still parsed"
+        );
+
+        let narrow = harness_at_width(html, Some(500.0));
+        assert_ne!(
+            node_with_text(&narrow, "x").style.fg,
+            Color::from_hex(0xff0000),
+            "min-width unmet"
+        );
+        assert_eq!(
+            host_of(&narrow, "x").style.bg,
+            Some(Color::from_hex(0x00ff00)),
+            "range still met"
+        );
+
+        let huge = harness_at_width(html, Some(1200.0));
+        assert_eq!(host_of(&huge, "x").style.bg, None, "range exceeded");
+
+        let unknown = harness_at_width(html, None);
+        assert_ne!(
+            node_with_text(&unknown, "x").style.fg,
+            Color::from_hex(0xff0000),
+            "unknown width never matches a width feature"
+        );
+        assert_eq!(
+            host_of(&unknown, "x").style.gap,
+            7.0,
+            "unconditional rules still apply"
         );
     }
 

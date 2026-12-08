@@ -69,7 +69,7 @@ evaluation recorded in PLAN.md. Stylesheet slice: `<style>` blocks with
 tag/class/id cascade into inline precedence; combinators, specificity,
 color/font-size inheritance, compound selectors (`div.hot`, `.a.b`),
 and external sheets via an app loader hook landed next; sibling
-combinators (`+`, `~`) followed.
+combinators (`+`, `~`) followed, then `@media` width queries.
 
 ### P3.5 — Constraint solver and embedded CAD/docking
 
