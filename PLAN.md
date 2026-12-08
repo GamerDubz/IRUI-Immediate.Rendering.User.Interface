@@ -136,6 +136,20 @@ Verification: round-trip and CSS-reference-value tests in `geom.rs`
 (red/blue spec anchors, achromatic hue, hue wrap, alpha, parse rejects),
 plus the full `check.py` gates.
 
+### P3.6 — WGSL evaluation (slice 4)
+
+Scope: the wgpu backend already ships custom WGSL (instanced SDF-rounded
+quads + atlas text, `gpu.rs`), with vello as the second GPU path. The
+gap: the shader is only validated when a GPU device is created, so
+GPU-less CI never compiles it. Add a headless validation test (naga
+parse + validate via the `wgpu::naga` re-export, no device) and record
+the measured shape: shader source bytes, per-instance stride, and batch
+counts on a synthetic scene. Custom WGSL rendering is therefore
+already the implementation; this slice closes its validation gap.
+
+Verification: `cargo test -p irui-backend-gpu --features renderer` on a
+GPU-less host passes the validation test; full `check.py` gates.
+
 ### P3.6 — Animation-driver evaluation (slice 3)
 
 Scope: the existing driver is semi-implicit Euler (`Spring::step`),

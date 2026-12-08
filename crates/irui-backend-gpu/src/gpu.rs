@@ -1228,6 +1228,55 @@ mod tests {
     }
 
     #[test]
+    fn shader_parses_and_validates_without_gpu() {
+        // The custom WGSL is otherwise only validated when a GPU device
+        // is created; naga checks it on any host (P3.6 WGSL evaluation).
+        let module = wgpu::naga::front::wgsl::parse_str(SHADER).expect("WGSL parses");
+        let mut validator = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        );
+        validator.validate(&module).expect("WGSL validates");
+        eprintln!(
+            "wgsl metrics: shader_bytes={} instance_stride={}",
+            SHADER.len(),
+            core::mem::size_of::<InstanceData>()
+        );
+    }
+
+    #[test]
+    fn instance_stride_and_batch_shape() {
+        assert_eq!(core::mem::size_of::<InstanceData>(), 56);
+        let rect = |color: Color| DisplayItem::Rect {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            color,
+            radius: 0.0,
+            border: None,
+        };
+        let uniform: Vec<_> = (0..10_000).map(|_| rect(Color::WHITE)).collect();
+        assert_eq!(
+            batch(&uniform).len(),
+            1,
+            "uniform run collapses to one draw"
+        );
+        let alternating: Vec<_> = (0..1_000)
+            .map(|i| {
+                rect(if i % 2 == 0 {
+                    Color::WHITE
+                } else {
+                    Color::BLACK
+                })
+            })
+            .collect();
+        assert_eq!(
+            batch(&alternating).len(),
+            1_000,
+            "alternating colours break batches"
+        );
+        eprintln!("batch metrics: 10k uniform items -> 1 batch; 1k alternating -> 1000 batches");
+    }
+
+    #[test]
     fn frame_upload_reuses_storage_without_retaining_old_pixels() {
         let mut gpu = match WgpuRenderer::new_offscreen(64, 32) {
             Ok(gpu) => gpu,
