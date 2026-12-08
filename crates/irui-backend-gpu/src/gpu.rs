@@ -750,7 +750,12 @@ impl WgpuRenderer {
         height: u32,
         enable_timestamps: bool,
     ) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        // Allow the Windows GPU probes to select a compiler and validation
+        // settings without changing app defaults or coverage.
+        #[cfg(test)]
+        let descriptor = descriptor.with_env();
+        let instance = wgpu::Instance::new(descriptor);
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .map_err(|e| format!("request_adapter failed: {e:?}"))?;
