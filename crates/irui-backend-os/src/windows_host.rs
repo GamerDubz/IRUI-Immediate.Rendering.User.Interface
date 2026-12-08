@@ -10,9 +10,10 @@ use std::{cell::RefCell, collections::VecDeque};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GetLastError, SetLastError, HWND, WIN32_ERROR};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetWindowTextLengthW,
-    GetWindowTextW, IsChild, IsDialogMessageW, MoveWindow, RegisterClassW, SetWindowTextW,
-    ShowWindow, BN_CLICKED, EN_CHANGE, GA_ROOT, MSG, WINDOW_STYLE, WM_COMMAND, WM_KEYDOWN,
+    AppendMenuW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, GetAncestor, GetMenu, GetWindowTextLengthW, GetWindowTextW, IsChild,
+    IsDialogMessageW, MoveWindow, RegisterClassW, SetMenu, SetWindowTextW, ShowWindow, BN_CLICKED,
+    EN_CHANGE, GA_ROOT, HMENU, MF_POPUP, MF_STRING, MSG, WINDOW_STYLE, WM_COMMAND, WM_KEYDOWN,
     WNDCLASSW, WS_CHILD, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
@@ -27,6 +28,7 @@ const BM_SETCHECK: u32 = 0x00F1;
 
 const VK_TAB: usize = 0x09;
 const MAX_PENDING_CLICKS: usize = 64;
+const MAX_MENU_COMMANDS: usize = 64;
 
 #[derive(Default)]
 struct Input {
@@ -34,6 +36,22 @@ struct Input {
     pending: VecDeque<NodeId>,
     edits: FastMap<usize, Edit>,
     changed: VecDeque<HWND>,
+    menu: Option<Box<MenuCommands>>,
+}
+
+struct MenuCommands {
+    ids: Vec<u16>,
+    pending: VecDeque<u16>,
+}
+
+// An attached submenu belongs to its parent menu; an installed bar belongs
+// to its window. This guard owns the handle until Win32 accepts ownership.
+struct UnattachedMenu(HMENU);
+
+impl Drop for UnattachedMenu {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyMenu(self.0) };
+    }
 }
 
 struct Edit {
@@ -97,9 +115,23 @@ unsafe extern "system" fn def_wndproc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    // Menu/accelerator WM_COMMAND messages have no child HWND.
     let code = (wparam.0 >> 16) as u16 as u32;
-    if msg == WM_COMMAND && matches!(code, BN_CLICKED | EN_CHANGE) && lparam.0 != 0 {
+    if msg == WM_COMMAND && code == 0 && lparam.0 == 0 {
+        // A menu command has no child HWND, and is sent to the root.
+        // Accelerators instead carry a notification code of 1.
+        let id = wparam.0 as u16;
+        INPUT.with(|input| {
+            if let Some(menu) = input
+                .borrow_mut()
+                .get_mut(&(hwnd.0 as usize))
+                .and_then(|input| input.menu.as_mut())
+            {
+                if menu.pending.len() < MAX_MENU_COMMANDS && menu.ids.contains(&id) {
+                    menu.pending.push_back(id);
+                }
+            }
+        });
+    } else if msg == WM_COMMAND && matches!(code, BN_CLICKED | EN_CHANGE) && lparam.0 != 0 {
         let root = GetAncestor(hwnd, GA_ROOT).0 as usize;
         let child = HWND(lparam.0 as _);
         INPUT.with(|input| {
@@ -213,6 +245,57 @@ impl Win32Host {
     /// The queue keeps the first 64 pending clicks when full.
     pub fn next_button_click(&mut self) -> Option<NodeId> {
         self.with_input(|input| input.pending.pop_front())
+    }
+
+    /// Install one native menu group. The labels must be nonempty and NUL-free,
+    /// and the 1–64 command IDs must be distinct and nonzero. Call before laying
+    /// out controls: the menu changes the client area. Replacement is not supported.
+    pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
+        if self.with_input(|input| Some(input.menu.is_none())) != Some(true)
+            || !unsafe { GetMenu(self.root) }.is_invalid()
+        {
+            return Err("a menu is already installed or the host is unavailable".into());
+        }
+        let valid_label = |label: &str| !label.is_empty() && !label.contains('\0');
+        if !valid_label(title) || commands.is_empty() || commands.len() > MAX_MENU_COMMANDS {
+            return Err("expected a menu title and 1–64 commands".into());
+        }
+        for (i, &(id, label)) in commands.iter().enumerate() {
+            if id == 0 || !valid_label(label) || commands[..i].iter().any(|&(prior, _)| prior == id)
+            {
+                return Err("menu commands require distinct nonzero IDs and valid labels".into());
+            }
+        }
+
+        let bar = UnattachedMenu(unsafe { CreateMenu() }.map_err(|e| e.to_string())?);
+        let popup = UnattachedMenu(unsafe { CreatePopupMenu() }.map_err(|e| e.to_string())?);
+        for &(id, label) in commands {
+            let label = wide(label);
+            unsafe { AppendMenuW(popup.0, MF_STRING, usize::from(id), PCWSTR(label.as_ptr())) }
+                .map_err(|e| e.to_string())?;
+        }
+        let title = wide(title);
+        let submenu = popup.0;
+        unsafe { AppendMenuW(bar.0, MF_POPUP, submenu.0 as usize, PCWSTR(title.as_ptr())) }
+            .map_err(|e| e.to_string())?;
+        core::mem::forget(popup);
+        unsafe { SetMenu(self.root, Some(bar.0)) }.map_err(|e| e.to_string())?;
+        core::mem::forget(bar);
+        self.with_input(|input| {
+            input.menu = Some(Box::new(MenuCommands {
+                ids: commands.iter().map(|&(id, _)| id).collect(),
+                pending: VecDeque::new(),
+            }));
+            Some(())
+        });
+        Ok(())
+    }
+
+    /// Take the oldest menu command after message dispatch. Only this host's
+    /// registered native menu IDs are returned. The queue keeps the first 64
+    /// pending commands when full; accelerators and child controls are separate.
+    pub fn next_menu_command(&mut self) -> Option<u16> {
+        self.with_input(|input| input.menu.as_mut()?.pending.pop_front())
     }
 
     /// Bind an EDIT control to its raw app value, not its snapshot display
@@ -614,6 +697,74 @@ mod tests {
         }
         projector.apply_snapshot(&[]);
         assert_eq!(projector.host().next_text_edit(), None);
+    }
+
+    #[test]
+    fn native_menu_routes_only_registered_root_commands() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetSubMenu, SendMessageW,
+        };
+
+        let mut host = Win32Host::new("menu test", 320, 200).unwrap();
+        let mut other = Win32Host::new("other menu test", 320, 200).unwrap();
+        let items = [(7, "Open"), (9, "Exit")];
+        assert!(host
+            .install_menu("File", &[(7, "One"), (7, "Two")])
+            .is_err());
+        assert!(host.install_menu("File", &[(0, "Invalid")]).is_err());
+        assert!(host.install_menu("File", &[(7, "bad\0label")]).is_err());
+        assert!(unsafe { GetMenu(host.root) }.is_invalid());
+        host.install_menu("&File", &items).unwrap();
+        other.install_menu("&Other", &[(42, "Different")]).unwrap();
+        assert!(host.install_menu("Replacement", &items).is_err());
+        let bar = unsafe { GetMenu(host.root) };
+        let submenu = unsafe { GetSubMenu(bar, 0) };
+        assert_eq!(unsafe { GetMenuItemCount(Some(bar)) }, 1);
+        assert_eq!(unsafe { GetMenuItemCount(Some(submenu)) }, 2);
+        assert_eq!(unsafe { GetMenuItemID(submenu, 0) }, 7);
+        assert_eq!(unsafe { GetMenuItemID(submenu, 1) }, 9);
+
+        let rect = Rect::new(8.0, 8.0, 100.0, 24.0);
+        host.upsert(&snap(1, None, Kind::Container, "", rect));
+        host.upsert(&snap(2, Some(1), Kind::Button, "Open", rect));
+        host.upsert(&snap(3, Some(1), Kind::TextInput, "", rect));
+        host.set_text_input_value(3, "").unwrap();
+        let container = host.hwnd_of(1).unwrap();
+        let button = host.hwnd_of(2).unwrap();
+        let edit = host.hwnd_of(3).unwrap();
+
+        let send = |hwnd, id: u16, code: u32, child: HWND| unsafe {
+            SendMessageW(
+                hwnd,
+                WM_COMMAND,
+                Some(WPARAM((code as usize) << 16 | usize::from(id))),
+                Some(LPARAM(child.0 as isize)),
+            );
+        };
+        send(host.root, 7, 1, HWND::default()); // accelerator
+        send(host.root, 42, 0, HWND::default()); // another host's item
+        send(other.root, 7, 0, HWND::default());
+        send(container, 7, 0, HWND::default()); // not the root
+        send(host.root, 7, BN_CLICKED, button); // child notification
+        send(host.root, 9, EN_CHANGE, edit);
+        assert_eq!(host.next_menu_command(), None);
+        assert_eq!(other.next_menu_command(), None);
+        assert_eq!(host.next_button_click(), Some(2));
+        assert_eq!(host.next_text_edit(), Some((3, String::new())));
+
+        send(host.root, 9, 0, HWND::default());
+        for _ in 0..MAX_MENU_COMMANDS {
+            send(host.root, 7, 0, HWND::default());
+        }
+        assert_eq!(host.next_menu_command(), Some(9));
+        for _ in 1..MAX_MENU_COMMANDS {
+            assert_eq!(host.next_menu_command(), Some(7));
+        }
+        assert_eq!(host.next_menu_command(), None);
+        assert_eq!(other.next_menu_command(), None);
+        assert_eq!(host.next_button_click(), None);
+        assert_eq!(host.next_text_edit(), None);
     }
 
     #[test]
