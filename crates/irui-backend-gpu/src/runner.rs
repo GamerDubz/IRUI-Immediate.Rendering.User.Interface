@@ -61,6 +61,7 @@ struct Runner<P: Program> {
     scroll_y: f32,
     text: String,
     backspace: bool,
+    trace_path: Option<std::path::PathBuf>,
     /// Set from `IRUI_SMOKE_SECONDS`: exit after this long (smoke runs).
     deadline: Option<std::time::Instant>,
     waker_registered: bool,
@@ -204,10 +205,14 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                 return;
             }
         }
-        self.app = Some(App::new(
+        let mut app = App::new(
             self.model.take().expect("model set once"),
             Size::new(phys.width as f32, phys.height as f32),
-        ));
+        );
+        if self.trace_path.is_some() {
+            app.enable_perfetto_trace();
+        }
+        self.app = Some(app);
         #[cfg(feature = "shaped-text")]
         {
             let sys = std::rc::Rc::new(irui_layout::shaping::CosmicTextSystem::new());
@@ -440,6 +445,7 @@ pub fn run_windowed<P: Program>(
         scroll_y: 0.0,
         text: String::new(),
         backspace: false,
+        trace_path: std::env::var_os("IRUI_TRACE_FILE").map(Into::into),
         deadline: std::env::var("IRUI_SMOKE_SECONDS")
             .or_else(|_| std::env::var("FUSION_SMOKE_SECONDS"))
             .ok()
@@ -467,5 +473,11 @@ pub fn run_windowed<P: Program>(
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
     }
     event_loop.run_app(&mut runner)?;
+    if let (Some(path), Some(app)) = (runner.trace_path, runner.app) {
+        use std::io::{BufWriter, Write};
+        let mut file = BufWriter::new(std::fs::File::create_new(path)?);
+        app.write_perfetto_trace(&mut file)?;
+        file.flush()?;
+    }
     Ok(())
 }

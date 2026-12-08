@@ -17,4 +17,5 @@ pub mod extend;
 pub mod html;
 #[cfg(feature = "ui-events")]
 pub mod input;
+mod perfetto;
 pub mod ui;

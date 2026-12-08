@@ -1163,8 +1163,9 @@ pub struct App<P: Program> {
     hit_index_valid: bool,
     clipboard: Option<Box<dyn Clipboard>>, // set via set_clipboard (feature `clipboard` impls)
     file_dialog: Option<Box<dyn FileDialog>>, // set via set_file_dialog (feature `file-dialog` impl)
+    perfetto: Option<crate::perfetto::Trace>,
     flight: std::collections::VecDeque<FlightRecord>, // ring, capped at FLIGHT_CAPACITY
-    bindings: Vec<(NodeId, BoundValue)>,      // rebuilt by view each frame; applied before hashing
+    bindings: Vec<(NodeId, BoundValue)>, // rebuilt by view each frame; applied before hashing
     motions_pending: Vec<(u64, irui_core::anim::Spring)>,
     executor: irui_core::executor::Executor,
     motion_states: FastMap<u64, [irui_core::anim::Spring; 4]>,
@@ -1234,6 +1235,7 @@ impl<P: Program> App<P> {
             hit_index_valid: false,
             clipboard: None,
             file_dialog: None,
+            perfetto: None,
             flight: std::collections::VecDeque::new(),
             bindings: Vec::new(),
             motions_pending: Vec::new(),
@@ -1354,11 +1356,16 @@ impl<P: Program> App<P> {
         &self.last_damage
     }
 
-    fn record_flight(&mut self, s: &FrameStats, started: std::time::Instant) {
+    fn record_flight(
+        &mut self,
+        s: &FrameStats,
+        started: std::time::Instant,
+        marks: crate::perfetto::Marks,
+    ) {
         if self.flight.len() >= FLIGHT_CAPACITY {
             self.flight.pop_front();
         }
-        self.flight.push_back(FlightRecord {
+        let record = FlightRecord {
             frame: self.stats.frames,
             skipped: s.skipped,
             nodes: s.nodes,
@@ -1369,13 +1376,36 @@ impl<P: Program> App<P> {
             layout_hits: s.layout_hits,
             layout_misses: s.layout_misses,
             duration_us: started.elapsed().as_micros() as u64,
-        });
+        };
+        self.flight.push_back(record);
+        if let Some(trace) = &mut self.perfetto {
+            trace.push(started, record, marks, FLIGHT_CAPACITY);
+        }
     }
 
     /// Last [`FLIGHT_CAPACITY`] frames' records, oldest first. Attach this
     /// to bug reports — it shows skip/layout/damage behaviour frame by frame.
     pub fn flight_recorder(&self) -> &std::collections::VecDeque<FlightRecord> {
         &self.flight
+    }
+
+    /// Start a fresh, bounded capture of CPU frame phases. Disabled by default.
+    pub fn enable_perfetto_trace(&mut self) {
+        self.perfetto = Some(crate::perfetto::Trace::new(FLIGHT_CAPACITY));
+    }
+
+    /// Write the latest captured frames in Perfetto/Chrome Trace JSON format.
+    /// Device spans time the caller, not GPU completion or display presentation.
+    pub fn write_perfetto_trace(&self, out: impl std::io::Write) -> std::io::Result<()> {
+        self.perfetto
+            .as_ref()
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Perfetto tracing was not enabled",
+                )
+            })?
+            .write(out)
     }
 
     pub fn set_clipboard(&mut self, cb: Box<dyn Clipboard>) {
@@ -1429,6 +1459,9 @@ impl<P: Program> App<P> {
     /// receives the batched scene exactly when damage exists.
     pub fn frame_with(&mut self, input: &FrameInput, device: &mut dyn GpuDevice) -> FrameStats {
         let started = std::time::Instant::now();
+        let mut marks = [None; 4];
+        let trace_enabled = self.perfetto.is_some();
+        let timestamp = || trace_enabled.then(|| started.elapsed().as_micros() as u64);
         self.stats.frames += 1;
         if self.wake_at.is_some_and(|t| std::time::Instant::now() >= t) {
             self.wake_at = None;
@@ -1558,10 +1591,11 @@ impl<P: Program> App<P> {
                 items: self.scene.len(),
                 ..Default::default()
             };
-            self.record_flight(&out, started);
+            self.record_flight(&out, started, marks);
             return out;
         }
         self.last_root_hash = Some(root_hash);
+        marks[0] = timestamp();
         let hits0 = self.layout_cache.hits;
         let misses0 = self.layout_cache.misses;
         let viewport_rect = Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h);
@@ -1739,7 +1773,7 @@ impl<P: Program> App<P> {
                 items: self.scene.len(),
                 ..stats
             };
-            self.record_flight(&out, started);
+            self.record_flight(&out, started, marks);
             return out;
         }
 
@@ -1747,6 +1781,7 @@ impl<P: Program> App<P> {
         // bounds. Items outside both cannot paint this frame; overflow
         // content inside damage (e.g. virtual-list rows) survives, and
         // anything entering visibility dirties layout and is rebuilt.
+        marks[1] = timestamp();
         let content_viewport = viewport_rect.union(damage.bounds());
 
         #[cfg(not(feature = "persistent-arena"))]
@@ -1895,7 +1930,9 @@ impl<P: Program> App<P> {
                 self.scene_chunk_y.clear();
             }
         }
+        marks[2] = timestamp();
         device.draw(&self.batches, &self.scene, &self.interner);
+        marks[3] = timestamp();
         let chunk_y = if self.scene_chunk_y.is_empty() {
             None
         } else {
@@ -1961,7 +1998,7 @@ impl<P: Program> App<P> {
             batches: self.batches.len(),
             ..stats
         };
-        self.record_flight(&out, started);
+        self.record_flight(&out, started, marks);
         out
     }
 

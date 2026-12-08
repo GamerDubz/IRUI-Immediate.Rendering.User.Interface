@@ -2079,3 +2079,83 @@ fn direct_ui_constructor_builds_a_label() {
     assert_eq!(arena.alive(), 2);
     assert!(interner.find("direct 42").is_some());
 }
+
+#[cfg(feature = "mcp")]
+#[test]
+fn perfetto_trace_separates_phases_and_bounds_retained_frames() {
+    use serde_json::Value;
+
+    let mut app = App::<CounterApp>::new(
+        Counter {
+            count: 0,
+            tick: Signal::new(0),
+        },
+        Size::new(80.0, 80.0),
+    );
+    let mut buffer = Vec::new();
+    assert_eq!(
+        app.write_perfetto_trace(&mut buffer).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput,
+    );
+    assert!(buffer.is_empty());
+
+    let events = |app: &App<CounterApp>| {
+        let mut buffer = Vec::new();
+        app.write_perfetto_trace(&mut buffer).unwrap();
+        serde_json::from_slice::<Value>(&buffer).unwrap()["traceEvents"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    app.enable_perfetto_trace();
+    assert!(events(&app).is_empty());
+    app.frame(&FrameInput::default());
+    app.frame(&FrameInput {
+        key: Some(KeyAction::Home),
+        ..FrameInput::default()
+    });
+    assert!(app.frame(&FrameInput::default()).skipped);
+
+    let capture = events(&app);
+    let phases = |frame| capture.iter().filter(move |e| e["args"]["frame"] == frame);
+    assert_eq!(
+        phases(1)
+            .map(|e| e["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "Frame",
+            "Layout + damage",
+            "Scene + batching",
+            "Device draw (CPU)"
+        ]
+    );
+    assert_eq!(
+        phases(2)
+            .map(|e| e["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Frame", "Layout + damage"]
+    );
+    assert_eq!(phases(3).count(), 1);
+    assert_eq!(phases(3).next().unwrap()["args"]["skipped"], true);
+    for frame in 1..=3 {
+        let mut group = phases(frame);
+        let parent = group.next().unwrap();
+        let start = parent["ts"].as_u64().unwrap();
+        let end = start + parent["dur"].as_u64().unwrap();
+        for event in group {
+            assert_eq!(event["ph"], "X");
+            let ts = event["ts"].as_u64().unwrap();
+            assert!(ts >= start && ts + event["dur"].as_u64().unwrap() <= end);
+        }
+    }
+
+    for _ in 0..260 {
+        app.frame(&FrameInput::default());
+    }
+    let capture = events(&app);
+    assert_eq!(capture.len(), 256); // Idle frames emit only a frame span.
+    assert_eq!(capture[0]["args"]["frame"], 8);
+    assert_eq!(capture.last().unwrap()["args"]["frame"], 263);
+    app.enable_perfetto_trace();
+    assert!(events(&app).is_empty());
+}
