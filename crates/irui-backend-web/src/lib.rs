@@ -240,7 +240,7 @@ fn kind_from_wire(b: u8) -> Result<Kind, DecodeError> {
     })
 }
 
-fn put_uvarint(out: &mut Vec<u8>, mut v: u64) {
+pub(crate) fn put_uvarint(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let mut b = (v & 0x7f) as u8;
         v >>= 7;
@@ -342,18 +342,18 @@ fn put_node(out: &mut Vec<u8>, n: &NodeSnapshot) {
     put_style(out, &n.style);
 }
 
-struct Cursor<'a> {
+pub(crate) struct Cursor<'a> {
     bytes: &'a [u8],
-    pos: usize,
+    pub(crate) pos: usize,
 }
 
 impl Cursor<'_> {
-    fn byte(&mut self) -> Result<u8, DecodeError> {
+    pub(crate) fn byte(&mut self) -> Result<u8, DecodeError> {
         let b = *self.bytes.get(self.pos).ok_or(DecodeError::Truncated)?;
         self.pos += 1;
         Ok(b)
     }
-    fn bytes(&mut self, n: usize) -> Result<&[u8], DecodeError> {
+    pub(crate) fn bytes(&mut self, n: usize) -> Result<&[u8], DecodeError> {
         let end = self.pos.checked_add(n).ok_or(DecodeError::Truncated)?;
         let s = self
             .bytes
@@ -362,13 +362,13 @@ impl Cursor<'_> {
         self.pos = end;
         Ok(s)
     }
-    fn u64(&mut self) -> Result<u64, DecodeError> {
+    pub(crate) fn u64(&mut self) -> Result<u64, DecodeError> {
         Ok(u64::from_le_bytes(self.bytes(8)?.try_into().unwrap()))
     }
     fn f32(&mut self) -> Result<f32, DecodeError> {
         Ok(f32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
-    fn uvarint(&mut self) -> Result<u64, DecodeError> {
+    pub(crate) fn uvarint(&mut self) -> Result<u64, DecodeError> {
         let mut v: u64 = 0;
         let mut shift = 0u32;
         loop {

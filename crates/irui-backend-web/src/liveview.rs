@@ -179,6 +179,200 @@ fn render_node(
     let _ = write!(html, "</{tag}>");
 }
 
+/// Discrete keys a client can send (mirrors core `KeyAction` plus
+/// Backspace, which core carries as a separate frame flag).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientKey {
+    Left,
+    Right,
+    Home,
+    End,
+    Delete,
+    Backspace,
+    Enter,
+    Tab,
+    BackTab,
+    Space,
+}
+
+impl From<irui_core::core::KeyAction> for ClientKey {
+    fn from(key: irui_core::core::KeyAction) -> Self {
+        match key {
+            irui_core::core::KeyAction::Left => ClientKey::Left,
+            irui_core::core::KeyAction::Right => ClientKey::Right,
+            irui_core::core::KeyAction::Home => ClientKey::Home,
+            irui_core::core::KeyAction::End => ClientKey::End,
+            irui_core::core::KeyAction::Delete => ClientKey::Delete,
+            irui_core::core::KeyAction::Tab => ClientKey::Tab,
+            irui_core::core::KeyAction::BackTab => ClientKey::BackTab,
+            irui_core::core::KeyAction::Enter => ClientKey::Enter,
+            irui_core::core::KeyAction::Space => ClientKey::Space,
+        }
+    }
+}
+
+/// One client → server LiveView event, addressed by node id where
+/// applicable. Text inputs carry the full field value (matching the
+/// bound-value model of the native hosts), not per-keystroke deltas.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientEvent {
+    Click { id: u64 },
+    Input { id: u64, value: String },
+    Toggle { id: u64, checked: bool },
+    Slider { id: u64, value: f64 },
+    Key { node: Option<u64>, key: ClientKey },
+}
+
+impl ClientEvent {
+    /// The addressed node id, if any.
+    pub fn node_id(&self) -> Option<u64> {
+        match self {
+            ClientEvent::Click { id }
+            | ClientEvent::Input { id, .. }
+            | ClientEvent::Toggle { id, .. }
+            | ClientEvent::Slider { id, .. } => Some(*id),
+            ClientEvent::Key { node, .. } => *node,
+        }
+    }
+}
+
+const EVENT_MAGIC: &[u8; 4] = b"IRUE";
+pub const EVENT_WIRE_VERSION: u8 = 1;
+
+fn key_to_wire(key: ClientKey) -> u8 {
+    match key {
+        ClientKey::Left => 0,
+        ClientKey::Right => 1,
+        ClientKey::Home => 2,
+        ClientKey::End => 3,
+        ClientKey::Delete => 4,
+        ClientKey::Backspace => 5,
+        ClientKey::Enter => 6,
+        ClientKey::Tab => 7,
+        ClientKey::BackTab => 8,
+        ClientKey::Space => 9,
+    }
+}
+
+fn key_from_wire(b: u8) -> Result<ClientKey, DecodeError> {
+    Ok(match b {
+        0 => ClientKey::Left,
+        1 => ClientKey::Right,
+        2 => ClientKey::Home,
+        3 => ClientKey::End,
+        4 => ClientKey::Delete,
+        5 => ClientKey::Backspace,
+        6 => ClientKey::Enter,
+        7 => ClientKey::Tab,
+        8 => ClientKey::BackTab,
+        9 => ClientKey::Space,
+        _ => return Err(DecodeError::InvalidData("unknown key code")),
+    })
+}
+
+/// Encode client events: magic `IRUE` | version u8 | count uvarint |
+/// per event: tag u8 + payload (id u64 LE | text uvarint+bytes | bool
+/// u8 | value f64 LE | key: node tag u8 + id u64? + key code u8).
+pub fn encode_events(events: &[ClientEvent]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(EVENT_MAGIC);
+    out.push(EVENT_WIRE_VERSION);
+    crate::put_uvarint(&mut out, events.len() as u64);
+    for event in events {
+        match event {
+            ClientEvent::Click { id } => {
+                out.push(0);
+                out.extend_from_slice(&id.to_le_bytes());
+            }
+            ClientEvent::Input { id, value } => {
+                out.push(1);
+                out.extend_from_slice(&id.to_le_bytes());
+                crate::put_uvarint(&mut out, value.len() as u64);
+                out.extend_from_slice(value.as_bytes());
+            }
+            ClientEvent::Toggle { id, checked } => {
+                out.push(2);
+                out.extend_from_slice(&id.to_le_bytes());
+                out.push(u8::from(*checked));
+            }
+            ClientEvent::Slider { id, value } => {
+                out.push(3);
+                out.extend_from_slice(&id.to_le_bytes());
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            ClientEvent::Key { node, key } => {
+                out.push(4);
+                match node {
+                    Some(id) => {
+                        out.push(1);
+                        out.extend_from_slice(&id.to_le_bytes());
+                    }
+                    None => out.push(0),
+                }
+                out.push(key_to_wire(*key));
+            }
+        }
+    }
+    out
+}
+
+/// Decode client events; unknown tags/codes and trailing bytes are
+/// errors, never guesses.
+pub fn decode_events(bytes: &[u8]) -> Result<Vec<ClientEvent>, DecodeError> {
+    let mut c = crate::Cursor { bytes, pos: 0 };
+    if c.bytes(4)? != EVENT_MAGIC.as_slice() {
+        return Err(DecodeError::BadMagic);
+    }
+    let version = c.byte()?;
+    if version != EVENT_WIRE_VERSION {
+        return Err(DecodeError::UnsupportedVersion(version));
+    }
+    let mut events = Vec::new();
+    for _ in 0..c.uvarint()? {
+        let event = match c.byte()? {
+            0 => ClientEvent::Click { id: c.u64()? },
+            1 => {
+                let id = c.u64()?;
+                let len = usize::try_from(c.uvarint()?).map_err(|_| DecodeError::Truncated)?;
+                let value = String::from_utf8(c.bytes(len)?.to_vec())
+                    .map_err(|_| DecodeError::InvalidUtf8)?;
+                ClientEvent::Input { id, value }
+            }
+            2 => {
+                let id = c.u64()?;
+                let checked = match c.byte()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(DecodeError::InvalidData("bad checked tag")),
+                };
+                ClientEvent::Toggle { id, checked }
+            }
+            3 => {
+                let id = c.u64()?;
+                let value = f64::from_bits(c.u64()?);
+                ClientEvent::Slider { id, value }
+            }
+            4 => {
+                let node = match c.byte()? {
+                    0 => None,
+                    1 => Some(c.u64()?),
+                    _ => return Err(DecodeError::InvalidData("bad node tag")),
+                };
+                ClientEvent::Key {
+                    node,
+                    key: key_from_wire(c.byte()?)?,
+                }
+            }
+            _ => return Err(DecodeError::InvalidData("unknown event tag")),
+        };
+        events.push(event);
+    }
+    if c.pos != bytes.len() {
+        return Err(DecodeError::InvalidData("trailing bytes"));
+    }
+    Ok(events)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +509,59 @@ mod tests {
             html.contains("left:0px"),
             "absolute positioning emitted: {html}"
         );
+    }
+
+    #[test]
+    fn client_events_round_trip_all_variants() {
+        let events = vec![
+            ClientEvent::Click { id: 7 },
+            ClientEvent::Input {
+                id: 8,
+                value: "héllo 🌍".into(),
+            },
+            ClientEvent::Toggle {
+                id: 9,
+                checked: true,
+            },
+            ClientEvent::Slider {
+                id: 10,
+                value: 0.42,
+            },
+            ClientEvent::Key {
+                node: Some(8),
+                key: ClientKey::Left,
+            },
+            ClientEvent::Key {
+                node: None,
+                key: ClientKey::Backspace,
+            },
+        ];
+        let wire = encode_events(&events);
+        assert_eq!(decode_events(&wire).unwrap(), events);
+        assert_eq!(events[0].node_id(), Some(7));
+        assert_eq!(events[5].node_id(), None);
+        assert_eq!(decode_events(&encode_events(&[])).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn client_event_decode_rejects_garbage() {
+        assert!(decode_events(b"nope").is_err());
+        assert!(decode_events(b"IRUE\x02\x00").is_err(), "future version");
+        let mut wire = encode_events(&[ClientEvent::Click { id: 1 }]);
+        wire.truncate(wire.len() - 2);
+        assert!(decode_events(&wire).is_err(), "truncated event");
+        // Unknown tag byte.
+        let mut bad = encode_events(&[ClientEvent::Click { id: 1 }]);
+        bad[6] = 99;
+        assert!(decode_events(&bad).is_err(), "unknown tag");
+        // Unknown key code.
+        let mut bad_key = encode_events(&[ClientEvent::Key {
+            node: None,
+            key: ClientKey::Enter,
+        }]);
+        let last = bad_key.len() - 1;
+        bad_key[last] = 42;
+        assert!(decode_events(&bad_key).is_err(), "unknown key code");
     }
 
     #[test]

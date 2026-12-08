@@ -275,7 +275,10 @@ transport stays with the embedding app; FFI evaluation remains open.
 Verification: round-trip tests (diff→wire→LiveView→HTML contents,
 escaping of hostile text, checkbox/slider attributes, garbage wire
 rejected with state untouched) plus wasm/thumb `no_std` checks and the
-full `check.py` gates.
+full `check.py` gates. Event slice: client→server `ClientEvent`s
+(click, text input value, checkbox toggle, slider value, discrete
+keys) with their own versioned wire format and round-trip/garbage
+tests — the inbound half of the LiveView loop.
 
 ## Milestones
 
