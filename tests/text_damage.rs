@@ -3,8 +3,8 @@
 //! Optional stage timings (Linux example):
 //! `cargo test --locked --release --features shaped-text --test text_damage text_damage_timings -- --ignored --nocapture`
 use irui::{
-    App, Batch, Color, CpuRenderer, DisplayItem, FrameInput, GlyphImage, GpuDevice, Interner,
-    KeyAction, Program, Size, Style, TextEditor, TextSystem, Ui,
+    App, Color, CpuRenderer, FrameInput, GlyphImage, KeyAction, Program, Size, Style, TextEditor,
+    TextSystem, Ui,
 };
 #[cfg(feature = "shaped-text")]
 use irui::{Damage, Rect};
@@ -168,15 +168,6 @@ fn assert_pixels_equal(w: u32, h: u32, step: &str, left: &CpuRenderer, right: &C
     }
 }
 
-#[derive(Default)]
-struct DrawCalls(usize);
-
-impl GpuDevice for DrawCalls {
-    fn draw(&mut self, _: &[Batch], _: &[DisplayItem], _: &Interner) {
-        self.0 += 1;
-    }
-}
-
 fn verify_editor(w: u32, h: u32, text: Option<Rc<dyn TextSystem>>) {
     let size = Size::new(w as f32, h as f32);
     let mut retained = App::<Editor>::new(Model::new(w, h), size);
@@ -186,11 +177,10 @@ fn verify_editor(w: u32, h: u32, text: Option<Rc<dyn TextSystem>>) {
         full.set_text_system(text);
     }
     let initial_cursor = retained.model.editor.cursor;
-    let mut device = DrawCalls::default();
     for (step, name) in STEPS.into_iter().enumerate() {
         let change = input(&mut retained.model, step);
-        let previous_calls = device.0;
-        let stats = retained.frame_with(&change, &mut device);
+        let previous_calls = retained.gpu.draw_calls;
+        let stats = retained.frame(&change);
         // Reset retained layout/scene state before replaying the same input.
         // This trace uses keyboard focus; no hit test relies on stale rects.
         full.resize(size);
@@ -207,7 +197,7 @@ fn verify_editor(w: u32, h: u32, text: Option<Rc<dyn TextSystem>>) {
         assert_eq!(retained_focus, full_focus, "{w}×{h} {name}: focus differs");
         if matches!(step, 0 | 3) {
             assert_eq!(
-                device.0 - previous_calls,
+                retained.gpu.draw_calls - previous_calls,
                 1,
                 "{w}×{h} {name}: expected a draw"
             );
@@ -215,7 +205,10 @@ fn verify_editor(w: u32, h: u32, text: Option<Rc<dyn TextSystem>>) {
         match step {
             1 | 11 => {
                 assert!(stats.skipped, "{w}×{h} {name} should skip");
-                assert_eq!(device.0, previous_calls, "{w}×{h} {name}: unexpected draw");
+                assert_eq!(
+                    retained.gpu.draw_calls, previous_calls,
+                    "{w}×{h} {name}: unexpected draw"
+                );
             }
             2 => assert_eq!(retained.model.editor.cursor, initial_cursor - 1),
             3 => assert_eq!(
@@ -311,6 +304,7 @@ fn shaped_text_editor_damage_matches_full_redraw() {
 #[test]
 #[ignore = "optional release benchmark; timings are informational"]
 fn text_damage_timings() {
+    use irui::{Batch, DisplayItem, GpuDevice, Interner};
     use std::time::Instant;
 
     #[derive(Default)]
