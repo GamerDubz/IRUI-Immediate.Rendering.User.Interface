@@ -1,7 +1,10 @@
 //! Two-pane companion to the component gallery, inspired by GPUI Shell's dock.
 //! Run with `cargo run --features window --example panels -- --layout panels.layout`.
 //! Drag the divider (or use the resize buttons), then choose Save layout.
-//! Without --layout the demo does not read or write a layout file.
+//! After editing the file, choose Reload layout. Failed reloads leave the current
+//! panels and split unchanged. Check a file without opening a window:
+//! `cargo run --example panels -- --check-layout panels.layout`.
+//! Without either flag the demo does not read or write a layout file.
 use irui::*;
 use std::{
     cell::Cell,
@@ -63,7 +66,10 @@ impl Layout {
             match line {
                 "panel=preview" => preview = true,
                 "panel=inspector" => inspector = true,
-                _ => {} // A saved panel ID may no longer exist in this build.
+                "" => {}
+                // A saved panel ID may no longer exist in this build.
+                line if line.strip_prefix("panel=").is_some_and(|id| !id.is_empty()) => {}
+                _ => return None,
             }
         }
         Some(Self {
@@ -189,6 +195,22 @@ impl Panels {
             status,
         }
     }
+
+    fn reload(&mut self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        match Layout::load(path) {
+            Ok(layout) => {
+                self.ratio.set(layout.split);
+                self.drag.set(None);
+                self.preview = layout.preview;
+                self.inspector = layout.inspector;
+                self.status = "Reloaded layout";
+            }
+            Err(_) => self.status = "Could not reload layout. Check the file.",
+        }
+    }
 }
 
 enum Demo {}
@@ -233,7 +255,11 @@ impl Program for Demo {
                     }
                 });
                 ui.row(Style::default().gap(8.0), |ui| {
-                    if ui.button_enabled("Save layout", model.path.is_some()) {
+                    let action = Style::default()
+                        .height(44.0)
+                        .padding(Edges::symmetric(10.0, 7.0));
+                    if ui.button_enabled_styled("Save layout", model.path.is_some(), action.clone())
+                    {
                         let layout = Layout {
                             split: model.ratio.peek(),
                             preview: model.preview,
@@ -245,14 +271,23 @@ impl Program for Demo {
                             "Could not save layout"
                         };
                     }
-                    if ui.button_enabled("Reset layout", true) {
+                    if ui.button_enabled_styled(
+                        "Reload layout",
+                        model.path.is_some(),
+                        action.clone(),
+                    ) {
+                        model.reload();
+                    }
+                    if ui.button_enabled_styled("Reset layout", true, action) {
                         model.ratio.set(Layout::default().split);
                         model.preview = true;
                         model.inspector = true;
                         model.status = "Reset";
                     }
-                    ui.label(model.status);
                 });
+                if !model.status.is_empty() {
+                    ui.label(model.status);
+                }
             });
             let ratio = f32::from(model.ratio.get());
             ui.row(Style::default().grow(1.0), |ui| {
@@ -294,7 +329,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = match (args.next(), args.next(), args.next()) {
         (None, None, None) => None,
         (Some(flag), Some(path), None) if flag == "--layout" => Some(PathBuf::from(path)),
-        _ => return Err("usage: panels [--layout FILE]".into()),
+        (Some(flag), Some(path), None) if flag == "--check-layout" => {
+            let path = PathBuf::from(path);
+            Layout::load(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            println!("Layout file is valid.");
+            return Ok(());
+        }
+        _ => return Err("usage: panels [--layout FILE | --check-layout FILE]".into()),
     };
     let model = Panels::open(path);
     #[cfg(feature = "window")]
@@ -334,6 +375,7 @@ mod tests {
             }
         );
         assert!(Layout::parse("other-v2\nsplit=500\n").is_none());
+        assert!(Layout::parse("irui-panels-v1\nsplit=500\npanle=preview\n").is_none());
     }
 
     #[test]
@@ -370,6 +412,46 @@ mod tests {
         assert_eq!(Layout::load(&path).unwrap(), Layout::default());
         fs::write(&path, "x".repeat(LIMIT as usize + 1)).unwrap();
         assert!(Layout::load(&path).is_err());
+        assert!(restored.click_text("Reload layout"));
+        assert!(restored.app.find_rect("Preview").is_some());
+        assert!(restored.app.find_rect("Inspector").is_some());
+        assert_eq!(restored.app.model.ratio.peek(), 500);
+
+        fs::write(&path, "irui-panels-v1\nsplit=650\npanel=inspector\n").unwrap();
+        let before = fs::read(&path).unwrap();
+        let inspector_id = restored
+            .find_access(AccessRole::Text, "Inspector")
+            .unwrap()
+            .id;
+        assert!(restored.click_text("Reload layout"));
+        assert!(restored.app.find_rect("Preview").is_none());
+        assert_eq!(
+            restored
+                .find_access(AccessRole::Text, "Inspector")
+                .unwrap()
+                .id,
+            inspector_id
+        );
+        assert_eq!(restored.app.model.ratio.peek(), 650);
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        let compact_width = 400.0;
+        restored.app.resize(Size::new(compact_width, SIZE.h));
+        restored.frame(&FrameInput::default());
+        let reload = restored.app.find_rect("Reload layout").unwrap();
+        assert!(reload.h >= 44.0 && reload.right() <= compact_width);
+        fs::write(&path, "irui-panels-v1\nsplit=350\npanle=preview\n").unwrap();
+        assert!(restored.click_text("Reload layout"));
+        assert_eq!(restored.app.model.ratio.peek(), 650);
+        assert!(restored.app.find_rect("Preview").is_none());
+        let status = restored
+            .app
+            .find_rect("Could not reload layout. Check the file.")
+            .unwrap();
+        assert!(
+            status.right() <= compact_width,
+            "reload status clipped: {status:?}"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }
