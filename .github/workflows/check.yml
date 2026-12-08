@@ -36,6 +36,17 @@ jobs:
           cargo +stable-x86_64-pc-windows-msvc check --locked -p irui-backend-os --features uikit --target aarch64-apple-ios --all-targets
       - run: python scripts/check.py --separate-gpu-job
 
+  feature-combinations:
+    name: Supported optional feature combinations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: cargo +stable install cargo-hack --version 0.6.47 --locked
+      - run: cargo +stable hack check --locked -p irui --no-default-features --features window,shaped-text,clipboard --all-targets
+      - run: cargo +stable hack test --locked -p irui --no-default-features --features png-output,svg-icons
+
   gpu:
     name: Windows GPU tests (Server 2022)
     runs-on: windows-2022
