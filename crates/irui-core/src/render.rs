@@ -234,8 +234,8 @@ impl GpuDevice for NullGpu {
 
 // ---------------------------------------------------------------- CPU rasterizer
 
-pub struct CpuRenderer {
-    pub fb: Vec<u32>,
+pub struct CpuRenderer<B = Vec<u32>> {
+    pub fb: B,
     pub w: u32,
     pub h: u32,
     pub clear: Color,
@@ -262,8 +262,30 @@ impl CpuRenderer {
         self.fb.clear();
         self.fb.resize((w * h) as usize, self.clear.to_argb());
     }
+}
+
+impl<'a> CpuRenderer<&'a mut [u32]> {
+    /// Borrow a tightly packed ARGB buffer without allocating or clearing it.
+    /// The first frame must cover the whole surface unless the caller already
+    /// holds its prior pixels. A fixed surface cannot be resized.
+    pub fn from_pixels(w: u32, h: u32, clear: Color, fb: &'a mut [u32]) -> Option<Self> {
+        if w > i32::MAX as u32 || h > i32::MAX as u32 || fb.len() != w.checked_mul(h)? as usize {
+            return None;
+        }
+        Some(Self {
+            fb,
+            w,
+            h,
+            clear,
+            pixels_written: 0,
+            items_painted: 0,
+        })
+    }
+}
+
+impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
     pub fn pixel(&self, x: u32, y: u32) -> Color {
-        Color::from_argb(self.fb[(y * self.w + x) as usize])
+        Color::from_argb(self.fb.as_ref()[(y * self.w + x) as usize])
     }
     #[inline(always)]
     fn blend(dst: u32, src: Color) -> u32 {
@@ -301,7 +323,7 @@ impl CpuRenderer {
             let value = color.to_argb();
             for y in y0 as usize..y1 as usize {
                 let row = y * stride;
-                self.fb[row + x0 as usize..row + x1 as usize].fill(value);
+                self.fb.as_mut()[row + x0 as usize..row + x1 as usize].fill(value);
             }
             self.pixels_written += (x1 - x0) as u64 * (y1 - y0) as u64;
             return;
@@ -313,7 +335,7 @@ impl CpuRenderer {
                 let value = color.to_argb();
                 for y in y0 as usize..y1 as usize {
                     let row = y * stride;
-                    self.fb[row + x0 as usize..row + x1 as usize].fill(value);
+                    self.fb.as_mut()[row + x0 as usize..row + x1 as usize].fill(value);
                 }
                 self.pixels_written += (x1 - x0) as u64 * (y1 - y0) as u64;
                 return;
@@ -374,7 +396,7 @@ impl CpuRenderer {
                 }
                 if sx0 < sx1 {
                     let row = y as usize * stride;
-                    self.fb[row + sx0 as usize..row + sx1 as usize].fill(value);
+                    self.fb.as_mut()[row + sx0 as usize..row + sx1 as usize].fill(value);
                     written += (sx1 - sx0) as u64;
                 }
             }
@@ -393,7 +415,8 @@ impl CpuRenderer {
                         || y as f32 - rect.y < 1.0
                         || rect.bottom() - (y as f32 + 1.0) < 1.0);
                 let col = if is_border { border.unwrap() } else { color };
-                self.fb[idx] = Self::blend(self.fb[idx], col);
+                let p = &mut self.fb.as_mut()[idx];
+                *p = Self::blend(*p, col);
                 self.pixels_written += 1;
             }
         }
@@ -658,7 +681,7 @@ impl CpuRenderer {
                                     for py in py0 as usize..py1 as usize {
                                         let off = py * stride;
                                         for px in px0..px1 {
-                                            self.fb[off + px] = value;
+                                            self.fb.as_mut()[off + px] = value;
                                         }
                                     }
                                     written += (px1 - px0) as u64 * (py1 - py0) as u64;
@@ -715,7 +738,8 @@ impl CpuRenderer {
                                 ((u16::from(a) * u16::from(t.color.a) + 127) / 255) as u8
                             };
                             let col = Color { a, ..t.color };
-                            self.fb[idx] = Self::blend(self.fb[idx], col);
+                            let p = &mut self.fb.as_mut()[idx];
+                            *p = Self::blend(*p, col);
                             self.pixels_written += 1;
                         }
                     }
@@ -767,7 +791,7 @@ impl CpuRenderer {
         for y in 0..self.h {
             row.clear();
             for x in 0..self.w {
-                let c = Color::from_argb(self.fb[(y * self.w + x) as usize]);
+                let c = Color::from_argb(self.fb.as_ref()[(y * self.w + x) as usize]);
                 row.extend_from_slice(&[c.r, c.g, c.b]);
             }
             f.write_all(&row)?;
