@@ -102,7 +102,7 @@ fn outline_path(cmds: &[OutlineCmd], x: f32, baseline: f32) -> BezPath {
 impl VelloDevice {
     /// Offscreen vello renderer on its own wgpu device.
     pub fn new_offscreen(width: u32, height: u32) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = crate::gpu::offscreen_instance();
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .map_err(|e| format!("request_adapter failed: {e:?}"))?;

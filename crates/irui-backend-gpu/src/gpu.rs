@@ -393,6 +393,18 @@ fn build_instances(
     }
 }
 
+pub(crate) fn offscreen_instance() -> wgpu::Instance {
+    let descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    // Only the opt-in diagnostic runs should inherit wgpu settings.
+    #[cfg(test)]
+    let descriptor = if std::env::var_os("IRUI_VELLO_PROBE").is_some() {
+        descriptor.with_env()
+    } else {
+        descriptor
+    };
+    wgpu::Instance::new(descriptor)
+}
+
 fn timestamp_if_supported(adapter: &wgpu::Adapter) -> wgpu::Features {
     if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
         wgpu::Features::TIMESTAMP_QUERY
@@ -734,7 +746,7 @@ impl WgpuRenderer {
 
     /// Offscreen renderer (no surface): draws into a texture you can read back.
     pub fn new_offscreen(width: u32, height: u32) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = offscreen_instance();
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .map_err(|e| format!("request_adapter failed: {e:?}"))?;
