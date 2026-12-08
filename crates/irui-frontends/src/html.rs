@@ -366,18 +366,21 @@ enum Combinator {
     Child,
 }
 
-/// A complex selector: parts left-to-right, each (combinator-to-left, simple).
+/// A complex selector: parts left-to-right, each (combinator-to-left,
+/// compound) where a compound is one or more simple selectors that must
+/// ALL match the same element (`div.hot`, `.a.b`, `#id.class`).
 #[derive(Debug, Clone, PartialEq)]
 struct ComplexSelector {
-    parts: Vec<(Combinator, SimpleSelector)>,
+    parts: Vec<(Combinator, Vec<SimpleSelector>)>,
 }
 
 impl ComplexSelector {
-    /// CSS specificity `(ids, classes, tags)` summed over all parts.
+    /// CSS specificity `(ids, classes, tags)` summed over all simples.
     fn specificity(&self) -> (u32, u32, u32) {
         self.parts
             .iter()
-            .fold((0, 0, 0), |(i, c, t), (_, s)| match s {
+            .flat_map(|(_, compound)| compound.iter())
+            .fold((0, 0, 0), |(i, c, t), s| match s {
                 SimpleSelector::Id(_) => (i + 1, c, t),
                 SimpleSelector::Class(_) => (i, c + 1, t),
                 SimpleSelector::Tag(_) => (i, c, t + 1),
@@ -393,17 +396,38 @@ struct CssRule {
     decls: Vec<(String, String)>,
 }
 
-fn parse_simple_selector(raw: &str) -> Option<SimpleSelector> {
-    if raw == "*" {
-        return Some(SimpleSelector::Universal);
+fn parse_simple_selector(raw: &str) -> Option<Vec<SimpleSelector>> {
+    // Compound: optional leading tag/`*`, then any `.class`/`#id` segments.
+    let mut parts = Vec::new();
+    let mut rest = raw;
+    if let Some(stripped) = rest.strip_prefix('*') {
+        parts.push(SimpleSelector::Universal);
+        rest = stripped;
+    } else if !rest.starts_with('.') && !rest.starts_with('#') {
+        let end = rest.find(['.', '#']).unwrap_or(rest.len());
+        let tag = &rest[..end];
+        if !valid_selector_name(tag) {
+            return None;
+        }
+        parts.push(SimpleSelector::Tag(tag.to_ascii_lowercase()));
+        rest = &rest[end..];
     }
-    if let Some(cls) = raw.strip_prefix('.') {
-        return valid_selector_name(cls).then(|| SimpleSelector::Class(cls.to_owned()));
+    while !rest.is_empty() {
+        let is_class = rest.starts_with('.');
+        let name = rest.strip_prefix(['.', '#'])?;
+        let end = name.find(['.', '#']).unwrap_or(name.len());
+        let segment = &name[..end];
+        if !valid_selector_name(segment) {
+            return None;
+        }
+        parts.push(if is_class {
+            SimpleSelector::Class(segment.to_owned())
+        } else {
+            SimpleSelector::Id(segment.to_owned())
+        });
+        rest = &name[end..];
     }
-    if let Some(id) = raw.strip_prefix('#') {
-        return valid_selector_name(id).then(|| SimpleSelector::Id(id.to_owned()));
-    }
-    valid_selector_name(raw).then(|| SimpleSelector::Tag(raw.to_ascii_lowercase()))
+    (!parts.is_empty()).then_some(parts)
 }
 
 /// Parse one complex selector (`div .hot > span`); `None` if any part
@@ -508,12 +532,16 @@ fn simple_matches(selector: &SimpleSelector, element: &Element) -> bool {
 }
 
 fn matches_from(
-    parts: &[(Combinator, SimpleSelector)],
+    parts: &[(Combinator, Vec<SimpleSelector>)],
     index: usize,
     element: &Element,
     ancestors: &[&Element],
 ) -> bool {
-    if !simple_matches(&parts[index].1, element) {
+    if !parts[index]
+        .1
+        .iter()
+        .all(|simple| simple_matches(simple, element))
+    {
         return false;
     }
     if index == 0 {
@@ -1017,6 +1045,43 @@ mod tests {
             "own color wins over inherited"
         );
         assert_eq!(own.style.font_size, 20.0, "font-size still inherited");
+    }
+
+    #[test]
+    fn compound_selectors_require_every_simple_to_match() {
+        let app = harness(
+            r#"<style>div.hot { color: #ff0000; } .a.b { background: #00ff00; }</style><div class="hot">divhot</div><span class="hot">spanhot</span><p class="a">onlya</p><p class="a b">both</p>"#,
+        );
+        assert_eq!(
+            node_with_text(&app, "divhot").style.fg,
+            Color::from_hex(0xff0000)
+        );
+        assert_ne!(
+            node_with_text(&app, "spanhot").style.fg,
+            Color::from_hex(0xff0000),
+            "tag+class compound needs the tag too"
+        );
+        assert_ne!(
+            host_of(&app, "onlya").style.bg,
+            Some(Color::from_hex(0x00ff00)),
+            ".a.b needs both classes"
+        );
+        assert_eq!(
+            host_of(&app, "both").style.bg,
+            Some(Color::from_hex(0x00ff00))
+        );
+    }
+
+    #[test]
+    fn compound_specificity_sums_across_simples() {
+        // div.hot (0,1,1) beats .hot (0,1,0) despite being earlier;
+        // #id.up (1,1,0) beats #id (1,0,0).
+        let app = harness(
+            r#"<style>div.hot { color: #ff0000; } .hot { color: #0000ff; } #x { background: #111111; } #x.up { background: #222222; }</style><div id="x" class="hot up">t</div>"#,
+        );
+        let host = host_of(&app, "t");
+        assert_eq!(host.style.fg, Color::from_hex(0xff0000));
+        assert_eq!(host.style.bg, Some(Color::from_hex(0x222222)));
     }
 
     #[test]

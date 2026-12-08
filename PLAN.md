@@ -97,8 +97,10 @@ selectors (comma lists) cascaded tag < class < id < inline, later rules
 winning within a level. Combinator slice: descendant and child
 combinators with (ids, classes, tags) specificity, universal selector,
 and inherited `color`/`font-size` from the parent's computed style —
-matching walks the ancestor chain threaded through render. External
-sheets, compound selectors, and Stylo/Lightning CSS remain open.
+matching walks the ancestor chain threaded through render. Compound
+slice: `tag.class`, `.a.b`, `#id.class` parts (all simples must match
+the same element; specificity sums across the compound). External
+sheets and Stylo/Lightning CSS remain open.
 
 ### P3.5 — Constraint solver evaluation (first slice)
 
