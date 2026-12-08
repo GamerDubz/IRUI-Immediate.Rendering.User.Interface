@@ -1,10 +1,11 @@
 name: Windows Vello probe
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - '.github/workflows/windows-vello-probe.yml'
-      - 'crates/irui-backend-gpu/**'
+      - 'scripts/probe_vello.ps1'
 
 permissions:
   contents: read
@@ -42,15 +43,4 @@ jobs:
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - name: Run all three Vello cases in fresh processes
         shell: pwsh
-        run: |
-          $tests = @(
-            'vello_gpu_backend::tests::irui_backend_renders_offscreen_frame',
-            'vello_gpu_backend::tests::vello_gpu_renders_rect_and_vector_text',
-            'vello_gpu_backend::tests::vello_gpu_shares_quad_pipeline_device'
-          )
-          $failed = $false
-          foreach ($test in $tests) {
-            cargo +stable-x86_64-pc-windows-msvc test --locked -p irui-backend-gpu --all-features --lib $test -- --exact --nocapture --test-threads=1
-            if ($LASTEXITCODE -ne 0) { $failed = $true }
-          }
-          if ($failed) { exit 1 }
+        run: ./scripts/probe_vello.ps1

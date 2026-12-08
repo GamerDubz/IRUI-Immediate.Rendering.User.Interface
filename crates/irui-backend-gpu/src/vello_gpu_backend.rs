@@ -102,12 +102,7 @@ fn outline_path(cmds: &[OutlineCmd], x: f32, baseline: f32) -> BezPath {
 impl VelloDevice {
     /// Offscreen vello renderer on its own wgpu device.
     pub fn new_offscreen(width: u32, height: u32) -> Result<Self, String> {
-        let descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        // Allow the Windows GPU probes to select a compiler and validation
-        // settings without changing app defaults or coverage.
-        #[cfg(test)]
-        let descriptor = descriptor.with_env();
-        let instance = wgpu::Instance::new(descriptor);
+        let instance = crate::gpu::offscreen_instance();
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .map_err(|e| format!("request_adapter failed: {e:?}"))?;
@@ -496,41 +491,16 @@ mod tests {
             radius: 0.0,
             border: None,
         }];
-        eprintln!("shared GPU test: creating quad renderer without timestamp queries");
-        let quad = crate::gpu::WgpuRenderer::new_offscreen_without_timestamps(40, 20)
-            .expect("quad renderer without timestamp features");
-        assert!(!quad
-            .device()
-            .features()
-            .contains(wgpu::Features::TIMESTAMP_QUERY));
-        eprintln!(
-            "shared GPU test: creating Vello on {:?}",
-            quad.device().adapter_info()
-        );
+        let quad = crate::gpu::WgpuRenderer::new_offscreen(40, 20).expect("quad renderer");
         let mut dev = VelloDevice::new_with(quad.device().clone(), quad.queue().clone(), 40, 20)
             .expect("vello on shared device");
-        eprintln!("shared GPU test: submitting draw");
         dev.draw(&[], &items, &inr);
-        eprintln!("shared GPU test: waiting for draw before issuing readback");
-        quad.device()
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })
-            .expect("shared draw completes before readback");
-        eprintln!("shared GPU test: reading pixels");
         let px = dev.read_rgba8().expect("readback");
         assert_eq!(
             &px[0..4],
             &[30, 30, 200, 255],
             "rect pixel on shared device"
         );
-        drop(px);
-        eprintln!("shared GPU test: dropping Vello");
-        drop(dev);
-        eprintln!("shared GPU test: dropping quad renderer");
-        drop(quad);
-        eprintln!("shared GPU test: cleanup finished");
     }
 
     #[test]

@@ -23,3 +23,30 @@ timings that used NullGpu without also disabling the CPU framebuffer included
 IRUI rasterization and aren't equivalent.
 The test does not measure scrolling, variable row heights, GPU uploads,
 presentation, or whole-app performance.
+
+## Instruction counts (optional, Linux)
+
+Inspired by [Rustls 0.23.48's CI benchmarking](https://github.com/rustls/rustls/blob/v/0.23.48/ci-bench/README.md).
+Run this from the repository root with Valgrind installed. Build once,
+then collect one profile per framework:
+
+```sh
+cargo build --release --locked --manifest-path compare-bench/fastframe-list/Cargo.toml
+bench=compare-bench/fastframe-list/target/release/irui-fastframe-list-bench
+for framework in irui fastframe; do
+  valgrind --tool=callgrind --collect-atstart=no \
+    --toggle-collect='*count_frames*' --callgrind-out-file="list-$framework.callgrind" \
+    "$bench" "--count-$framework" || exit 1
+  awk '/^totals:/ && $2 > 0 { print $2, "instructions"; ok = 1 }
+       END { if (!ok) exit 1 }' "list-$framework.callgrind" || exit 1
+done
+```
+
+Use the default target directory and keep release symbols (no stripping).
+Callgrind counts instructions for the 2,000-frame replay, excluding startup,
+warm-up, bounds preflight, and per-frame clock reads. Within each framework,
+compare the same workload, architecture, Rust version and build settings on
+the base and candidate commits. Lower instruction counts mean less execution
+work in this fixture, not necessarily lower latency. Use the normal run for
+wall-clock measurements and a rendered test for GPU or presentation costs.
+Instruction counts are not a required CI check.

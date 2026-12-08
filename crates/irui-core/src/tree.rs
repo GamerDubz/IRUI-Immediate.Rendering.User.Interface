@@ -354,6 +354,13 @@ pub fn measure_ex(
     customs: Option<&WidgetRegistry>,
 ) -> Size {
     let node = arena.get(idx);
+    // Built-in leaf_size returns explicit width and height unchanged. Avoid
+    // measuring or caching by the paint hash when neither axis is intrinsic.
+    if !matches!(node.kind, Kind::Container | Kind::Custom) {
+        if let (Some(w), Some(h)) = (node.style.width, node.style.height) {
+            return Size::new(w, h);
+        }
+    }
     let key = match node.kind {
         Kind::Container | Kind::Custom => (node.hash, avail.w.to_bits(), avail.h.to_bits()),
         Kind::Label => (node.hash, avail.w.to_bits(), 0),
@@ -1674,6 +1681,57 @@ mod tests {
             arena.get_mut(root).child_count += 1;
         }
         (arena, inr, root)
+    }
+
+    #[test]
+    fn fixed_leaf_dimensions_skip_text_but_not_custom_measurement() {
+        use alloc::rc::Rc;
+        use core::cell::Cell;
+
+        struct Widget(Rc<Cell<u32>>);
+        impl CustomWidget for Widget {
+            fn measure(&self, _: Size) -> Size {
+                self.0.set(self.0.get() + 1);
+                Size::ZERO
+            }
+            fn paint(&self, _: Rect, _: &mut Vec<DisplayItem>) {}
+        }
+
+        let mut arena = Arena::default();
+        let mut text = TextCache::default();
+        let mut cache = LayoutCache::default();
+        let strings = Interner::new();
+        let mut node = Node::new(1, Kind::Label);
+        let width = f32::from_bits(0x7fc0_0123);
+        node.style = Style::default().size(width, -0.0);
+        let label = arena.alloc(node);
+        let mut custom = Node::new(2, Kind::Custom);
+        custom.style = Style::default().size(30.0, 40.0);
+        let custom = arena.alloc(custom);
+        hash_subtree(&mut arena, label);
+        hash_subtree(&mut arena, custom);
+        let avail = Size::new(100.0, 100.0);
+
+        let measured = measure(&arena, &strings, &mut text, &mut cache, label, avail);
+        assert_eq!(measured.w.to_bits(), width.to_bits());
+        assert_eq!(measured.h.to_bits(), (-0.0f32).to_bits());
+        assert_eq!(text.misses, 0);
+        assert!(cache.is_empty());
+
+        let calls = Rc::new(Cell::new(0));
+        let mut widgets = WidgetRegistry::default();
+        widgets.insert(2, Box::new(Widget(calls.clone())));
+        let measured = measure_ex(
+            &arena,
+            &strings,
+            &mut text,
+            &mut cache,
+            custom,
+            avail,
+            Some(&widgets),
+        );
+        assert_eq!(measured, Size::new(30.0, 40.0));
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
