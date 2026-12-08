@@ -24,15 +24,15 @@ jobs:
         run: cargo +stable-x86_64-pc-windows-msvc test --locked -p irui-backend-os --features windows
       - name: Type-check the AppKit host for macOS
         run: |
-          rustup target add x86_64-apple-darwin
+          rustup target add --toolchain stable-x86_64-pc-windows-msvc x86_64-apple-darwin
           cargo +stable-x86_64-pc-windows-msvc check --locked -p irui-backend-os --features appkit --target x86_64-apple-darwin --all-targets
       - name: Type-check the GTK host for Linux
         run: |
-          rustup target add x86_64-unknown-linux-gnu
+          rustup target add --toolchain stable-x86_64-pc-windows-msvc x86_64-unknown-linux-gnu
           cargo +stable-x86_64-pc-windows-msvc check --locked -p irui-backend-os --features gtk --target x86_64-unknown-linux-gnu --all-targets
       - name: Type-check the UIKit host for iOS
         run: |
-          rustup target add aarch64-apple-ios
+          rustup target add --toolchain stable-x86_64-pc-windows-msvc aarch64-apple-ios
           cargo +stable-x86_64-pc-windows-msvc check --locked -p irui-backend-os --features uikit --target aarch64-apple-ios --all-targets
       - run: python scripts/check.py --separate-gpu-job
 
@@ -44,8 +44,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      # Native widget creation is main-thread-affine; serialize tests.
-      - run: cargo test --locked -p irui-backend-os --features appkit -- --test-threads=1
+      - run: cargo test --locked -p irui-backend-os --features appkit
 
   gtk-runtime:
     name: GTK host tests (Linux)
@@ -56,8 +55,7 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-4-dev xvfb
-      # Native widget creation is main-thread-affine; serialize tests.
-      - run: xvfb-run -a cargo test --locked -p irui-backend-os --features gtk -- --test-threads=1
+      - run: xvfb-run -a cargo test --locked -p irui-backend-os --features gtk
 
   gpu:
     name: Windows GPU tests (Server 2022)
