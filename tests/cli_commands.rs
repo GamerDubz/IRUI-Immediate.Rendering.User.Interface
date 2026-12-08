@@ -213,6 +213,14 @@ fn replay_bounds_input_and_never_overwrites_a_file() {
             "invalid replay event 2",
         ),
         (
+            r#"[{"click":[399.999999,0]}]"#.into(),
+            "invalid replay event 1",
+        ),
+        (
+            r#"[{"click":[0,299.999999]}]"#.into(),
+            "invalid replay event 1",
+        ),
+        (
             json!(vec![json!({"key":"Space"}); 257]).to_string(),
             "256 events",
         ),

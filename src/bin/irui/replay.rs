@@ -40,11 +40,17 @@ fn event(input: &Value, width: u32, height: u32) -> Option<FrameInput> {
             return None;
         };
         let (x, y) = (x.as_f64()?, y.as_f64()?);
-        if !(0.0..f64::from(width)).contains(&x) || !(0.0..f64::from(height)).contains(&y) {
+        let point = Point::new(x as f32, y as f32);
+        // Check the upper bounds after rounding to the coordinates IRUI uses.
+        if x < 0.0
+            || y < 0.0
+            || f64::from(point.x) >= f64::from(width)
+            || f64::from(point.y) >= f64::from(height)
+        {
             return None;
         }
         return Some(FrameInput {
-            mouse: Some(Point::new(x as f32, y as f32)),
+            mouse: Some(point),
             click_edge: true,
             mouse_down: true,
             ..FrameInput::default()
