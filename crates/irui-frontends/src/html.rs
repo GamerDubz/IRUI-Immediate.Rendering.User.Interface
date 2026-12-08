@@ -8,7 +8,8 @@
 //! containers, button, input (text + checkbox), img, h1–h6, br, hr, text
 //! with entities, and inline `style` for width, height, background,
 //! color, flex-direction, gap, padding, margin, font-size. `<style>`
-//! blocks add rules with tag/class/id/universal simple selectors,
+//! blocks (and `<link rel="stylesheet">` via an app-supplied loader on
+//! [`HtmlState`]) add rules with tag/class/id/universal simple selectors,
 //! descendant and child combinators, `(ids, classes, tags)` specificity
 //! cascade into inline precedence, and inherited color/font-size.
 //! Unknown tags render as transparent containers over their children.
@@ -364,6 +365,8 @@ enum Combinator {
     Root,
     Descendant,
     Child,
+    AdjacentSibling,
+    GeneralSibling,
 }
 
 /// A complex selector: parts left-to-right, each (combinator-to-left,
@@ -394,6 +397,8 @@ struct CssRule {
     selector: ComplexSelector,
     /// `(property, value)` pairs in source order, property lowercased.
     decls: Vec<(String, String)>,
+    /// `@media` conditions this rule is gated on, if any.
+    media: Option<MediaQuery>,
 }
 
 fn parse_simple_selector(raw: &str) -> Option<Vec<SimpleSelector>> {
@@ -433,22 +438,44 @@ fn parse_simple_selector(raw: &str) -> Option<Vec<SimpleSelector>> {
 /// Parse one complex selector (`div .hot > span`); `None` if any part
 /// is empty or not a supported simple selector.
 fn parse_selector(raw: &str) -> Option<ComplexSelector> {
-    let mut parts = Vec::new();
-    for (segment_index, segment) in raw.split('>').enumerate() {
-        let simples: Vec<&str> = segment.split_whitespace().collect();
-        if simples.is_empty() {
-            return None;
-        }
-        for (index, simple) in simples.iter().enumerate() {
-            let combinator = if segment_index == 0 && index == 0 {
-                Combinator::Root
-            } else if index == 0 {
-                Combinator::Child
+    // Tokenize by isolating combinator characters, then walk
+    // simple/combinator alternation (adjacent simples = descendant).
+    let spaced: String = raw
+        .chars()
+        .flat_map(|c| {
+            if matches!(c, '>' | '+' | '~') {
+                format!(" {c} ").chars().collect::<Vec<_>>()
             } else {
-                Combinator::Descendant
-            };
-            parts.push((combinator, parse_simple_selector(simple)?));
+                vec![c]
+            }
+        })
+        .collect();
+    let mut parts = Vec::new();
+    let mut pending: Option<Combinator> = None;
+    for token in spaced.split_whitespace() {
+        match token {
+            ">" | "+" | "~" => {
+                if parts.is_empty() || pending.is_some() {
+                    return None;
+                }
+                pending = Some(match token {
+                    ">" => Combinator::Child,
+                    "+" => Combinator::AdjacentSibling,
+                    _ => Combinator::GeneralSibling,
+                });
+            }
+            simple => {
+                let combinator = pending.take().unwrap_or(if parts.is_empty() {
+                    Combinator::Root
+                } else {
+                    Combinator::Descendant
+                });
+                parts.push((combinator, parse_simple_selector(simple)?));
+            }
         }
+    }
+    if pending.is_some() || parts.is_empty() {
+        return None;
     }
     Some(ComplexSelector { parts })
 }
@@ -472,9 +499,66 @@ fn valid_selector_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Width conditions from an `@media` query. Neither bound present
+/// never happens (parsing requires at least one feature).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MediaQuery {
+    min_width: Option<f32>,
+    max_width: Option<f32>,
+}
+
+impl MediaQuery {
+    fn matches(&self, width: Option<f32>) -> bool {
+        match width {
+            None => self.min_width.is_none() && self.max_width.is_none(),
+            Some(w) => {
+                self.min_width.is_none_or(|min| w >= min)
+                    && self.max_width.is_none_or(|max| w <= max)
+            }
+        }
+    }
+
+    fn merged(self, other: MediaQuery) -> MediaQuery {
+        MediaQuery {
+            min_width: [self.min_width, other.min_width]
+                .into_iter()
+                .flatten()
+                .reduce(f32::max),
+            max_width: [self.max_width, other.max_width]
+                .into_iter()
+                .flatten()
+                .reduce(f32::min),
+        }
+    }
+}
+
+/// Parse `(min-width: Npx) and (max-width: Mpx)` conjunctions.
+/// Any unsupported feature or malformed part rejects the whole query.
+fn parse_media_query(raw: &str) -> Option<MediaQuery> {
+    let lowered = raw.trim().to_ascii_lowercase();
+    if lowered.is_empty() {
+        return None;
+    }
+    let mut query = MediaQuery {
+        min_width: None,
+        max_width: None,
+    };
+    for feature in lowered.split(" and ") {
+        let inner = feature.trim().strip_prefix('(')?.strip_suffix(')')?;
+        let (name, value) = inner.split_once(':')?;
+        let px = parse_length(value)?;
+        match name.trim() {
+            "min-width" => query.min_width = Some(px),
+            "max-width" => query.max_width = Some(px),
+            _ => return None,
+        }
+    }
+    (query.min_width.is_some() || query.max_width.is_some()).then_some(query)
+}
+
 /// Parse a stylesheet body (`selector { decls }` rules, comma-separated
-/// selector lists). Combinators, pseudo-classes, and nested blocks are
-/// unsupported and their rules are skipped.
+/// selector lists, `@media` blocks nested to any depth). Unsupported
+/// at-rules and malformed rules are skipped.
 fn parse_css(css: &str) -> Vec<CssRule> {
     // Strip /* ... */ comments.
     let mut stripped = String::with_capacity(css.len());
@@ -490,32 +574,76 @@ fn parse_css(css: &str) -> Vec<CssRule> {
         }
     }
     stripped.push_str(rest);
-
     let mut rules = Vec::new();
-    for chunk in stripped.split('}') {
-        let Some((selectors, body)) = chunk.split_once('{') else {
-            continue;
-        };
-        let decls = parse_decls(body);
-        for raw in selectors.split(',') {
-            if let Some(selector) = parse_selector(raw.trim()) {
-                rules.push(CssRule {
-                    selector,
-                    decls: decls.clone(),
-                });
-            }
-        }
-    }
+    parse_css_block(&stripped, None, &mut rules);
     rules
 }
 
-fn collect_stylesheets(nodes: &[HtmlNode], out: &mut Vec<CssRule>) {
+fn parse_css_block(css: &str, media: Option<MediaQuery>, out: &mut Vec<CssRule>) {
+    let mut rest = css;
+    while let Some(open) = rest.find('{') {
+        let prelude = rest[..open].trim();
+        // Find the matching close brace (media blocks nest rules).
+        let mut depth = 0i32;
+        let mut close = None;
+        for (i, b) in rest.bytes().enumerate().skip(open) {
+            match b {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else { return };
+        let body = &rest[open + 1..close];
+        if prelude.to_ascii_lowercase().starts_with("@media") {
+            let query_text = prelude[prelude.find('@').map(|i| i + 1).unwrap_or(0)..]
+                .trim_start_matches("media")
+                .trim();
+            if let Some(query) = parse_media_query(query_text) {
+                let merged = Some(match media {
+                    Some(parent) => parent.merged(query),
+                    None => query,
+                });
+                parse_css_block(body, merged, out);
+            }
+        } else if !prelude.starts_with('@') {
+            let decls = parse_decls(body);
+            for raw in prelude.split(',') {
+                if let Some(selector) = parse_selector(raw.trim()) {
+                    out.push(CssRule {
+                        selector,
+                        decls: decls.clone(),
+                        media,
+                    });
+                }
+            }
+        }
+        rest = &rest[close + 1..];
+    }
+}
+
+fn collect_stylesheets(nodes: &[HtmlNode], out: &mut Vec<CssRule>, state: &mut HtmlState) {
     for node in nodes {
         if let HtmlNode::Element(element) = node {
             if element.tag == "style" {
                 out.extend(parse_css(&element.text_content()));
+            } else if element.tag == "link"
+                && element.attr("rel").is_some_and(|rel| {
+                    rel.split_whitespace()
+                        .any(|t| t.eq_ignore_ascii_case("stylesheet"))
+                })
+            {
+                if let Some(href) = element.attr("href") {
+                    out.extend(state.load_stylesheet(href));
+                }
             }
-            collect_stylesheets(&element.children, out);
+            collect_stylesheets(&element.children, out, state);
         }
     }
 }
@@ -536,6 +664,7 @@ fn matches_from(
     index: usize,
     element: &Element,
     ancestors: &[&Element],
+    prev_siblings: &[&Element],
 ) -> bool {
     if !parts[index]
         .1
@@ -549,23 +678,47 @@ fn matches_from(
     }
     match parts[index].0 {
         Combinator::Child => ancestors.last().is_some_and(|parent| {
-            matches_from(parts, index - 1, parent, &ancestors[..ancestors.len() - 1])
+            matches_from(
+                parts,
+                index - 1,
+                parent,
+                &ancestors[..ancestors.len() - 1],
+                &[],
+            )
         }),
         Combinator::Descendant => ancestors
             .iter()
             .enumerate()
             .rev()
-            .any(|(i, ancestor)| matches_from(parts, index - 1, ancestor, &ancestors[..i])),
+            .any(|(i, ancestor)| matches_from(parts, index - 1, ancestor, &ancestors[..i], &[])),
+        Combinator::AdjacentSibling => prev_siblings.last().is_some_and(|sibling| {
+            matches_from(
+                parts,
+                index - 1,
+                sibling,
+                ancestors,
+                &prev_siblings[..prev_siblings.len() - 1],
+            )
+        }),
+        Combinator::GeneralSibling => prev_siblings.iter().enumerate().rev().any(|(i, sibling)| {
+            matches_from(parts, index - 1, sibling, ancestors, &prev_siblings[..i])
+        }),
         Combinator::Root => true,
     }
 }
 
-fn selector_matches(selector: &ComplexSelector, element: &Element, ancestors: &[&Element]) -> bool {
+fn selector_matches(
+    selector: &ComplexSelector,
+    element: &Element,
+    ancestors: &[&Element],
+    prev_siblings: &[&Element],
+) -> bool {
     matches_from(
         &selector.parts,
         selector.parts.len() - 1,
         element,
         ancestors,
+        prev_siblings,
     )
 }
 
@@ -621,13 +774,18 @@ fn style_from(
     element: &Element,
     rules: &[CssRule],
     ancestors: &[&Element],
+    prev_siblings: &[&Element],
     parent_style: &Style,
+    media_width: Option<f32>,
 ) -> Style {
     let mut style = Style::default();
     let mut matching: Vec<(u32, u32, u32, usize)> = rules
         .iter()
         .enumerate()
-        .filter(|(_, rule)| selector_matches(&rule.selector, element, ancestors))
+        .filter(|(_, rule)| {
+            rule.media.is_none_or(|m| m.matches(media_width))
+                && selector_matches(&rule.selector, element, ancestors, prev_siblings)
+        })
         .map(|(index, rule)| {
             let (ids, classes, tags) = rule.selector.specificity();
             (ids, classes, tags, index)
@@ -654,13 +812,18 @@ fn style_from(
     style
 }
 
+type StylesheetLoader = Box<dyn Fn(&str) -> Option<String>>;
+
 /// Interactive state owned by the app across frames, keyed by structural
 /// path (`"0/2"` = third child of the first root node).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct HtmlState {
     inputs: FastMap<String, String>,
     checks: FastMap<String, bool>,
     clicks: Vec<String>,
+    stylesheet_loader: Option<StylesheetLoader>,
+    sheet_cache: FastMap<String, Vec<CssRule>>,
+    media_width: Option<f32>,
 }
 
 impl HtmlState {
@@ -671,13 +834,50 @@ impl HtmlState {
     /// Render the tree into `ui`. Button activations from this frame are
     /// collected; read them with [`take_clicks`](HtmlState::take_clicks)
     /// after the frame.
+    /// Install the external-stylesheet loader: given an `href` from
+    /// `<link rel="stylesheet">`, return the CSS text (or `None` to
+    /// skip). Results are parsed once and cached per href; the frontend
+    /// itself performs no IO.
+    pub fn set_stylesheet_loader(&mut self, loader: impl Fn(&str) -> Option<String> + 'static) {
+        self.stylesheet_loader = Some(Box::new(loader));
+    }
+
+    /// Drop cached external stylesheets (next render re-loads them).
+    pub fn clear_stylesheet_cache(&mut self) {
+        self.sheet_cache.clear();
+    }
+
+    /// Set the viewport width `@media` width queries evaluate against
+    /// (`None` = unknown: width features never match).
+    pub fn set_media_width(&mut self, width: Option<f32>) {
+        self.media_width = width;
+    }
+
+    fn load_stylesheet(&mut self, href: &str) -> Vec<CssRule> {
+        if let Some(cached) = self.sheet_cache.get(href) {
+            return cached.clone();
+        }
+        let rules = self
+            .stylesheet_loader
+            .as_ref()
+            .and_then(|load| load(href))
+            .map(|css| parse_css(&css))
+            .unwrap_or_default();
+        self.sheet_cache.insert(href.to_owned(), rules.clone());
+        rules
+    }
+
     pub fn render<M>(&mut self, ui: &mut Ui<'_, M>, nodes: &[HtmlNode]) {
         self.clicks.clear();
         let mut rules = Vec::new();
-        collect_stylesheets(nodes, &mut rules);
-        let root_style = Style::default();
-        let mut ancestors = Vec::new();
-        render_nodes(ui, self, nodes, "", &rules, &mut ancestors, &root_style);
+        collect_stylesheets(nodes, &mut rules, self);
+        let mut ctx = RenderCtx {
+            rules: &rules,
+            ancestors: Vec::new(),
+            parent_style: Style::default(),
+            media_width: self.media_width,
+        };
+        render_nodes(ui, self, nodes, "", &mut ctx);
     }
 
     pub fn take_clicks(&mut self) -> Vec<String> {
@@ -694,18 +894,27 @@ impl HtmlState {
     }
 }
 
+struct RenderCtx<'a> {
+    rules: &'a [CssRule],
+    ancestors: Vec<&'a Element>,
+    parent_style: Style,
+    media_width: Option<f32>,
+}
+
 fn render_nodes<'a, M>(
     ui: &mut Ui<'_, M>,
     state: &mut HtmlState,
     nodes: &'a [HtmlNode],
     prefix: &str,
-    rules: &[CssRule],
-    ancestors: &mut Vec<&'a Element>,
-    parent_style: &Style,
+    ctx: &mut RenderCtx<'a>,
 ) {
+    let mut prev_siblings: Vec<&'a Element> = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         let path = format!("{prefix}/{index}");
-        render_node(ui, state, node, &path, rules, ancestors, parent_style);
+        render_node(ui, state, node, &path, ctx, &prev_siblings);
+        if let HtmlNode::Element(element) = node {
+            prev_siblings.push(element);
+        }
     }
 }
 
@@ -714,22 +923,19 @@ fn render_node<'a, M>(
     state: &mut HtmlState,
     node: &'a HtmlNode,
     path: &str,
-    rules: &[CssRule],
-    ancestors: &mut Vec<&'a Element>,
-    parent_style: &Style,
+    ctx: &mut RenderCtx<'a>,
+    prev_siblings: &[&'a Element],
 ) {
     match node {
         HtmlNode::Text(text) => {
             let style = Style {
-                fg: parent_style.fg,
-                font_size: parent_style.font_size,
+                fg: ctx.parent_style.fg,
+                font_size: ctx.parent_style.font_size,
                 ..Style::default()
             };
             ui.label_styled(text, style);
         }
-        HtmlNode::Element(element) => {
-            render_element(ui, state, element, path, rules, ancestors, parent_style)
-        }
+        HtmlNode::Element(element) => render_element(ui, state, element, path, ctx, prev_siblings),
     }
 }
 
@@ -738,14 +944,20 @@ fn render_element<'a, M>(
     state: &mut HtmlState,
     element: &'a Element,
     path: &str,
-    rules: &[CssRule],
-    ancestors: &mut Vec<&'a Element>,
-    parent_style: &Style,
+    ctx: &mut RenderCtx<'a>,
+    prev_siblings: &[&'a Element],
 ) {
-    if element.tag == "style" {
+    if element.tag == "style" || element.tag == "link" {
         return;
     }
-    let style = style_from(element, rules, ancestors, parent_style);
+    let style = style_from(
+        element,
+        ctx.rules,
+        &ctx.ancestors,
+        prev_siblings,
+        &ctx.parent_style,
+        ctx.media_width,
+    );
     match element.tag.as_str() {
         "button" => {
             if ui.button_styled(&element.text_content(), style) {
@@ -785,11 +997,13 @@ fn render_element<'a, M>(
             ui.label_styled(&element.text_content(), style.font_size(size));
         }
         _ => {
-            ancestors.push(element);
-            ui.container(style.clone(), |ui| {
-                render_nodes(ui, state, &element.children, path, rules, ancestors, &style);
+            ctx.ancestors.push(element);
+            let saved = core::mem::replace(&mut ctx.parent_style, style.clone());
+            ui.container(style, |ui| {
+                render_nodes(ui, state, &element.children, path, ctx);
             });
-            ancestors.pop();
+            ctx.parent_style = saved;
+            ctx.ancestors.pop();
         }
     }
 }
@@ -1082,6 +1296,188 @@ mod tests {
         let host = host_of(&app, "t");
         assert_eq!(host.style.fg, Color::from_hex(0xff0000));
         assert_eq!(host.style.bg, Some(Color::from_hex(0x222222)));
+    }
+
+    fn harness_with_loader(
+        html: &str,
+        sheets: &[(&str, &str)],
+        calls: std::rc::Rc<std::cell::Cell<usize>>,
+    ) -> TestHarness<Page> {
+        let mut state = HtmlState::new();
+        let owned: Vec<(String, String)> = sheets
+            .iter()
+            .map(|(h, css)| (h.to_string(), css.to_string()))
+            .collect();
+        state.set_stylesheet_loader(move |href| {
+            calls.set(calls.get() + 1);
+            owned
+                .iter()
+                .find(|(h, _)| h == href)
+                .map(|(_, css)| css.clone())
+        });
+        TestHarness::<Page>::new(
+            Model {
+                state,
+                nodes: parse(html).unwrap(),
+            },
+            Size::new(320.0, 200.0),
+        )
+    }
+
+    #[test]
+    fn external_stylesheet_loads_cascades_and_caches() {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let mut app = harness_with_loader(
+            r#"<link rel="stylesheet" href="a.css"><style>div { background: #00ff00; }</style><div>x</div>"#,
+            &[("a.css", "div { color: #ff0000; }")],
+            calls.clone(),
+        );
+        let host = host_of(&app, "x");
+        assert_eq!(
+            host.style.fg,
+            Color::from_hex(0xff0000),
+            "linked sheet applied"
+        );
+        assert_eq!(
+            host.style.bg,
+            Some(Color::from_hex(0x00ff00)),
+            "style block applied too"
+        );
+        assert_eq!(calls.get(), 1, "loader called once");
+
+        app.frame(&FrameInput::default());
+        assert_eq!(calls.get(), 1, "second frame served from cache");
+
+        app.app.model.state.clear_stylesheet_cache();
+        app.frame(&FrameInput::default());
+        assert_eq!(calls.get(), 2, "cache clear reloads");
+    }
+
+    #[test]
+    fn non_stylesheet_links_and_missing_loader_are_ignored() {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let app = harness_with_loader(
+            r#"<link rel="icon" href="favicon.ico"><link rel="stylesheet" href="missing.css"><div>x</div>"#,
+            &[("other.css", "div { color: #ff0000; }")],
+            calls.clone(),
+        );
+        assert_eq!(
+            calls.get(),
+            1,
+            "only the stylesheet link reaches the loader"
+        );
+        assert_ne!(host_of(&app, "x").style.fg, Color::from_hex(0xff0000));
+
+        // No loader installed at all: link is skipped silently.
+        let plain = harness(r#"<link rel="stylesheet" href="a.css"><div>x</div>"#);
+        assert_ne!(host_of(&plain, "x").style.fg, Color::from_hex(0xff0000));
+    }
+
+    #[test]
+    fn sibling_combinators_match_by_element_order() {
+        let app = harness(
+            r#"<style>
+                 h1 + p { color: #ff0000; }
+                 h1 ~ span { color: #0000ff; }
+               </style>
+               <div><h1>title</h1>loose text<p>adjacent</p><p>later</p><span>anylater</span></div><p>orphan</p>"#,
+        );
+        assert_eq!(
+            node_with_text(&app, "adjacent").style.fg,
+            Color::from_hex(0xff0000),
+            "adjacent sibling (text node between does not break +)"
+        );
+        assert_ne!(
+            node_with_text(&app, "later").style.fg,
+            Color::from_hex(0xff0000),
+            "second p is not adjacent to h1"
+        );
+        assert_eq!(
+            node_with_text(&app, "anylater").style.fg,
+            Color::from_hex(0x0000ff),
+            "general sibling matches any later sibling"
+        );
+        assert_ne!(
+            node_with_text(&app, "orphan").style.fg,
+            Color::from_hex(0xff0000),
+            "no preceding h1 sibling at root level"
+        );
+        // Chained: h1 + p + span requires span immediately after that p.
+        let app = harness(
+            r#"<style>h1 + p + span { color: #00ff00; }</style><div><h1>t</h1><p>m</p><span>s</span><span>s2</span></div>"#,
+        );
+        assert_eq!(
+            node_with_text(&app, "s").style.fg,
+            Color::from_hex(0x00ff00)
+        );
+        assert_ne!(
+            node_with_text(&app, "s2").style.fg,
+            Color::from_hex(0x00ff00)
+        );
+    }
+
+    fn harness_at_width(html: &str, width: Option<f32>) -> TestHarness<Page> {
+        let mut state = HtmlState::new();
+        state.set_media_width(width);
+        TestHarness::<Page>::new(
+            Model {
+                state,
+                nodes: parse(html).unwrap(),
+            },
+            Size::new(320.0, 200.0),
+        )
+    }
+
+    #[test]
+    fn media_width_queries_gate_rules() {
+        let html = r#"<style>
+                       @media (min-width: 600px) { div { color: #ff0000; } }
+                       @media (min-width: 400px) and (max-width: 900px) { div { background: #00ff00; } }
+                       div { gap: 7px; }
+                     </style><div>x</div>"#;
+        let wide = harness_at_width(html, Some(800.0));
+        assert_eq!(
+            node_with_text(&wide, "x").style.fg,
+            Color::from_hex(0xff0000),
+            "min-width met"
+        );
+        assert_eq!(
+            host_of(&wide, "x").style.bg,
+            Some(Color::from_hex(0x00ff00)),
+            "range met"
+        );
+        assert_eq!(
+            host_of(&wide, "x").style.gap,
+            7.0,
+            "rule after media blocks still parsed"
+        );
+
+        let narrow = harness_at_width(html, Some(500.0));
+        assert_ne!(
+            node_with_text(&narrow, "x").style.fg,
+            Color::from_hex(0xff0000),
+            "min-width unmet"
+        );
+        assert_eq!(
+            host_of(&narrow, "x").style.bg,
+            Some(Color::from_hex(0x00ff00)),
+            "range still met"
+        );
+
+        let huge = harness_at_width(html, Some(1200.0));
+        assert_eq!(host_of(&huge, "x").style.bg, None, "range exceeded");
+
+        let unknown = harness_at_width(html, None);
+        assert_ne!(
+            node_with_text(&unknown, "x").style.fg,
+            Color::from_hex(0xff0000),
+            "unknown width never matches a width feature"
+        );
+        assert_eq!(
+            host_of(&unknown, "x").style.gap,
+            7.0,
+            "unconditional rules still apply"
+        );
     }
 
     #[test]

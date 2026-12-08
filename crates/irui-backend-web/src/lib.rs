@@ -5,13 +5,16 @@
 //! retained tree and replays them onto its own node map. Producer
 //! side is `App::arena_snapshot()` (front-ends) over core-owned
 //! `NodeSnapshot`s; this crate diffs snapshots, encodes patches to a
-//! versioned binary wire format, and applies them. Transport
-//! (WebSocket/DOM) is Phase 3 — this slice proves the protocol and
-//! the `no_std` build (`irui-core` with default features off).
+//! versioned binary wire format, and applies them. The consumer side
+//! ([`liveview::LiveView`]) decodes patches and projects the tree to
+//! HTML; real transport (WebSocket/event handling) belongs to the
+//! embedding app. The `no_std` build stays pure (`irui-core` with
+//! default features off).
 //!
-//! Wire format v1 (all integers little-endian, IEEE floats in little-endian order):
+//! Wire format v2 (all integers little-endian, IEEE floats in little-endian order):
 //! ```text
-//! magic "IRUI" | version u8 = 1 | flags u8 (bit0: viewport present)
+//! magic "IRUI" | version u8 = 2 | flags u8 (bit0: viewport present, bit1: sequence present)
+//! [sequence: u64 LE]
 //! [viewport: w f32, h f32]
 //! damage:  uvarint count, then count × (x, y, w, h) f32
 //! removes: uvarint count, then count × u64 id
@@ -34,6 +37,8 @@
 
 extern crate alloc;
 
+pub mod liveview;
+
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -44,6 +49,9 @@ use irui_core::tree::{Kind, NodeSnapshot};
 /// One frame's worth of arena changes plus repaint damage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Patch {
+    /// Monotonic sequence number for gap/replay detection (wire v2);
+    /// `None` on unsequenced (v1) patches.
+    pub seq: Option<u64>,
     pub viewport: Option<(f32, f32)>,
     pub damage: Vec<Rect>,
     pub removes: Vec<u64>,
@@ -53,6 +61,12 @@ pub struct Patch {
 impl Patch {
     pub fn is_empty(&self) -> bool {
         self.removes.is_empty() && self.upserts.is_empty()
+    }
+
+    /// Attach a sequence number (see `liveview::LiveView` gap detection).
+    pub fn with_seq(mut self, seq: u64) -> Self {
+        self.seq = Some(seq);
+        self
     }
 }
 
@@ -94,6 +108,7 @@ pub fn diff(old: &[NodeSnapshot], new: &[NodeSnapshot], viewport: (f32, f32)) ->
         }
     }
     Patch {
+        seq: None,
         viewport: Some(viewport),
         damage,
         removes,
@@ -118,8 +133,9 @@ pub fn to_state(snapshot: &[NodeSnapshot]) -> BTreeMap<u64, NodeSnapshot> {
 
 // ---------------------------------------------------------------- wire format
 
-/// Wire version emitted by [`encode`].
-pub const WIRE_VERSION: u8 = 1;
+/// Wire version emitted by [`encode`]. Version 1 (no sequence field)
+/// still decodes, yielding `seq: None`.
+pub const WIRE_VERSION: u8 = 2;
 const MAGIC: &[u8; 4] = b"IRUI";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +164,13 @@ impl Patch {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.push(WIRE_VERSION);
-        out.push(if self.viewport.is_some() { 1 } else { 0 });
+        out.push(
+            (if self.viewport.is_some() { 1 } else { 0 })
+                | (if self.seq.is_some() { 2 } else { 0 }),
+        );
+        if let Some(seq) = self.seq {
+            out.extend_from_slice(&seq.to_le_bytes());
+        }
         if let Some((w, h)) = self.viewport {
             put_f32(&mut out, w);
             put_f32(&mut out, h);
@@ -174,10 +196,15 @@ impl Patch {
             return Err(DecodeError::BadMagic);
         }
         let version = c.byte()?;
-        if version != WIRE_VERSION {
+        if version != 1 && version != WIRE_VERSION {
             return Err(DecodeError::UnsupportedVersion(version));
         }
         let flags = c.byte()?;
+        let seq = if version == WIRE_VERSION && flags & 2 != 0 {
+            Some(c.u64()?)
+        } else {
+            None
+        };
         let viewport = if flags & 1 != 0 {
             Some((c.f32()?, c.f32()?))
         } else {
@@ -199,6 +226,7 @@ impl Patch {
             return Err(DecodeError::InvalidData("trailing bytes"));
         }
         Ok(Self {
+            seq,
             viewport,
             damage,
             removes,
@@ -236,7 +264,7 @@ fn kind_from_wire(b: u8) -> Result<Kind, DecodeError> {
     })
 }
 
-fn put_uvarint(out: &mut Vec<u8>, mut v: u64) {
+pub(crate) fn put_uvarint(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let mut b = (v & 0x7f) as u8;
         v >>= 7;
@@ -338,18 +366,18 @@ fn put_node(out: &mut Vec<u8>, n: &NodeSnapshot) {
     put_style(out, &n.style);
 }
 
-struct Cursor<'a> {
+pub(crate) struct Cursor<'a> {
     bytes: &'a [u8],
-    pos: usize,
+    pub(crate) pos: usize,
 }
 
 impl Cursor<'_> {
-    fn byte(&mut self) -> Result<u8, DecodeError> {
+    pub(crate) fn byte(&mut self) -> Result<u8, DecodeError> {
         let b = *self.bytes.get(self.pos).ok_or(DecodeError::Truncated)?;
         self.pos += 1;
         Ok(b)
     }
-    fn bytes(&mut self, n: usize) -> Result<&[u8], DecodeError> {
+    pub(crate) fn bytes(&mut self, n: usize) -> Result<&[u8], DecodeError> {
         let end = self.pos.checked_add(n).ok_or(DecodeError::Truncated)?;
         let s = self
             .bytes
@@ -358,13 +386,13 @@ impl Cursor<'_> {
         self.pos = end;
         Ok(s)
     }
-    fn u64(&mut self) -> Result<u64, DecodeError> {
+    pub(crate) fn u64(&mut self) -> Result<u64, DecodeError> {
         Ok(u64::from_le_bytes(self.bytes(8)?.try_into().unwrap()))
     }
     fn f32(&mut self) -> Result<f32, DecodeError> {
         Ok(f32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
-    fn uvarint(&mut self) -> Result<u64, DecodeError> {
+    pub(crate) fn uvarint(&mut self) -> Result<u64, DecodeError> {
         let mut v: u64 = 0;
         let mut shift = 0u32;
         loop {
@@ -640,9 +668,28 @@ mod tests {
     }
 
     #[test]
+    fn wire_v2_sequence_round_trips_and_v1_still_decodes() {
+        let (old, new) = sample();
+        let p = diff(&old, &new, (300.0, 100.0)).with_seq(42);
+        let back = Patch::decode(&p.encode()).expect("decode own encoding");
+        assert_eq!(back, p);
+        assert_eq!(back.seq, Some(42));
+
+        // Hand-built v1 frame (no sequence field): empty patch.
+        let mut v1 = alloc::vec![];
+        v1.extend_from_slice(b"IRUI");
+        v1.push(1); // version 1
+        v1.push(0); // flags: no viewport, no sequence concept
+        v1.extend_from_slice(&[0, 0, 0]); // damage/removes/upserts counts
+        let decoded = Patch::decode(&v1).expect("v1 decodes");
+        assert_eq!(decoded.seq, None);
+        assert!(decoded.is_empty());
+    }
+
+    #[test]
     fn decode_rejects_garbage() {
         assert!(Patch::decode(b"nope").is_err());
-        assert!(Patch::decode(b"IRUI\x02\x00").is_err(), "future version");
+        assert!(Patch::decode(b"IRUI\x63\x00").is_err(), "future version");
         let (old, new) = sample();
         let mut bytes = diff(&old, &new, (300.0, 100.0)).encode();
         bytes.truncate(bytes.len() - 3);

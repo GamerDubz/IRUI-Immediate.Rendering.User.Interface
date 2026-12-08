@@ -1328,4 +1328,275 @@ mod tests {
             assert_eq!(&pixels, if items.is_empty() { &clear } else { &expected });
         }
     }
+
+    #[test]
+    fn xr_stereo_pair_translates_on_offscreen_gpu() {
+        // XR evaluation prototype (P3.6): per-eye translated copies of
+        // the same scene through the offscreen wgpu path. Skips without
+        // an adapter, like the other GPU tests.
+        let mut gpu = match WgpuRenderer::new_offscreen(200, 100) {
+            Ok(gpu) => gpu,
+            Err(err) if std::env::var_os("IRUI_REQUIRE_GPU").is_none() => {
+                eprintln!("Skipping XR stereo GPU test: {err}");
+                return;
+            }
+            Err(err) => panic!("GPU test requires an adapter: {err}"),
+        };
+        let interner = Interner::new();
+        let scene = [DisplayItem::Rect {
+            rect: Rect::new(90.0, 40.0, 20.0, 20.0),
+            color: Color::rgb(255, 0, 0),
+            radius: 0.0,
+            border: None,
+        }];
+        let mut red_span = |dx: f32| {
+            let items = translate_items(&scene, dx, 0.0);
+            gpu.draw(&[], &items, &interner);
+            let (_, _, pixels) = gpu.read_offscreen().unwrap();
+            // RGBA8 readback: red pixels on row 50, x = byte offset / 4.
+            (0..200)
+                .filter(|&x| {
+                    let at = (50 * 200 + x) * 4;
+                    pixels[at] > 250 && pixels[at + 1] < 6 && pixels[at + 2] < 6
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(red_span(-50.0), (40..60).collect::<Vec<_>>(), "left eye");
+        assert_eq!(red_span(50.0), (140..160).collect::<Vec<_>>(), "right eye");
+    }
+
+    /// P3.5 glyphon evaluation: same string through glyphon vs our
+    /// built-in bitmap text path, timed prepare+render on this adapter.
+    #[cfg(feature = "glyphon-eval")]
+    #[test]
+    fn glyphon_renders_sample_text_and_times_against_builtin_path() {
+        let mut gpu = match WgpuRenderer::new_offscreen(200, 24) {
+            Ok(gpu) => gpu,
+            Err(err) if std::env::var_os("IRUI_REQUIRE_GPU").is_none() => {
+                eprintln!("Skipping glyphon comparison: {err}");
+                return;
+            }
+            Err(err) => panic!("GPU test requires an adapter: {err}"),
+        };
+        let device = gpu.device().clone();
+        let queue = gpu.queue().clone();
+        const TEXT: &str = "Hello, World! 123";
+
+        // Glyphon path.
+        let cache = glyphon::Cache::new(&device);
+        let mut viewport = glyphon::Viewport::new(&device, &cache);
+        let mut atlas =
+            glyphon::TextAtlas::new(&device, &queue, &cache, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let mut renderer = glyphon::TextRenderer::new(
+            &mut atlas,
+            &device,
+            wgpu::MultisampleState::default(),
+            None,
+        );
+        let mut font_system = glyphon::FontSystem::new();
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut buffer = glyphon::Buffer::new(&mut font_system, glyphon::Metrics::new(14.0, 20.0));
+        buffer.set_size(Some(200.0), Some(24.0));
+        buffer.set_text(
+            TEXT,
+            &glyphon::Attrs::new(),
+            glyphon::Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(&mut font_system, false);
+        if buffer.layout_runs().count() == 0 {
+            eprintln!("glyphon: no system fonts found; skipping comparison");
+            return;
+        }
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 200,
+                height: 24,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        viewport.update(
+            &queue,
+            glyphon::Resolution {
+                width: 200,
+                height: 24,
+            },
+        );
+        let start = std::time::Instant::now();
+        renderer
+            .prepare(
+                &device,
+                &queue,
+                &mut font_system,
+                &mut atlas,
+                &viewport,
+                [glyphon::TextArea {
+                    buffer: &mut buffer,
+                    left: 0.0,
+                    top: 0.0,
+                    scale: 1.0,
+                    bounds: glyphon::TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: 200,
+                        bottom: 24,
+                    },
+                    default_color: glyphon::Color::rgb(255, 255, 255),
+                    custom_glyphs: &[],
+                }],
+                &mut swash_cache,
+            )
+            .expect("glyphon prepare");
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let renderer_ref = &renderer;
+            renderer_ref
+                .render(&atlas, &viewport, &mut pass)
+                .expect("glyphon render");
+        }
+        queue.submit(Some(encoder.finish()));
+        let glyphon_micros = start.elapsed().as_micros();
+        // Warm steady-state prepare (atlas/font caches hot).
+        let warm_start = std::time::Instant::now();
+        renderer
+            .prepare(
+                &device,
+                &queue,
+                &mut font_system,
+                &mut atlas,
+                &viewport,
+                [glyphon::TextArea {
+                    buffer: &mut buffer,
+                    left: 0.0,
+                    top: 0.0,
+                    scale: 1.0,
+                    bounds: glyphon::TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: 200,
+                        bottom: 24,
+                    },
+                    default_color: glyphon::Color::rgb(255, 255, 255),
+                    custom_glyphs: &[],
+                }],
+                &mut swash_cache,
+            )
+            .expect("glyphon warm prepare");
+        let glyphon_warm_micros = warm_start.elapsed().as_micros();
+
+        // Read the glyphon target back (same copy pattern as read_offscreen).
+        let row_pitch = (200u32 * 4).div_ceil(256) * 256;
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("glyphon-readback"),
+            size: (row_pitch * 24) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_pitch),
+                    rows_per_image: Some(24),
+                },
+            },
+            wgpu::Extent3d {
+                width: 200,
+                height: 24,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(enc.finish()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match rx.try_recv() {
+                Ok(Ok(())) => break,
+                Ok(Err(e)) => panic!("glyphon readback map failed: {e:?}"),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "glyphon readback timed out"
+                    );
+                    let _ = device.poll(wgpu::PollType::Poll);
+                    std::thread::yield_now();
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    panic!("readback channel closed")
+                }
+            }
+        }
+        let glyphon_pixels: Vec<u8> = {
+            let mapped = buf.slice(..).get_mapped_range().expect("readback mapping");
+            let mut out = Vec::with_capacity(200 * 24 * 4);
+            for row in mapped.chunks(row_pitch as usize) {
+                out.extend_from_slice(&row[..200 * 4]);
+            }
+            out
+        };
+        buf.unmap();
+        assert!(
+            glyphon_pixels
+                .chunks(4)
+                .any(|px| px[0] > 0 || px[1] > 0 || px[2] > 0),
+            "glyphon painted non-clear pixels"
+        );
+
+        // Our built-in bitmap path on the same adapter/texture size.
+        let mut interner = Interner::new();
+        let items = [DisplayItem::Text(TextItem {
+            origin: Point::new(0.0, 0.0),
+            text: interner.get_or_intern(TEXT),
+            size: 14.0,
+            color: Color::WHITE,
+        })];
+        let start = std::time::Instant::now();
+        gpu.draw(&[], &items, &interner);
+        let ours_micros = start.elapsed().as_micros();
+        let ours = gpu.read_offscreen().unwrap().2;
+        assert!(
+            ours.chunks(4).any(|px| px[0] > 0 || px[1] > 0 || px[2] > 0),
+            "builtin path painted non-clear pixels"
+        );
+        eprintln!(
+            "glyphon comparison: glyphon prepare+render={glyphon_micros}us warm_prepare={glyphon_warm_micros}us builtin draw={ours_micros}us (first frame incl. atlas cold start)"
+        );
+    }
 }

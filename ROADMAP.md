@@ -38,8 +38,10 @@ P3.1 established which hosts can live above the core.
 Project changed arena properties onto Win32, AppKit/UIKit, and GTK4
 controls. Keep each host behind its platform feature. Win32 projects controls
 and delivers activations, slider and text values, menu commands, and keyboard focus.
-The AppKit host type-checks for macOS in CI; its runtime is unexercised.
-The GTK host type-checks for Linux in CI; its runtime is unexercised.
+The AppKit host type-checks for macOS in CI and runs its tests on a
+macOS CI job; the GTK host likewise on a Linux (xvfb) CI job. Runtime
+on end-user machines and physical IME/assistive technology remain
+unverified.
 Both deliver native menu commands like Win32, compile-checked only.
 The UIKit host type-checks for iOS in CI (checkbox as UISwitch, no menu
 surface); its runtime is unexercised.
@@ -67,14 +69,18 @@ First slice: dependency-free HTML-subset parser + inline-style mapping
 into the arena (feature `html`); Stylo/Lightning CSS deferred with the
 evaluation recorded in PLAN.md. Stylesheet slice: `<style>` blocks with
 tag/class/id cascade into inline precedence; combinators, specificity,
-color/font-size inheritance, and compound selectors (`div.hot`, `.a.b`)
-landed next (no external sheets).
+color/font-size inheritance, compound selectors (`div.hot`, `.a.b`),
+and external sheets via an app loader hook landed next; sibling
+combinators (`+`, `~`) followed, then `@media` width queries.
 
 ### P3.5 — Constraint solver and embedded CAD/docking
 
 Evaluate kasuari alongside Taffy. Evaluate baseview when an embedding host
 requires it. Consider glyphon and etagere if measurements justify changing
-the current atlas. First slice: kasuari per-container constraint solver
+the current atlas. Measured: etagere packs +2.6% glyphs over the
+current shelf allocator on identical demand — not justified; glyphon
+measured (warm prepare ≈0.3–0.6 ms vs builtin first draw ≈1 ms, cold
+≈10 ms) — not adopted, duplicates the cosmic-text DynamicAtlas path. First slice: kasuari per-container constraint solver
 behind `kasuari-layout` (taffy precedence kept; built-in fallback for
 grid/margins) — the full facade suite passes under it alone.
 
@@ -94,7 +100,9 @@ diverges, consistent under step splitting; `Ui::motion` now steps with
 it at the same fixed 1/60 dt (measured agreement at steady rates).
 WGSL evaluation: the existing custom WGSL (1,671 B, 56 B/instance
 instanced SDF quads) now validates headlessly via naga in tests.
-XR evaluation remains open.
+XR evaluation: stereo-pair prototype over the offscreen seams
+(per-eye translated copies on CPU+GPU); session/pose/projection/3D path
+recorded as missing, no XR dependency adopted.
 
 ### Trigger-based work
 
@@ -105,7 +113,11 @@ XR evaluation remains open.
   `grapheme` feature (unicode-segmentation in `irui-layout`, trait over
   both editors, frontends dispatch opt-in, single-line Backspace pops
   whole clusters); facade suite gated under it.
-  LiveView transport and C/Lua FFI evaluations remain trigger-based.
+  LiveView DOM projection landed (consumer session over the wire
+  protocol projecting to HTML) plus client→server event encoding
+  (click/input/toggle/slider/key wire round-trip) and patch
+  sequencing (wire v2 sequence numbers, session gap/replay detection);
+  real transport and C/Lua FFI evaluations remain trigger-based.
 
 Candidate crates need a compatibility, maintenance, and license check
 against the target. Keep the built-in solver, bitmap font and CPU renderer

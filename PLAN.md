@@ -100,7 +100,15 @@ and inherited `color`/`font-size` from the parent's computed style —
 matching walks the ancestor chain threaded through render. Compound
 slice: `tag.class`, `.a.b`, `#id.class` parts (all simples must match
 the same element; specificity sums across the compound). External
-sheets and Stylo/Lightning CSS remain open.
+sheets slice: `<link rel="stylesheet" href>` resolved through an
+app-supplied loader closure on `HtmlState` (no IO in the frontend
+itself), parsed rules cached per href, document order preserved with
+`<style>` blocks. Sibling slice: adjacent `+` and general `~`
+combinators over element siblings (text nodes ignored, per CSS).
+`@media` slice: `(min-width)`/`(max-width)` queries (incl. `and`
+conjunctions and nesting) gated on an app-supplied viewport width on
+`HtmlState`; unknown width never matches a width feature.
+Stylo/Lightning CSS remain open.
 
 ### P3.5 — Constraint solver evaluation (first slice)
 
@@ -120,6 +128,33 @@ center/end/space-between justify, stretch, padding/gap) matched against
 built-in rects on canonical cases, plus the facade test suite run under
 `--features kasuari-layout` in `scripts/check.py`, plus the full gates.
 
+Atlas evaluation (slice): the dynamic glyph atlas (`glyph_atlas.rs`,
+shaped-text) packs with a single-shelf allocator. Measure it against
+etagere's skyline allocator on identical deterministic glyph demand
+(placed count + occupancy in the 1024×1024 atlas) behind an
+`etagere` feature; adoption only if packing measurably improves.
+baseview remains deferred until an embedding host requires it.
+
+Findings: on 4,000 deterministic glyphs (4–32×8–20px), shelf placed
+2,580 (730,449 px²) vs etagere 2,648 (749,280 px²) — +2.6%, not worth
+replacing the shelf+repack logic.
+
+Glyphon evaluation (slice): glyphon 0.12 (wgpu 30, cosmic-text 0.19 —
+both already our pins) replaces atlas+text batching wholesale. Prototype
+behind `glyphon-eval`: render the sample string through glyphon and
+through our DynamicAtlas path into offscreen targets, compare
+prepare+render wall time and correctness (non-clear pixels). Adoption
+only if glyphon is faster or materially simpler at equal quality;
+system-font availability is the known environment dependency.
+
+Findings (this host): glyphon renders correctly offscreen; cold
+prepare+render ≈10 ms (font-system load + atlas upload), warm
+prepare ≈0.3–0.6 ms vs builtin-path first draw ≈1.0–1.2 ms —
+steady-state comparable, cold start worse. Glyphon's shaping quality is the same
+cosmic-text our shaped-text DynamicAtlas already uses, so adoption
+would duplicate that path for no measured gain. Not adopted;
+revisit if DynamicAtlas maintenance exceeds glyphon's.
+
 ### P3.6 — Shader/XR engine (first slice: OKLCH tokens)
 
 Scope: evaluate OKLCH color tokens against the existing conversions
@@ -135,6 +170,22 @@ surface yet and remains unevaluated until one exists.
 Verification: round-trip and CSS-reference-value tests in `geom.rs`
 (red/blue spec anchors, achromatic hue, hue wrap, alpha, parse rejects),
 plus the full `check.py` gates.
+
+### P3.6 — XR evaluation (slice 5)
+
+Scope: assess XR against the existing seams. Present today: offscreen
+wgpu rendering with readback (`WgpuRenderer::new_offscreen`), and the
+same scene driving CPU/GPU. Prototype: per-eye translated scene copies
+(`translate_items` in core) rendered as a stereo pair on both paths —
+proving eye-image production from the current pipeline. Missing for
+real XR, recorded not built: OpenXR session/swapchain ownership, pose
+input, per-eye perspective projection (the current WGSL is 2D
+clip-space from rects; a 3D path is a new shader/backend), and
+compositor/distortion. No XR dependency is adopted by this slice.
+
+Verification: core stereo-pair test (disparity between translated
+copies) in the main gates; GPU pair test in the renderer stage (skips
+without an adapter, as existing GPU tests do).
 
 ### P3.6 — WGSL evaluation (slice 4)
 
@@ -210,6 +261,31 @@ Backspace pops the trailing grapheme cluster instead of one char.
 Verification: layout tests on combining sequences, regional-indicator
 flags, ZWJ emoji, and CRLF for both editors; facade suite under
 `--features grapheme` in `scripts/check.py`; full gates.
+
+### Trigger-based — LiveView DOM projection (first slice)
+
+Scope: complete the remote-UI loop in `irui-backend-web` — a
+consumer-side `LiveView` session that decodes wire patches, applies
+them to its node map, and projects the tree to HTML (kind→tag mapping,
+absolute-position inline styles, escaped text/attributes, sibling
+ordering). This is the concrete use case the trigger waited for:
+server diff → encode → client apply → DOM/HTML. Real WebSocket/DOM
+transport stays with the embedding app; FFI evaluation remains open.
+
+Verification: round-trip tests (diff→wire→LiveView→HTML contents,
+escaping of hostile text, checkbox/slider attributes, garbage wire
+rejected with state untouched) plus wasm/thumb `no_std` checks and the
+full `check.py` gates. Runtime-evidence slice: macOS CI job runs the
+AppKit host tests and a Linux job (xvfb + libgtk-4-dev) runs the GTK
+tests, converting compile-only verification into runtime evidence;
+iOS tests still need a simulator harness and stay compile-checked.
+Event slice: client→server `ClientEvent`s
+(click, text input value, checkbox toggle, slider value, discrete
+keys) with their own versioned wire format and round-trip/garbage
+tests — the inbound half of the LiveView loop. Sequencing slice: wire
+v2 adds an optional per-patch sequence number (v1 still decodes,
+unsequenced); the `LiveView` session enforces monotonic application —
+gaps and replays are errors leaving state untouched.
 
 ## Milestones
 
