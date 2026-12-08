@@ -16,6 +16,8 @@ rope = ["irui-layout/rope"]
 taffy-layout = ["irui-layout/taffy-layout"]
 # Persistent-arena scene build in the frame pipeline (ui.rs cfg).
 persistent-arena = ["irui-core/persistent-arena"]
+# HTML-subset frontend over Ui (html.rs): parse + render into the arena.
+html = []
 
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.1.0" }

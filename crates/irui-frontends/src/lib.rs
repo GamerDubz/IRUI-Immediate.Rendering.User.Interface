@@ -13,6 +13,8 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod extend;
+#[cfg(feature = "html")]
+pub mod html;
 #[cfg(feature = "ui-events")]
 pub mod input;
 pub mod ui;

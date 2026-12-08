@@ -48,6 +48,27 @@ queue bounds and wrap-around, exact budget bytes), plus
 (the same gate CI runs). P3.2 above stays open until its runtime and
 physical-input checks pass on their own platforms.
 
+### P3.4 — HTML and CSS frontend (first slice)
+
+Evaluation: Stylo carries Servo's full style-cascade/DOM machinery and
+Lightning CSS targets stylesheet compilation to CSS output; neither
+projects onto our arena without a DOM layer in between. Deferred until a
+concrete need justifies it — the entry point below covers the archetype
+with zero new dependencies.
+
+Scope: feature `html` in `irui-frontends` — a dependency-free parser for
+an HTML subset (div/span/p/section…, button, input, img, headings, br/hr,
+text with entities) that renders the parse tree through the existing
+`Ui` widgets into the same arena, with inline `style` mapping for width,
+height, background, color, flex-direction, gap, padding, margin, and
+font-size. Interactive state (text inputs, checkboxes, button clicks by
+structural path) lives in an `HtmlState` the app owns across frames.
+
+Verification: unit tests over snapshots (kinds, styles, entities, parse
+errors, input persistence, click routing) plus the full `check.py`
+gates. CSS cascade, external stylesheets, and Stylo/Lightning CSS remain
+open evaluations.
+
 ## Milestones
 
 | Milestone | Completed work |
