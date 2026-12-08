@@ -36,6 +36,29 @@ jobs:
           cargo +stable-x86_64-pc-windows-msvc check --locked -p irui-backend-os --features uikit --target aarch64-apple-ios --all-targets
       - run: python scripts/check.py --separate-gpu-job
 
+  appkit-runtime:
+    name: AppKit host tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Native widget creation is main-thread-affine; serialize tests.
+      - run: cargo test --locked -p irui-backend-os --features appkit -- --test-threads=1
+
+  gtk-runtime:
+    name: GTK host tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-4-dev xvfb
+      # Native widget creation is main-thread-affine; serialize tests.
+      - run: xvfb-run -a cargo test --locked -p irui-backend-os --features gtk -- --test-threads=1
+
   gpu:
     name: Windows GPU tests (Server 2022)
     runs-on: windows-2022

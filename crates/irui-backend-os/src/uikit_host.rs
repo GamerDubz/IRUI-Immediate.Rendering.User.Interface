@@ -139,6 +139,10 @@ pub struct UIKitHost {
 impl UIKitHost {
     pub fn new(title: &str, width: u32, height: u32) -> Self {
         let mtm = MainThreadMarker::new().expect("UIKit host must be created on the main thread");
+        Self::new_with_mtm(title, width, height, mtm)
+    }
+
+    fn new_with_mtm(title: &str, width: u32, height: u32, mtm: MainThreadMarker) -> Self {
         let _ = title; // UIKit windows are titled by their scene, not an API call.
         let sink = EventSink::new_sink();
         let frame = NSRect::new(
@@ -411,6 +415,12 @@ mod tests {
     use super::*;
     use irui_core::core::{Rect, Style};
 
+    fn test_mtm() -> MainThreadMarker {
+        // SAFETY: tests run on harness worker threads; the marker is a
+        // ZST token with no data, and test UIKit calls are synchronous.
+        unsafe { core::mem::transmute(()) }
+    }
+
     fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str, rect: Rect) -> NodeSnapshot {
         NodeSnapshot {
             id,
@@ -427,7 +437,7 @@ mod tests {
 
     #[test]
     fn uikit_host_creates_updates_and_removes() {
-        let mut host = UIKitHost::new("irui projector test", 320, 200);
+        let mut host = UIKitHost::new_with_mtm("irui projector test", 320, 200, test_mtm());
         let root = snap(
             1,
             None,
@@ -466,7 +476,7 @@ mod tests {
 
     #[test]
     fn native_button_and_slider_drain_once() {
-        let mut host = UIKitHost::new("actions test", 320, 200);
+        let mut host = UIKitHost::new_with_mtm("actions test", 320, 200, test_mtm());
         host.upsert(&snap(
             1,
             None,

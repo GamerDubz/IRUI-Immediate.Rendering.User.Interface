@@ -137,8 +137,23 @@ baseview remains deferred until an embedding host requires it.
 
 Findings: on 4,000 deterministic glyphs (4–32×8–20px), shelf placed
 2,580 (730,449 px²) vs etagere 2,648 (749,280 px²) — +2.6%, not worth
-replacing the shelf+repack logic. glyphon (whole-text-renderer swap)
-stays deferred until shaping moves to cosmic-text by default.
+replacing the shelf+repack logic.
+
+Glyphon evaluation (slice): glyphon 0.12 (wgpu 30, cosmic-text 0.19 —
+both already our pins) replaces atlas+text batching wholesale. Prototype
+behind `glyphon-eval`: render the sample string through glyphon and
+through our DynamicAtlas path into offscreen targets, compare
+prepare+render wall time and correctness (non-clear pixels). Adoption
+only if glyphon is faster or materially simpler at equal quality;
+system-font availability is the known environment dependency.
+
+Findings (this host): glyphon renders correctly offscreen; cold
+prepare+render ≈10 ms (font-system load + atlas upload), warm
+prepare ≈0.3–0.6 ms vs builtin-path first draw ≈1.0–1.2 ms —
+steady-state comparable, cold start worse. Glyphon's shaping quality is the same
+cosmic-text our shaped-text DynamicAtlas already uses, so adoption
+would duplicate that path for no measured gain. Not adopted;
+revisit if DynamicAtlas maintenance exceeds glyphon's.
 
 ### P3.6 — Shader/XR engine (first slice: OKLCH tokens)
 
@@ -246,6 +261,31 @@ Backspace pops the trailing grapheme cluster instead of one char.
 Verification: layout tests on combining sequences, regional-indicator
 flags, ZWJ emoji, and CRLF for both editors; facade suite under
 `--features grapheme` in `scripts/check.py`; full gates.
+
+### Trigger-based — LiveView DOM projection (first slice)
+
+Scope: complete the remote-UI loop in `irui-backend-web` — a
+consumer-side `LiveView` session that decodes wire patches, applies
+them to its node map, and projects the tree to HTML (kind→tag mapping,
+absolute-position inline styles, escaped text/attributes, sibling
+ordering). This is the concrete use case the trigger waited for:
+server diff → encode → client apply → DOM/HTML. Real WebSocket/DOM
+transport stays with the embedding app; FFI evaluation remains open.
+
+Verification: round-trip tests (diff→wire→LiveView→HTML contents,
+escaping of hostile text, checkbox/slider attributes, garbage wire
+rejected with state untouched) plus wasm/thumb `no_std` checks and the
+full `check.py` gates. Runtime-evidence slice: macOS CI job runs the
+AppKit host tests and a Linux job (xvfb + libgtk-4-dev) runs the GTK
+tests, converting compile-only verification into runtime evidence;
+iOS tests still need a simulator harness and stay compile-checked.
+Event slice: client→server `ClientEvent`s
+(click, text input value, checkbox toggle, slider value, discrete
+keys) with their own versioned wire format and round-trip/garbage
+tests — the inbound half of the LiveView loop. Sequencing slice: wire
+v2 adds an optional per-patch sequence number (v1 still decodes,
+unsequenced); the `LiveView` session enforces monotonic application —
+gaps and replays are errors leaving state untouched.
 
 ## Milestones
 
