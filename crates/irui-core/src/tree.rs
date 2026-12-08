@@ -1234,9 +1234,8 @@ pub fn build_scene_ex(
     )
 }
 
-/// `build_scene_ex` with viewport culling: nodes whose rect misses
-/// `viewport` emit no items (children still recurse, so overflowing
-/// descendants can still paint). `Custom` nodes always emit.
+/// `build_scene_ex` with viewport culling for nodes confined to their
+/// layout rect. Children still recurse so overflowing descendants paint.
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene_ex_vp(
     arena: &Arena<Node>,
@@ -1443,10 +1442,10 @@ pub fn patch_scene_slots(
     Some(batches_valid)
 }
 
-/// Whether `node`'s own items should emit under `viewport` pruning.
-/// `Custom` paint may exceed the node rect, so it always emits.
+/// Text, slider thumbs and custom paint may extend beyond the layout rect.
 fn emit_visible(kind: Kind, rect: Rect, viewport: Option<Rect>) -> bool {
-    kind == Kind::Custom || viewport.is_none_or(|vp| !rect.intersect(vp).is_empty())
+    !matches!(kind, Kind::Container | Kind::Progress | Kind::Image)
+        || viewport.is_none_or(|vp| !rect.intersect(vp).is_empty())
 }
 
 #[inline]
@@ -2102,6 +2101,29 @@ mod tests {
             items.iter().any(|i| matches!(i, DisplayItem::Text(_))),
             "visible overflow descendant of pruned parent still emits"
         );
+    }
+
+    #[test]
+    fn viewport_pruning_preserves_ink_from_a_label_outside_its_rect() {
+        let mut arena = Arena::default();
+        let mut interner = Interner::new();
+        let mut label = Node::new(1, Kind::Label);
+        label.text = interner.get_or_intern("overflow");
+        let root = arena.alloc(label);
+        let rects = [(1, Rect::new(-8.0, 0.0, 0.0, 20.0))].into_iter().collect();
+        let mut items = Vec::new();
+        build_scene_ex_vp(
+            &arena,
+            root,
+            &rects,
+            &mut interner,
+            &mut TextCache::default(),
+            None,
+            &mut items,
+            None,
+            Rect::new(0.0, 0.0, 40.0, 20.0),
+        );
+        assert!(matches!(&items[..], [DisplayItem::Text(_)]));
     }
 
     #[test]

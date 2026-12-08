@@ -69,8 +69,10 @@ impl Spring {
             let v = decay * (v0 * cos - (a * wd + zeta * omega * b) * sin);
             (x, v)
         } else {
-            let s = omega * (zeta * zeta - 1.0).sqrt();
-            let (r1, r2) = (-zeta * omega + s, -zeta * omega - s);
+            let r2 = -omega * (zeta + (zeta * zeta - 1.0).sqrt());
+            // The product of the two roots is stiffness. This avoids
+            // cancellation of the slow root at high damping.
+            let r1 = self.stiffness / r2;
             let a1 = (v0 - r2 * a) / (r1 - r2);
             let a2 = a - a1;
             let (e1, e2) = ((r1 * dt).exp(), (r2 * dt).exp());
@@ -281,6 +283,20 @@ mod tests {
             "overdamped x={}",
             over.x
         );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn exact_step_preserves_the_slow_root_at_high_damping() {
+        let mut spring = Spring {
+            x: 0.0,
+            v: 0.0,
+            target: 1.0,
+            stiffness: 1.0,
+            damping: 1e16,
+        };
+        spring.step_exact(1e16);
+        assert!((spring.x - (1.0 - (-1.0f64).exp())).abs() < 1e-12);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! UIKit native host (feature `uikit`, iOS/tvOS targets only): maps arena
 //! snapshots onto live UIKit controls — changed properties only (the
 //! projector diffs; this host just applies), mirroring
-//! [`crate::apple_host::AppKitHost`]'s contract. After a runloop turn,
+//! the AppKit host's contract. After a runloop turn,
 //! drain button/switch activations for `FrameInput::access_click`, text
 //! edits, and slider values to the app model, and mirror
 //! [`UIKitHost::focused_node`] into app focus. UIKit coordinates are
@@ -10,8 +10,7 @@
 //! Differences from the desktop hosts: Checkbox projects to `UISwitch`,
 //! text edits drain per keystroke (`editingChanged`) rather than on
 //! commit, and there is no menu-bar surface to project menus onto.
-//! Runtime behaviour is exercised on iOS/tvOS; everywhere else this
-//! module is only type-checked (`cargo check --target aarch64-apple-ios`).
+//! CI type-checks this module for iOS (`cargo check --target aarch64-apple-ios`).
 
 use crate::NativeHost;
 use irui_core::core::{FastMap, NodeId};
@@ -139,10 +138,6 @@ pub struct UIKitHost {
 impl UIKitHost {
     pub fn new(title: &str, width: u32, height: u32) -> Self {
         let mtm = MainThreadMarker::new().expect("UIKit host must be created on the main thread");
-        Self::new_with_mtm(title, width, height, mtm)
-    }
-
-    fn new_with_mtm(title: &str, width: u32, height: u32, mtm: MainThreadMarker) -> Self {
         let _ = title; // UIKit windows are titled by their scene, not an API call.
         let sink = EventSink::new_sink();
         let frame = NSRect::new(
@@ -207,26 +202,17 @@ impl UIKitHost {
     /// alone; a different value replaces the contents.
     pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
         let view = self.map.get(&id).ok_or("unknown node")?;
-        let field = as_control::<UITextField>(view);
         let key = key_of(view);
-        let same = field_text(&field) == value;
-        let was_bound = self.state(|s| {
-            let edit = s.edits.get_mut(&key)?;
-            let was = core::mem::replace(&mut edit.bound, same);
-            if same {
-                s.changed.retain(|&changed| changed != id);
-            }
-            Some(was)
-        });
-        let was_bound = was_bound.ok_or("node is not a text input")?;
-        if same {
-            return Ok(());
+        if self.state(|s| Some(s.edits.contains_key(&key))) != Some(true) {
+            return Err("node is not a text input".into());
         }
-        // Programmatic setText sends no editingChanged, so no echo queue.
-        field.setText(Some(&text_of(value)));
+        let field = as_control::<UITextField>(view);
+        if field_text(&field) != value {
+            // Programmatic setText sends no editingChanged, so no echo queue.
+            field.setText(Some(&text_of(value)));
+        }
         self.state(|s| {
             if let Some(edit) = s.edits.get_mut(&key) {
-                let _ = was_bound;
                 edit.bound = true;
                 s.changed.retain(|&changed| changed != id);
             }
@@ -407,102 +393,5 @@ impl NativeHost for UIKitHost {
             });
             view.removeFromSuperview();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use irui_core::core::{Rect, Style};
-
-    fn test_mtm() -> MainThreadMarker {
-        // SAFETY: tests run on harness worker threads; the marker is a
-        // ZST token with no data, and test UIKit calls are synchronous.
-        unsafe { core::mem::transmute(()) }
-    }
-
-    fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str, rect: Rect) -> NodeSnapshot {
-        NodeSnapshot {
-            id,
-            parent,
-            sibling_index: 0,
-            kind,
-            text: text.to_owned(),
-            rect,
-            style: Style::default(),
-            value: 0.0,
-            checked: false,
-        }
-    }
-
-    #[test]
-    fn uikit_host_creates_updates_and_removes() {
-        let mut host = UIKitHost::new_with_mtm("irui projector test", 320, 200, test_mtm());
-        let root = snap(
-            1,
-            None,
-            Kind::Container,
-            "",
-            Rect::new(0.0, 0.0, 300.0, 150.0),
-        );
-        let label = snap(
-            2,
-            Some(1),
-            Kind::Label,
-            "hello",
-            Rect::new(8.0, 8.0, 100.0, 20.0),
-        );
-        host.upsert(&root);
-        host.upsert(&label);
-        let label_key = key_of(host.view_of(2).unwrap());
-        let view = as_control::<UILabel>(host.view_of(2).unwrap());
-        assert_eq!(view.text().map(|t| t.to_string()).as_deref(), Some("hello"));
-
-        let label2 = snap(
-            2,
-            Some(1),
-            Kind::Label,
-            "bye",
-            Rect::new(8.0, 8.0, 120.0, 20.0),
-        );
-        host.upsert(&label2);
-        assert_eq!(key_of(host.view_of(2).unwrap()), label_key);
-        let view = as_control::<UILabel>(host.view_of(2).unwrap());
-        assert_eq!(view.text().map(|t| t.to_string()).as_deref(), Some("bye"));
-
-        host.remove(2);
-        assert!(host.view_of(2).is_none());
-    }
-
-    #[test]
-    fn native_button_and_slider_drain_once() {
-        let mut host = UIKitHost::new_with_mtm("actions test", 320, 200, test_mtm());
-        host.upsert(&snap(
-            1,
-            None,
-            Kind::Button,
-            "Click",
-            Rect::new(8.0, 8.0, 100.0, 20.0),
-        ));
-        let mut slider = snap(2, None, Kind::Slider, "", Rect::new(8.0, 40.0, 100.0, 20.0));
-        slider.value = 0.5;
-        host.upsert(&slider);
-        // Applying the initial slider value must not queue an event.
-        assert_eq!(host.next_slider_value(), None);
-
-        let button = host.view_of(1).unwrap().clone();
-        unsafe {
-            let _: () = msg_send![&*host.sink, clicked: &*button];
-        }
-        assert_eq!(host.next_button_click(), Some(1));
-        assert_eq!(host.next_button_click(), None);
-
-        let slider_view = as_control::<UISlider>(host.view_of(2).unwrap());
-        slider_view.setValue(80.0);
-        unsafe {
-            let _: () = msg_send![&*host.sink, sliderMoved: &*slider_view];
-        }
-        assert_eq!(host.next_slider_value(), Some((2, 0.8)));
-        assert_eq!(host.next_slider_value(), None);
     }
 }

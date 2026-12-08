@@ -1213,7 +1213,6 @@ pub struct App<P: Program> {
     rec_ranges: FastMap<NodeId, (usize, usize)>,
     #[cfg(feature = "persistent-arena")]
     prev_subtree: FastMap<NodeId, u64>,
-    #[cfg(feature = "persistent-arena")]
     prev_viewport: Option<Rect>,
     _program: std::marker::PhantomData<P>,
 }
@@ -1286,7 +1285,6 @@ impl<P: Program> App<P> {
             rec_ranges: FastMap::default(),
             #[cfg(feature = "persistent-arena")]
             prev_subtree: FastMap::default(),
-            #[cfg(feature = "persistent-arena")]
             prev_viewport: None,
             _program: std::marker::PhantomData,
         }
@@ -1305,8 +1303,8 @@ impl<P: Program> App<P> {
         {
             self.prev_ranges.clear();
             self.prev_subtree.clear();
-            self.prev_viewport = None;
         }
+        self.prev_viewport = None;
         self.last_root_hash = None;
         self.deps.clear();
     }
@@ -1757,6 +1755,7 @@ impl<P: Program> App<P> {
                 && input.mouse.is_none()
                 && !hover_changed
                 && self.last_hover.is_none()
+                && self.prev_viewport == Some(content_viewport)
                 && self.scene_ranges.len() == self.arena.alive()
                 && forced_all.is_empty();
             if can_patch {
@@ -1868,9 +1867,9 @@ impl<P: Program> App<P> {
                 &mut self.rec_ranges,
                 Some(content_viewport),
             );
-            self.prev_viewport = Some(content_viewport);
             (false, false)
         };
+        self.prev_viewport = Some(content_viewport);
         if let Some(sys) = self.text_cache.system().filter(|_| track_ink) {
             self.ink_damage
                 .update(&self.scene, &self.interner, sys, &mut damage);
@@ -2382,6 +2381,46 @@ fn collect_info(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[cfg(not(feature = "persistent-arena"))]
+    #[test]
+    fn incremental_scene_rebuilds_after_the_damage_viewport_shrinks() {
+        if !irui_layout::USES_BUILT_IN_LAYOUT {
+            return;
+        }
+        struct Swatches;
+        impl Program for Swatches {
+            type Model = [Color; 2];
+            type Msg = ();
+
+            fn update(_: &mut Self::Model, _: ()) {}
+
+            fn view(colors: &mut Self::Model, ui: &mut Ui<'_, ()>) {
+                let swatch = Style::default().width(20.0).height(16.0);
+                ui.column(swatch.clone().bg(colors[0]), |_| {});
+                ui.spacer(Style::default().height(120.0));
+                ui.column(swatch.bg(colors[1]), |_| {});
+            }
+        }
+
+        let overflow = Color::from_hex(0x293af1);
+        let has_overflow = |app: &App<Swatches>| {
+            app.scene()
+                .iter()
+                .any(|item| matches!(item, DisplayItem::Rect { color, .. } if *color == overflow))
+        };
+        let input = FrameInput::default();
+        let mut app = App::<Swatches>::new([Color::WHITE, Color::WHITE], Size::new(100.0, 80.0));
+        app.frame(&input);
+        app.model[1] = overflow;
+        app.frame(&input);
+        assert!(has_overflow(&app));
+        assert!(!app.scene_ranges.is_empty());
+
+        app.model[0] = Color::BLACK;
+        app.frame(&input);
+        assert!(!has_overflow(&app));
+    }
 
     #[test]
     fn app_wake_deadline_can_be_cancelled() {

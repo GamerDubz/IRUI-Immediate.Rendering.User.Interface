@@ -141,6 +141,7 @@ pub fn arrange_kasuari(
         .map(&main_size)
         .collect();
     for kid in &vars {
+        constraints.push(main_size(kid) | GE(Strength::REQUIRED) | 0.0);
         if let Some(v) = kid.explicit_main {
             constraints.push(main_size(kid) | EQ(Strength::REQUIRED) | v);
         } else if kid.grow <= 0.0 {
@@ -366,6 +367,18 @@ mod tests {
         );
         assert_eq!(rects[&3].x, 40.0);
         assert_eq!(rects[&4].x, 80.0);
+    }
+
+    #[test]
+    fn overflowing_fixed_child_does_not_push_later_grow_children_backwards() {
+        let mut arena = Arena::default();
+        let fixed = leaf(&mut arena, 2, sized(150.0, 10.0));
+        let first = leaf(&mut arena, 3, Style::default().grow(1.0).height(10.0));
+        let second = leaf(&mut arena, 4, Style::default().grow(1.0).height(10.0));
+        let root = root(&mut arena, Style::default().row(), &[fixed, first, second]);
+        let rects = solve(&arena, root, 100.0, 50.0);
+        assert_eq!(rects[&3].x, 150.0);
+        assert!(rects[&4].x >= rects[&3].right());
     }
 
     #[test]

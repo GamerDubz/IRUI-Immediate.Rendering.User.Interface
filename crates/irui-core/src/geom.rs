@@ -367,7 +367,7 @@ impl Color {
             .unwrap_or_else(|| hue_token.trim())
             .parse()
             .ok()?;
-        if parts.next().is_some() {
+        if parts.next().is_some() || ![lightness, chroma, hue].into_iter().all(f32::is_finite) {
             return None;
         }
         let alpha = match alpha {
@@ -379,6 +379,9 @@ impl Color {
                     None => (raw, 1.0),
                 };
                 let v: f32 = digits.parse().ok()?;
+                if !v.is_finite() {
+                    return None;
+                }
                 ((v * scale).clamp(0.0, 1.0) * 255.0).round() as u8
             }
         };
@@ -684,6 +687,10 @@ mod tests {
         assert_eq!(Color::parse_oklch("oklch(0.7 0.15)"), None);
         assert_eq!(Color::parse_oklch("oklch(0.7 0.15 240 9)"), None);
         assert_eq!(Color::parse_oklch("rgb(255 0 0)"), None);
+        assert_eq!(Color::parse_oklch("oklch(NaN 0.15 240)"), None);
+        assert_eq!(Color::parse_oklch("oklch(0.7 inf 240)"), None);
+        assert_eq!(Color::parse_oklch("oklch(0.7 0.15 NaN)"), None);
+        assert_eq!(Color::parse_oklch("oklch(0.7 0.15 240 / inf)"), None);
     }
 
     #[test]
