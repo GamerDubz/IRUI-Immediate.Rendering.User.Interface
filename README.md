@@ -117,15 +117,18 @@ copy the snippets from the [example source](examples/gallery.rs). For a headless
 preview, run `cargo run --locked --example gallery` to write `target/gallery.ppm`.
 
 The gallery shows focusable inputs, a disabled-to-enabled Save button, and a
-100,000-row list that builds only the four visible editors. Wheel over the rows
-to scroll in whole-row steps, or Tab to Earlier/Later and press Enter or Space.
-Edit a row, then swap pairs: the note and keyboard focus follow the item's stable
-ID while it stays visible. Scroll away and back to see the edit persist.
-This example doesn't add a general scroll-view API.
-
+100,000-row list that builds only the four visible editors. Wheel over the list
+or focus a row and press Page Up/Down. Edit an item, then swap rows: the note
+and keyboard focus follow its stable ID. See the [virtual list guide](GUIDE.md#4-widgets--virtual-lists--examplesdashboardrs).
 The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/)
 without pulling egui into IRUI. The standalone [Fastframe comparison](compare-bench/fastframe-list/)
 measures fixed-viewport updates without adding a core dependency.
+
+To try the two-pane layout demo, run
+`cargo run --locked --features window --example panels -- --layout panels.layout`.
+Drag the divider, choose which panel is open, and click **Save layout**. Reopen
+with the same file to restore it. Without `--layout`, the demo does not persist
+anything.
 
 ## Examples and extensions
 
