@@ -127,6 +127,10 @@ rfd = { version = "0.18", optional = true }
 name = "bench_shaped_draw"
 required-features = ["shaped-text"]
 
+[[example]]
+name = "frame_history"
+required-features = ["mcp"]
+
 [profile.release]
 opt-level = 3
 lto = "fat"
