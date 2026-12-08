@@ -202,6 +202,10 @@ fn is_text_kind(kind: Kind) -> bool {
 }
 
 /// Live Win32 widget tree owned by one top-level window.
+///
+/// Snapshot rectangles use the owning window's Win32 coordinate space. In a
+/// per-monitor-DPI-aware app, submit client-pixel rectangles at the current DPI;
+/// this projector does not choose an awareness mode or handle DPI changes.
 pub struct Win32Host {
     root: HWND,
     map: FastMap<NodeId, HWND>,
@@ -951,6 +955,70 @@ mod tests {
             }
             assert_eq!(control_rect.left - parent_rect.left, x as i32 - 16);
             assert_eq!(control_rect.top - parent_rect.top, 8);
+        }
+    }
+
+    #[test]
+    fn reprojecting_scaled_client_rects_preserves_native_edit_and_focus() {
+        use crate::Projector;
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+        let snapshot = |scale: f32| {
+            [
+                snap(
+                    1,
+                    None,
+                    Kind::Container,
+                    "",
+                    Rect::new(16.0 * scale, 12.0 * scale, 160.0 * scale, 80.0 * scale),
+                ),
+                snap(
+                    2,
+                    Some(1),
+                    Kind::TextInput,
+                    "Placeholder",
+                    Rect::new(36.0 * scale, 28.0 * scale, 96.0 * scale, 24.0 * scale),
+                ),
+            ]
+        };
+        let host = Win32Host::new("IRUI reprojection test", 360, 240).unwrap();
+        let mut projector = Projector::new(host, (360.0, 240.0));
+        projector.apply_snapshot(&snapshot(1.0));
+        let parent = projector.host().hwnd_of(1).unwrap();
+        let edit = projector.host().hwnd_of(2).unwrap();
+        projector.host().set_text_input_value(2, "Keep me").unwrap();
+        let _ = unsafe { SetFocus(Some(edit)) };
+
+        // Simulate the embedding app submitting 100%, 150%, then 100%
+        // client-pixel geometry; this does not send WM_DPICHANGED.
+        for (scale, expected) in [
+            (1.0, [20, 16, 96, 24]),
+            (1.5, [30, 24, 144, 36]),
+            (1.0, [20, 16, 96, 24]),
+        ] {
+            projector.apply_snapshot(&snapshot(scale));
+            assert_eq!(projector.host().hwnd_of(1), Some(parent));
+            assert_eq!(projector.host().hwnd_of(2), Some(edit));
+            assert_eq!(projector.host().focused_node(), Some(2));
+            assert_eq!(window_text(edit), "Keep me");
+            assert_eq!(projector.host().next_text_edit(), None);
+
+            let (mut parent_rect, mut edit_rect) = (RECT::default(), RECT::default());
+            unsafe {
+                GetWindowRect(parent, &mut parent_rect).unwrap();
+                GetWindowRect(edit, &mut edit_rect).unwrap();
+            }
+            assert_eq!(
+                [
+                    edit_rect.left - parent_rect.left,
+                    edit_rect.top - parent_rect.top,
+                    edit_rect.right - edit_rect.left,
+                    edit_rect.bottom - edit_rect.top,
+                ],
+                expected
+            );
         }
     }
 
