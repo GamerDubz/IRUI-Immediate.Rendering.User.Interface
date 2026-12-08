@@ -10,7 +10,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
-use irui_core::core::Style;
+use irui_core::core::{Point, Style};
 use irui_core::tree::{Kind, NodeSnapshot};
 
 use crate::{apply, DecodeError, Patch};
@@ -133,11 +133,14 @@ fn hex_color(c: irui_core::core::Color) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
 }
 
-fn style_attr(node: &NodeSnapshot) -> String {
+fn style_attr(node: &NodeSnapshot, origin: Point) -> String {
     let r = &node.rect;
     let mut style = format!(
         "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px",
-        r.x, r.y, r.w, r.h
+        r.x - origin.x,
+        r.y - origin.y,
+        r.w,
+        r.h
     );
     if let Some(bg) = node.style.bg {
         let _ = write!(style, ";background:{}", hex_color(bg));
@@ -148,8 +151,12 @@ fn style_attr(node: &NodeSnapshot) -> String {
     style
 }
 
-fn attrs_for(node: &NodeSnapshot) -> String {
-    let mut attrs = format!(" style=\"{}\"", style_attr(node));
+fn attrs_for(node: &NodeSnapshot, origin: Point) -> String {
+    let mut attrs = format!(
+        " data-irui-id=\"{}\" style=\"{}\"",
+        node.id,
+        style_attr(node, origin)
+    );
     match node.kind {
         Kind::TextInput => {
             let _ = write!(
@@ -187,7 +194,9 @@ fn attrs_for(node: &NodeSnapshot) -> String {
 }
 
 /// Project a node map to HTML: siblings ordered by `sibling_index`,
-/// orphans (parent missing from the map) render as roots.
+/// orphans (parent missing from the map) render as roots. Nested offsets
+/// are relative to each parent's arena origin. The decimal `data-irui-id`
+/// attribute carries the node's full 64-bit ID for client events.
 pub fn project(state: &BTreeMap<u64, NodeSnapshot>) -> String {
     let mut children: BTreeMap<Option<u64>, Vec<&NodeSnapshot>> = BTreeMap::new();
     for node in state.values() {
@@ -200,7 +209,7 @@ pub fn project(state: &BTreeMap<u64, NodeSnapshot>) -> String {
     let mut html = String::new();
     if let Some(roots) = children.get(&None) {
         for root in roots {
-            render_node(root, &children, 0, &mut html);
+            render_node(root, &children, Point::new(0.0, 0.0), 0, &mut html);
         }
     }
     html
@@ -209,6 +218,7 @@ pub fn project(state: &BTreeMap<u64, NodeSnapshot>) -> String {
 fn render_node(
     node: &NodeSnapshot,
     children: &BTreeMap<Option<u64>, Vec<&NodeSnapshot>>,
+    origin: Point,
     depth: usize,
     html: &mut String,
 ) {
@@ -216,14 +226,15 @@ fn render_node(
         return; // defensive: cyclic parent links cannot recurse forever
     }
     let tag = tag_for(node.kind);
-    let _ = write!(html, "<{tag}{}>", attrs_for(node));
+    let _ = write!(html, "<{tag}{}>", attrs_for(node, origin));
     if is_void(tag) {
         return;
     }
     html.push_str(&escape_html(&node.text));
     if let Some(kids) = children.get(&Some(node.id)) {
+        let origin = Point::new(node.rect.x, node.rect.y);
         for kid in kids {
-            render_node(kid, children, depth + 1, html);
+            render_node(kid, children, origin, depth + 1, html);
         }
     }
     let _ = write!(html, "</{tag}>");
@@ -560,6 +571,65 @@ mod tests {
         assert!(
             html.contains("left:0px"),
             "absolute positioning emitted: {html}"
+        );
+    }
+
+    #[test]
+    fn projects_nested_rectangles_relative_to_the_parent_origin() {
+        let state = to_state(&[
+            snap(
+                1,
+                None,
+                Kind::Container,
+                "",
+                Rect::new(20.0, 35.0, 200.0, 120.0),
+            ),
+            snap(
+                2,
+                Some(1),
+                Kind::Container,
+                "",
+                Rect::new(30.0, 47.0, 100.0, 60.0),
+            ),
+            snap(
+                3,
+                Some(2),
+                Kind::Label,
+                "label",
+                Rect::new(35.0, 51.0, 75.0, 20.0),
+            ),
+            snap(
+                4,
+                Some(5),
+                Kind::Label,
+                "orphan",
+                Rect::new(11.0, 23.0, 75.0, 20.0),
+            ),
+        ]);
+        let html = project(&state);
+        for position in [
+            "left:20px;top:35px",
+            "left:10px;top:12px",
+            "left:5px;top:4px",
+            "left:11px;top:23px",
+        ] {
+            assert!(html.contains(position), "{html}");
+        }
+    }
+
+    #[test]
+    fn projected_nodes_expose_their_full_event_id() {
+        let node = snap(
+            u64::MAX,
+            None,
+            Kind::Button,
+            "click",
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+        );
+        let html = project(&to_state(&[node]));
+        assert!(
+            html.contains("data-irui-id=\"18446744073709551615\""),
+            "{html}"
         );
     }
 

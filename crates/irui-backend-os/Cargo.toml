@@ -16,6 +16,17 @@ gtk = []
 # UIKit native host (objc2). Only builds on iOS/tvOS targets.
 uikit = ["dep:objc2", "dep:objc2-ui-kit", "dep:objc2-foundation"]
 
+# Apple UI calls must run on the process main thread.
+[[test]]
+name = "appkit_runtime"
+harness = false
+required-features = ["appkit"]
+
+[[test]]
+name = "uikit_runtime"
+harness = false
+required-features = ["uikit"]
+
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.1.0" }
 
