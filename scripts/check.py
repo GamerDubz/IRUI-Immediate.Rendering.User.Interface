@@ -1,5 +1,6 @@
 """Run the same fail-fast gates locally and in CI."""
 
+import argparse
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,13 @@ def run(*command: str) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--separate-gpu-job",
+        action="store_true",
+        help="Run the all-feature GPU crate suite in a separate required job.",
+    )
+    args = parser.parse_args()
     roadmap = (ROOT / "ROADMAP.md").read_text(encoding="utf-8")
     next_items = [line for line in roadmap.splitlines() if line.startswith("### \u23ed ")]
     if len(next_items) != 1:
@@ -29,7 +37,10 @@ def main() -> None:
     run(*cargo, "test", "--locked", "--workspace")
     for feature in ("window", "shaped-text"):
         run(*cargo, "test", "--locked", "-p", "irui", "--features", feature)
-    run(*cargo, "test", "--locked", "--workspace", "--all-features")
+    all_features = ["--workspace", "--all-features"]
+    if args.separate_gpu_job:
+        all_features += ["--exclude", "irui-backend-gpu"]
+    run(*cargo, "test", "--locked", *all_features)
     run(*cargo, "clippy", "--locked", "--workspace", "--all-targets", "--all-features",
         "--", "-D", "warnings")
     run(*cargo, "fmt", "--all", "--", "--check")
@@ -37,3 +48,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
