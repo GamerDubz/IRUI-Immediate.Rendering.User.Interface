@@ -1,5 +1,6 @@
 //! Native component workbench. The default run writes target/gallery.ppm.
 //! Add --features window,clipboard for an interactive preview with copying.
+//! High contrast is an opt-in workbench palette; Reset scenario turns it off.
 use irui::*;
 use std::time::Duration;
 
@@ -68,6 +69,7 @@ struct Gallery {
     preview_width: PreviewWidth,
     large_text: bool,
     reduced_motion: bool,
+    high_contrast: bool,
     marker_at_end: bool,
     keep_text_focus: bool,
     last_viewport: Option<Size>,
@@ -87,6 +89,7 @@ impl Default for Gallery {
             preview_width: PreviewWidth::Wide,
             large_text: false,
             reduced_motion: false,
+            high_contrast: false,
             marker_at_end: false,
             keep_text_focus: false,
             last_viewport: None,
@@ -96,6 +99,36 @@ impl Default for Gallery {
 }
 
 impl Gallery {
+    fn text_style(&self, size: f32) -> Style {
+        let style = Style::default().font_size(size);
+        if self.high_contrast {
+            style.fg(Color::WHITE)
+        } else {
+            style
+        }
+    }
+
+    fn control_style(&self, style: Style) -> Style {
+        if self.high_contrast {
+            style.bg(Color::BLACK).border(Color::WHITE)
+        } else {
+            style
+        }
+    }
+
+    fn panel(&self, width: f32, normal: Color) -> Style {
+        let style = Style::default()
+            .width(width)
+            .padding_all(PADDING)
+            .gap(GAP)
+            .radius(8.0);
+        if self.high_contrast {
+            style.bg(Color::BLACK).border(Color::WHITE)
+        } else {
+            style.bg(normal)
+        }
+    }
+
     fn reset(&mut self) {
         *self = Self {
             clipboard: self.clipboard.take(),
@@ -119,7 +152,11 @@ impl Program for Demo {
             .padding_all(PADDING)
             .gap(PADDING)
             .grow(1.0)
-            .bg(PAGE_BG);
+            .bg(if model.high_contrast {
+                Color::BLACK
+            } else {
+                PAGE_BG
+            });
         let (shell, left, right) = if split {
             let left = (available - PADDING) * 0.51;
             (shell.row(), left, available - PADDING - left)
@@ -128,8 +165,8 @@ impl Program for Demo {
         };
 
         ui.container(shell, |ui| {
-            ui.column(panel(left), |ui| workbench(model, ui, left));
-            ui.column(panel(right), |ui| sidebar(model, ui));
+            ui.column(model.panel(left, PANEL_BG), |ui| workbench(model, ui, left));
+            ui.column(model.panel(right, PANEL_BG), |ui| sidebar(model, ui));
         });
     }
 
@@ -194,19 +231,10 @@ fn focused_widget(app: &App<Demo>) -> Option<AccessNode> {
     Some(focus)
 }
 
-fn panel(width: f32) -> Style {
-    Style::default()
-        .width(width)
-        .padding_all(PADDING)
-        .gap(GAP)
-        .bg(PANEL_BG)
-        .radius(8.0)
-}
-
 fn workbench(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
     let inner = (width - 2.0 * PADDING).max(1.0);
-    let text = Style::default().font_size(TEXT_SIZE);
-    let button = text.clone().height(44.0);
+    let text = model.text_style(TEXT_SIZE);
+    let button = model.control_style(text.clone().height(44.0));
     let half = button.clone().width((inner - GAP).max(2.0) * 0.5);
     ui.label_styled("Component workbench", text.clone().font_size(24.0));
     ui.row(Style::default().gap(GAP), |ui| {
@@ -231,7 +259,11 @@ fn workbench(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
             ("Narrow", PreviewWidth::Narrow),
         ] {
             let style = if preset == model.preview_width {
-                half.clone().bg(ACCENT)
+                half.clone().bg(if model.high_contrast {
+                    Color::rgb(37, 62, 90)
+                } else {
+                    ACCENT
+                })
             } else {
                 half.clone()
             };
@@ -270,7 +302,7 @@ fn workbench(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
     });
 
     let preview = model.preview_width.pixels().min(inner);
-    ui.column(panel(preview).bg(PREVIEW_BG), |ui| {
+    ui.column(model.panel(preview, PREVIEW_BG), |ui| {
         let inside = (preview - 2.0 * PADDING).max(1.0);
         editable_list(model, ui, inside);
         let edge = if model.marker_at_end {
@@ -281,7 +313,11 @@ fn workbench(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
         let track = Style::default()
             .size(inside.min(230.0), 32.0)
             .justify(edge)
-            .bg(PANEL_BG)
+            .bg(if model.high_contrast {
+                Color::BLACK
+            } else {
+                PANEL_BG
+            })
             .radius(5.0);
         ui.row(track, |ui| {
             if !model.reduced_motion {
@@ -292,7 +328,11 @@ fn workbench(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
                 text.clone()
                     .size(85.0, 32.0)
                     .padding(Edges::symmetric(12.0, 5.0))
-                    .fg(Color::rgb(164, 207, 250)),
+                    .fg(if model.high_contrast {
+                        Color::WHITE
+                    } else {
+                        Color::rgb(164, 207, 250)
+                    }),
             );
         });
     });
@@ -312,15 +352,17 @@ fn editable_list(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
     } else {
         1.0
     };
-    let text = Style::default().font_size(TEXT_SIZE * scale);
-    let field = text.clone().size(width, ROW_HEIGHT);
+    let text = model.text_style(TEXT_SIZE * scale);
+    let field = model.control_style(text.clone().size(width, ROW_HEIGHT));
     ui.label_styled("Wheel or use Page Up/Down.", text.clone());
     ui.checkbox_styled("Swap row pairs", &mut model.swap_pairs, text.clone());
     let page = ROW_HEIGHT * VISIBLE as f32;
     ui.row(Style::default().gap(GAP), |ui| {
-        let button = Style::default()
-            .font_size(TEXT_SIZE)
-            .size((width - GAP).max(2.0) * 0.5, 44.0);
+        let button = model.control_style(
+            model
+                .text_style(TEXT_SIZE)
+                .size((width - GAP).max(2.0) * 0.5, 44.0),
+        );
         if ui.button_enabled_styled("Earlier", true, button.clone()) {
             model.scroll.scroll_by(-page);
         }
@@ -355,7 +397,18 @@ fn editable_list(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
 }
 
 fn sidebar(model: &mut Gallery, ui: &mut Ui<'_, ()>) {
-    let text = Style::default().font_size(TEXT_SIZE);
+    let text = model.text_style(TEXT_SIZE);
+    let snippet = model.text_style(14.0);
+    let contrast = if model.high_contrast {
+        "High contrast: On"
+    } else {
+        "High contrast: Off"
+    };
+    let button = model.control_style(text.clone().size(200.0, 44.0));
+    if ui.button_enabled_styled(contrast, true, button.clone()) {
+        model.high_contrast = !model.high_contrast;
+        model.keep_text_focus = true;
+    }
     ui.label_styled("Last interaction", text.clone().font_size(20.0));
     if let Some(sample) = &model.diagnostics {
         let label = sample
@@ -381,7 +434,7 @@ fn sidebar(model: &mut Gallery, ui: &mut Ui<'_, ()>) {
     }
     ui.label_styled("Widget patterns", text.clone().font_size(20.0));
     if let Some(clipboard) = &mut model.clipboard {
-        if ui.button_enabled_styled("Copy Rust snippets", true, text.clone().size(200.0, 44.0)) {
+        if ui.button_enabled_styled("Copy Rust snippets", true, button) {
             model.copy_status = if clipboard.set_text(PATTERNS) {
                 "Copied"
             } else {
@@ -393,7 +446,7 @@ fn sidebar(model: &mut Gallery, ui: &mut Ui<'_, ()>) {
         }
     }
     for line in PATTERNS.lines().filter(|line| !line.is_empty()) {
-        ui.label(line);
+        ui.label_styled(line, snippet.clone());
     }
 }
 
@@ -471,6 +524,52 @@ mod tests {
         assert!(!gallery.app.model.swap_pairs);
         assert_eq!(gallery.app.model.scroll.first_visible_row(), 0);
         assert!(gallery.app.find_rect("Row 1").unwrap().w > narrow.rect.w);
+    }
+
+    #[test]
+    fn high_contrast_preserves_keyboard_focus_and_paints_its_ring() {
+        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
+        let button = gallery
+            .find_access(AccessRole::Button, "High contrast: Off")
+            .unwrap();
+        for _ in 0..20 {
+            if gallery
+                .focused_access()
+                .is_some_and(|node| node.id == button.id)
+            {
+                break;
+            }
+            gallery.press(KeyAction::Tab);
+        }
+        let border_pixel = |gallery: &TestHarness<Demo>| {
+            let x = (button.rect.x + button.rect.w / 2.0) as usize;
+            let y = button.rect.y as usize;
+            gallery.app.renderer.fb[y * SIZE.w as usize + x]
+        };
+        let ring = Color::from_hex(0xffe080).to_argb();
+        assert_eq!(gallery.focused_access().unwrap().id, button.id);
+        assert_eq!(border_pixel(&gallery), ring);
+
+        gallery.press(KeyAction::Space);
+        gallery.frame(&FrameInput::default());
+        let focused = gallery.focused_access().unwrap();
+        assert_eq!(focused.id, button.id);
+        assert_eq!(focused.label, "High contrast: On");
+        assert_eq!(focused.rect, button.rect);
+        assert_eq!(gallery.app.renderer.fb[0], Color::BLACK.to_argb());
+        assert_eq!(border_pixel(&gallery), ring);
+        gallery.press(KeyAction::Tab);
+        assert_eq!(border_pixel(&gallery), Color::WHITE.to_argb());
+
+        assert!(gallery.click_text("Row 0"));
+        gallery.type_text("Keep editing");
+        let editor = gallery.focused_access().unwrap().id;
+        assert!(gallery.click_text("High contrast: On"));
+        assert!(!gallery.app.model.high_contrast);
+        assert_eq!(gallery.focused_access().unwrap().id, editor);
+        gallery.type_text(" here");
+        assert_eq!(gallery.app.model.edits[&0], "Keep editing here");
+        assert_eq!(gallery.app.renderer.fb[0], PAGE_BG.to_argb());
     }
 
     #[test]
