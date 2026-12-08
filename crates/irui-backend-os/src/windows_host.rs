@@ -169,8 +169,8 @@ impl Win32Host {
         }
     }
 
-    /// Take the oldest pending button activation after dispatching Win32
-    /// messages. Feed the returned ID into the frontend's `access_click`.
+    /// Take the oldest pending Win32 button-class activation (push button or
+    /// checkbox) after dispatching messages. Feed the ID into `access_click`.
     /// The queue keeps the first 64 pending clicks when full.
     pub fn next_button_click(&mut self) -> Option<NodeId> {
         CLICKS.with(|clicks| {
@@ -285,7 +285,7 @@ impl NativeHost for Win32Host {
         match hwnd {
             Ok(h) => {
                 self.map.insert(node.id, h);
-                if node.kind == Kind::Button {
+                if matches!(node.kind, Kind::Button | Kind::Checkbox) {
                     CLICKS.with(|clicks| {
                         if let Some(clicks) = clicks.borrow_mut().get_mut(&(self.root.0 as usize)) {
                             clicks.buttons.insert(h.0 as usize, node.id);
@@ -351,6 +351,58 @@ mod tests {
             return String::new();
         }
         String::from_utf16_lossy(&buf[..n as usize])
+    }
+
+    #[test]
+    fn native_checkbox_updates_frontend_once_per_click() {
+        use crate::Projector;
+        use irui_core::core::Size;
+        use irui_frontends::ui::{FrameInput, Program, TestHarness, Ui};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, BM_CLICK, BM_GETCHECK};
+
+        struct Form;
+        impl Program for Form {
+            type Model = bool;
+            type Msg = ();
+            fn update(_: &mut bool, _: ()) {}
+            fn view(checked: &mut bool, ui: &mut Ui<'_, ()>) {
+                ui.checkbox("Remember", checked);
+            }
+        }
+
+        let mut app = TestHarness::<Form>::new(false, Size::new(320.0, 200.0));
+        let tree = app.app.arena_snapshot();
+        let id = tree
+            .iter()
+            .find(|node| node.kind == Kind::Checkbox)
+            .unwrap()
+            .id;
+        let mut projector = Projector::new(
+            Win32Host::new("checkbox test", 320, 200).unwrap(),
+            (320.0, 200.0),
+        );
+        projector.apply_snapshot(&tree);
+        let hwnd = projector.host().hwnd_of(id).unwrap();
+        let native_checked = || unsafe { SendMessageW(hwnd, BM_GETCHECK, None, None).0 != 0 };
+        assert!(!native_checked());
+
+        for checked in [true, false] {
+            unsafe { SendMessageW(hwnd, BM_CLICK, None, None) };
+            assert_eq!(native_checked(), checked);
+            assert_ne!(app.app.model, checked);
+            let activation = projector.host().next_button_click();
+            assert_eq!(activation, Some(id));
+            app.frame(&FrameInput {
+                access_click: activation,
+                ..FrameInput::default()
+            });
+            projector.apply_snapshot(&app.app.arena_snapshot());
+            assert_eq!(app.app.model, checked);
+            assert_eq!(native_checked(), checked);
+            assert_eq!(projector.host().next_button_click(), None);
+            app.frame(&FrameInput::default());
+            assert_eq!(app.app.model, checked);
+        }
     }
 
     #[test]
