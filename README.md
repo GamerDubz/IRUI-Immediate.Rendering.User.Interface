@@ -147,6 +147,9 @@ Run the [two-pane layout demo](examples/panels.rs) with
 `cargo run --locked --features window --example panels -- --layout panels.layout`.
 Drag the divider, choose which panels are open, and click **Save layout**.
 Reopen with the same file to restore the layout.
+Click **Reload layout** to apply edits to the file. An invalid or unreadable
+file leaves the current layout intact. To validate the file without opening a
+window, run `cargo run --locked --example panels -- --check-layout panels.layout`.
 
 ## Platform and text behavior
 

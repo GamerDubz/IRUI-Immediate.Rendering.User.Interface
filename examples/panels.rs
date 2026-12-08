@@ -208,7 +208,7 @@ impl Panels {
                 self.inspector = layout.inspector;
                 self.status = "Reloaded layout";
             }
-            Err(_) => self.status = "Could not reload layout; kept current layout",
+            Err(_) => self.status = "Could not reload layout. Check the file.",
         }
     }
 }
@@ -255,7 +255,11 @@ impl Program for Demo {
                     }
                 });
                 ui.row(Style::default().gap(8.0), |ui| {
-                    if ui.button_enabled("Save layout", model.path.is_some()) {
+                    let action = Style::default()
+                        .height(44.0)
+                        .padding(Edges::symmetric(10.0, 7.0));
+                    if ui.button_enabled_styled("Save layout", model.path.is_some(), action.clone())
+                    {
                         let layout = Layout {
                             split: model.ratio.peek(),
                             preview: model.preview,
@@ -267,17 +271,23 @@ impl Program for Demo {
                             "Could not save layout"
                         };
                     }
-                    if ui.button_enabled("Reload layout", model.path.is_some()) {
+                    if ui.button_enabled_styled(
+                        "Reload layout",
+                        model.path.is_some(),
+                        action.clone(),
+                    ) {
                         model.reload();
                     }
-                    if ui.button_enabled("Reset layout", true) {
+                    if ui.button_enabled_styled("Reset layout", true, action) {
                         model.ratio.set(Layout::default().split);
                         model.preview = true;
                         model.inspector = true;
                         model.status = "Reset";
                     }
-                    ui.label(model.status);
                 });
+                if !model.status.is_empty() {
+                    ui.label(model.status);
+                }
             });
             let ratio = f32::from(model.ratio.get());
             ui.row(Style::default().grow(1.0), |ui| {
@@ -425,14 +435,23 @@ mod tests {
         assert_eq!(restored.app.model.ratio.peek(), 650);
         assert_eq!(fs::read(&path).unwrap(), before);
 
+        let compact_width = 400.0;
+        restored.app.resize(Size::new(compact_width, SIZE.h));
+        restored.frame(&FrameInput::default());
+        let reload = restored.app.find_rect("Reload layout").unwrap();
+        assert!(reload.h >= 44.0 && reload.right() <= compact_width);
         fs::write(&path, "irui-panels-v1\nsplit=350\npanle=preview\n").unwrap();
         assert!(restored.click_text("Reload layout"));
         assert_eq!(restored.app.model.ratio.peek(), 650);
         assert!(restored.app.find_rect("Preview").is_none());
-        assert!(restored
+        let status = restored
             .app
-            .find_rect("Could not reload layout; kept current layout")
-            .is_some());
+            .find_rect("Could not reload layout. Check the file.")
+            .unwrap();
+        assert!(
+            status.right() <= compact_width,
+            "reload status clipped: {status:?}"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }
