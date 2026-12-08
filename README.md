@@ -124,18 +124,17 @@ The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/
 without pulling egui into IRUI. The standalone [Fastframe comparison](compare-bench/fastframe-list/)
 measures fixed-viewport updates without adding a core dependency.
 
-To try the two-pane layout demo, run
-`cargo run --locked --features window --example panels -- --layout panels.layout`.
-Drag the divider, choose which panel is open, and click **Save layout**. Reopen
-with the same file to restore it. Without `--layout`, the demo does not persist
-anything.
-
 ## Examples and extensions
 
 - [Guide](GUIDE.md) for state, signals, virtual lists and custom widgets.
 - [Examples](examples) for headless, windowed, terminal and editor demos.
 - [Contributing](CONTRIBUTING.md) for build and CI checks.
 - [Testing](TESTING.md) for input simulation and GPU smoke runs.
+
+Run the [two-pane layout demo](examples/panels.rs) with
+`cargo run --locked --features window --example panels -- --layout panels.layout`.
+Drag the divider, choose which panels are open, and click **Save layout**.
+Reopen with the same file to restore the layout.
 
 ## Platform and text behavior
 
