@@ -1,13 +1,14 @@
 //! Read-only grid with synthetic data. Run with --features window,clipboard.
 use irui::*;
 
-const SIZE: Size = Size { w: 648.0, h: 488.0 };
+const SIZE: Size = Size { w: 648.0, h: 536.0 };
 const ROWS: usize = 100_000;
 const VISIBLE: usize = 10;
 const ROW_H: f32 = 28.0;
 const COLUMNS: [&str; 3] = ["ID", "Item", "Stock"];
 const COLUMN_MIN: f32 = 100.0;
 const COLUMN_SPAN: f32 = 100.0;
+const WIDTH_STEP: f64 = 0.1;
 const GRID_W: f32 = 624.0;
 
 fn sku(id: usize) -> usize {
@@ -120,7 +121,7 @@ impl Program for Demo {
                 .bg(Color::from_hex(0x171d28)),
         );
         ui.label("Inventory | 100,000 synthetic records");
-        ui.label("Tab and Enter select cells. Headers sort. Wheel over the grid to scroll.");
+        ui.label("Tab and Enter operate controls. Headers sort. Wheel scrolls rows.");
         ui.row(Style::default().gap(8.0), |ui| {
             if ui.button_enabled("Previous page", model.first() > 0) {
                 model.scroll_by(-page);
@@ -137,17 +138,19 @@ impl Program for Demo {
                 "Clipboard unavailable"
             });
         });
-        ui.row(Style::default().gap(8.0), |ui| {
-            for (label, value) in ["ID width", "Stock width"]
-                .into_iter()
-                .zip(&mut model.widths)
-            {
-                ui.label(label);
+        for (column, value) in ["ID", "Stock"].into_iter().zip(&mut model.widths) {
+            ui.row(Style::default().gap(8.0), |ui| {
+                if ui.button_enabled(&format!("Decrease {column} width"), *value > 0.0) {
+                    *value = (*value - WIDTH_STEP).max(0.0);
+                }
+                if ui.button_enabled(&format!("Increase {column} width"), *value < 1.0) {
+                    *value = (*value + WIDTH_STEP).min(1.0);
+                }
                 *value = ui
                     .slider(*value, Style::default().width(118.0).height(18.0))
                     .1;
-            }
-        });
+            });
+        }
         let widths = model.column_widths();
         ui.row(Style::default(), |ui| {
             for (column, title) in COLUMNS.into_iter().enumerate() {
@@ -243,6 +246,37 @@ mod tests {
     fn item(grid: &TestHarness<Demo>, id: usize) -> AccessNode {
         grid.find_access(AccessRole::Button, &format!("SKU {:06}", sku(id)))
             .unwrap()
+    }
+
+    #[test]
+    fn keyboard_resizes_both_columns() {
+        let mut grid = TestHarness::<Demo>::new(Grid::default(), SIZE);
+        let width = |grid: &TestHarness<Demo>, cell: &str| {
+            grid.find_access(AccessRole::Button, cell).unwrap().rect.w
+        };
+        for (column, cell) in [("ID", "1"), ("Stock", "92")] {
+            let original = width(&grid, cell);
+            for (direction, should_grow) in [("Increase", true), ("Decrease", false)] {
+                let label = format!("{direction} {column} width");
+                let focused = |grid: &TestHarness<Demo>| {
+                    grid.find_access(AccessRole::Button, &label)
+                        .is_some_and(|node| node.focused)
+                };
+                for _ in 0..grid.access_nodes().len() {
+                    if focused(&grid) {
+                        break;
+                    }
+                    grid.press(KeyAction::Tab);
+                }
+                assert!(focused(&grid), "{label} must be reachable by Tab");
+                let before = width(&grid, cell);
+                grid.press(KeyAction::Enter);
+                let after = width(&grid, cell);
+                assert_ne!(after, before);
+                assert_eq!(after > before, should_grow);
+            }
+            assert_eq!(width(&grid, cell), original);
+        }
     }
 
     #[test]

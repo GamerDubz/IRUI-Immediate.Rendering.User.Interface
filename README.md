@@ -125,8 +125,9 @@ measures fixed-viewport updates without adding a core dependency.
 
 Run `cargo run --locked --features window,clipboard --example data_grid` to
 explore 100,000 synthetic inventory records. Click headers to sort, drag the
-width sliders to resize columns, and use Tab and Enter to select a cell or page
-through the grid. **Copy row as TSV** copies the selected record in column order.
+width sliders or use the width buttons to resize columns. Use Tab and Enter to
+operate the width buttons, select a cell, or page through the grid.
+**Copy row as TSV** copies the selected record in column order.
 The example keeps selection by record ID across sorts and builds only 10 rows
 at a time. For a headless preview, omit the features to write
 `target/data-grid.ppm`. Inspired by [RustGrid](https://github.com/yisier/rustgrid),
