@@ -28,10 +28,11 @@ struct Form;
 impl Program for Form {
     type Model = Model;
     type Msg = Msg;
-    fn update(m: &mut Model, msg: Msg) {
+    fn update(m: &mut Model, msg: Msg) -> irui::Command<Msg> {
         match msg {
             Msg::Inc => m.count += 1,
         }
+        irui::Command::none()
     }
     fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(12.0).gap(8.0), |ui| {

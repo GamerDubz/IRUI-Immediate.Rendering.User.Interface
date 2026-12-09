@@ -32,6 +32,9 @@
 //! optional `"role"`, or `{"x": 10, "y": 20}` in viewport pixels. Node ids are
 //! strings because they do not fit in a JSON double.
 //!
+//! A request that times out before execution is cancelled. If execution
+//! started before the timeout, the reply reports that its outcome is unknown.
+//!
 //! The endpoint only binds loopback addresses. While it is on, any local
 //! process can drive the app, so enable it only for tests and agent sessions.
 
@@ -42,6 +45,7 @@ use irui_core::tree::{AccessNode, AccessRole, Damage};
 use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -61,6 +65,21 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 struct Job {
     req: Value,
     reply: Sender<Value>,
+    claimed: Arc<AtomicBool>,
+}
+
+impl Job {
+    fn answer<P: Program>(
+        self,
+        app: &mut App<P>,
+        frame: &mut dyn FnMut(&mut App<P>, &FrameInput),
+    ) -> usize {
+        if self.claimed.swap(true, Ordering::Relaxed) {
+            return 0;
+        }
+        let _ = self.reply.send(handle_request(app, &self.req, frame));
+        1
+    }
 }
 
 /// A loopback automation endpoint whose requests are answered on the UI thread.
@@ -142,8 +161,7 @@ impl Automation {
     ) -> usize {
         let mut n = 0;
         while let Ok(job) = self.rx.try_recv() {
-            let _ = job.reply.send(handle_request(app, &job.req, &mut frame));
-            n += 1;
+            n += job.answer(app, &mut frame);
         }
         n
     }
@@ -157,10 +175,7 @@ impl Automation {
         mut frame: impl FnMut(&mut App<P>, &FrameInput),
     ) -> usize {
         match self.rx.recv_timeout(timeout) {
-            Ok(job) => {
-                let _ = job.reply.send(handle_request(app, &job.req, &mut frame));
-                1 + self.poll_with(app, frame)
-            }
+            Ok(job) => job.answer(app, &mut frame) + self.poll_with(app, frame),
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => 0,
         }
     }
@@ -183,8 +198,7 @@ fn serve_connection(stream: TcpStream, tx: &Sender<Job>, wake: &(dyn Fn() + Send
         }
         let reply = if line.len() > MAX_REQUEST_BYTES && line.last() != Some(&b'\n') {
             // Drop the rest of the oversized line, then report it.
-            let mut sink = Vec::new();
-            if reader.read_until(b'\n', &mut sink).is_err() {
+            if reader.skip_until(b'\n').is_err() {
                 return;
             }
             error_reply(&Value::Null, "request exceeds 64 KiB")
@@ -195,12 +209,31 @@ fn serve_connection(stream: TcpStream, tx: &Sender<Job>, wake: &(dyn Fn() + Send
                 Ok(req) if req.is_object() => {
                     let (rtx, rrx) = mpsc::channel();
                     let id = req.get("id").cloned().unwrap_or(Value::Null);
-                    if tx.send(Job { req, reply: rtx }).is_err() {
+                    let claimed = Arc::new(AtomicBool::new(false));
+                    let job = Job {
+                        req,
+                        reply: rtx,
+                        claimed: Arc::clone(&claimed),
+                    };
+                    if tx.send(job).is_err() {
                         return;
                     }
                     wake();
-                    rrx.recv_timeout(REPLY_TIMEOUT)
-                        .unwrap_or_else(|_| error_reply(&id, "the app did not answer within 10 s"))
+                    match rrx.recv_timeout(REPLY_TIMEOUT) {
+                        Ok(reply) => reply,
+                        Err(RecvTimeoutError::Disconnected) => {
+                            error_reply(&id, "the app stopped before replying")
+                        }
+                        Err(RecvTimeoutError::Timeout) => {
+                            // The host and timeout race to claim the same request.
+                            let msg = if claimed.swap(true, Ordering::Relaxed) {
+                                "the app started the request but did not reply within 10 s; outcome unknown"
+                            } else {
+                                "the request timed out before the app started it"
+                            };
+                            error_reply(&id, msg)
+                        }
+                    }
                 }
                 Ok(_) => error_reply(&Value::Null, "expected a JSON object"),
                 Err(e) => error_reply(&Value::Null, &format!("invalid JSON: {e}")),
@@ -614,6 +647,54 @@ mod tests {
         assert_eq!(base64_encode(b"Man"), "TWFu");
         assert_eq!(base64_encode(b"Ma"), "TWE=");
         assert!(base64_decode("!!").is_none());
+    }
+
+    #[test]
+    fn poll_and_wait_skip_requests_cancelled_before_execution() {
+        use crate::effect::Command;
+        use crate::ui::Ui;
+        use irui_core::core::Size;
+
+        struct Counter;
+        impl Program for Counter {
+            type Model = u32;
+            type Msg = ();
+            fn update(_: &mut u32, (): ()) -> Command<()> {
+                Command::none()
+            }
+            fn view(count: &mut u32, ui: &mut Ui<'_, ()>) {
+                if ui.button("Add") {
+                    *count += 1;
+                }
+            }
+        }
+
+        let (send, rx) = mpsc::channel();
+        let endpoint = Automation {
+            rx,
+            addr: "127.0.0.1:0".parse().unwrap(),
+        };
+        let mut app = App::<Counter>::new(0, Size::new(100.0, 100.0));
+        app.frame(&FrameInput::default());
+        for wait in [false, true] {
+            let (reply, result) = mpsc::channel();
+            send.send(Job {
+                req: json!({"cmd": "click", "label": "Add"}),
+                reply,
+                claimed: Arc::new(AtomicBool::new(true)),
+            })
+            .unwrap();
+            let answered = if wait {
+                endpoint.wait_with(&mut app, Duration::ZERO, |a, i| {
+                    a.frame(i);
+                })
+            } else {
+                endpoint.poll(&mut app)
+            };
+            assert_eq!(answered, 0);
+            assert_eq!(result.recv(), Err(mpsc::RecvError));
+            assert_eq!(app.model, 0);
+        }
     }
 
     #[test]
