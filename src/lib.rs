@@ -53,7 +53,7 @@ pub use irui_layout::rope_editor;
 #[cfg(feature = "shaped-text")]
 pub use irui_layout::shaping;
 
-pub use irui_core::{anim, core, executor, geom, text_edit};
+pub use irui_core::{anim, core, executor, geom, text_doc, text_edit};
 pub use irui_frontends::{extend, ui};
 
 pub mod render {
@@ -113,6 +113,7 @@ pub use irui_core::executor::{Executor, TaskId};
 pub use irui_core::render::{
     batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem,
 };
+pub use irui_core::text_doc::{DocEdit, Document, Lines, Pos};
 pub use irui_core::text_edit::{EditCommand, EditState, KeyMods, TextBuffer};
 pub use irui_core::tree::{
     arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,
@@ -130,7 +131,7 @@ pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, Vi
 pub use irui_frontends::input::UiEventsInput;
 pub use irui_frontends::ui::{
     App, BoundValue, FlightRecord, FrameInput, FrameStats, Program, ScrollController, Stats,
-    TestHarness, Ui, ROOT_ID,
+    TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES, ROOT_ID,
 };
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text::ParleyTextSystem;

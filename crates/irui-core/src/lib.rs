@@ -27,6 +27,7 @@ pub mod core;
 pub mod executor;
 pub mod geom;
 pub mod render;
+pub mod text_doc;
 pub mod text_edit;
 pub mod tree;
 
@@ -45,6 +46,7 @@ pub use render::{
     batch, translate_items, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu,
     TextItem,
 };
+pub use text_doc::{DocEdit, Document, Lines, Pos};
 pub use text_edit::{EditCommand, EditState, KeyMods, Motion, Segmenter, TextBuffer};
 pub use tree::{
     arrange_ex, build_scene_ex, build_scene_ex_vp, capture_subtree, diff, hash_subtree, measure,

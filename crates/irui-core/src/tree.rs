@@ -71,12 +71,20 @@ pub struct TextCaret {
     pub anchor: u32,
     pub preedit_start: u32,
     pub preedit_end: u32,
+    /// Draw the selection but no caret (a line of a multi-line selection
+    /// that the caret is not on).
+    pub hide_caret: bool,
+    /// The selection continues past the end of this line.
+    pub select_eol: bool,
 }
 impl TextCaret {
     fn hash(&self) -> u64 {
         mix_u64(
-            ((self.cursor as u64) << 32) | self.anchor as u64,
-            ((self.preedit_start as u64) << 32) | self.preedit_end as u64,
+            mix_u64(
+                ((self.cursor as u64) << 32) | self.anchor as u64,
+                ((self.preedit_start as u64) << 32) | self.preedit_end as u64,
+            ),
+            (self.hide_caret as u64) | ((self.select_eol as u64) << 1),
         )
     }
 }
@@ -929,6 +937,40 @@ impl SceneCtx<'_> {
                 }
             }
             Kind::Label => {
+                if let Some(c) = node.caret {
+                    // A one-line label of `Ui::text_view`: selection behind,
+                    // caret in front of the text.
+                    let (fs, x0, y0) = (
+                        st.font_size,
+                        rect.x + st.padding.left,
+                        rect.y + st.padding.top,
+                    );
+                    let line = self.interner.resolve(node.text);
+                    let w = |b: usize| {
+                        let b = line.floor_char_boundary(b);
+                        self.text.measure_any(&line[..b], fs)
+                    };
+                    let (lo, hi) = (
+                        c.cursor.min(c.anchor) as usize,
+                        c.cursor.max(c.anchor) as usize,
+                    );
+                    let (xl, xc) = (x0 + w(lo), x0 + w(c.cursor as usize));
+                    let xh = x0 + w(hi) + if c.select_eol { fs * 0.4 } else { 0.0 };
+                    let caret_rect = (!c.hide_caret).then(|| r(xc, y0, 1.5, fs * 1.25));
+                    if xh > xl {
+                        self.items.push(ri(
+                            r(xl, y0, xh - xl, fs * 1.25),
+                            Color::rgba(46, 139, 255, 110),
+                            0.0,
+                            None,
+                        ));
+                    }
+                    self.items.push(ti(x0, y0, node.text));
+                    if let Some(cr) = caret_rect {
+                        self.items.push(ri(cr, st.fg, 0.0, None));
+                    }
+                    return;
+                }
                 let max_w = (rect.w - st.padding.horizontal()).max(0.0);
                 let sw = self
                     .text

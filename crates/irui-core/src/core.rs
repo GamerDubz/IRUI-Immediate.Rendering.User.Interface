@@ -137,6 +137,11 @@ impl Default for Interner {
     }
 }
 impl Interner {
+    /// Bytes of interned text held. Every distinct string ever interned
+    /// stays until the owner rebuilds the interner.
+    pub fn byte_len(&self) -> usize {
+        self.buf.len()
+    }
     pub fn new() -> Self {
         let mut s = Self::default();
         s.get_or_intern("");

@@ -14,6 +14,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod text_view;
+pub use text_view::TextView;
+
 pub const ROOT_ID: NodeId = 0xffff_ffff_ffff_fffe;
 
 macro_rules! fns {
@@ -770,6 +773,7 @@ impl<'a, M> Ui<'a, M> {
                     anchor: at as u32,
                     preedit_start: r.start as u32,
                     preedit_end: r.end as u32,
+                    ..Default::default()
                 };
                 (std::borrow::Cow::Owned(p), Some(caret))
             }
@@ -1044,7 +1048,14 @@ pub struct Stats {
     pub damage_rects_total: u64,
     pub memo_hits: u64,
     pub memo_misses: u64,
+    /// Times the string interner was rebuilt after passing
+    /// `INTERNER_COMPACT_BYTES`.
+    pub interner_compactions: u64,
 }
+
+/// Interned text above which `App` rebuilds its interner (see
+/// `Stats::interner_compactions`).
+pub const INTERNER_COMPACT_BYTES: usize = 32 << 20;
 
 #[derive(Default)]
 struct AppInner {
@@ -1135,6 +1146,28 @@ impl<P: Program> App<P> {
             inner,
             _program: std::marker::PhantomData,
         }
+    }
+
+    /// Drop every interned string and the caches keyed by them. The next
+    /// frame rebuilds from scratch.
+    fn compact_interner(&mut self) {
+        let d = &mut self.inner;
+        d.interner = Interner::new();
+        d.text_cache.clear();
+        d.memo_templates.clear();
+        d.ink_damage = InkDamage::default();
+        d.layout_cache.clear();
+        d.retained = Retained::default();
+        d.scene.clear();
+        #[cfg(feature = "persistent-arena")]
+        {
+            d.prev_flat.clear();
+            d.prev_ranges.clear();
+            d.prev_subtree.clear();
+        }
+        (d.prev_viewport, d.last_root_hash, d.hit_index_valid) = (None, None, false);
+        d.deps.clear();
+        self.stats.interner_compactions += 1;
     }
 
     pub fn set_text_system(&mut self, sys: Rc<dyn TextSystem>) {
@@ -1263,6 +1296,13 @@ impl<P: Program> App<P> {
             d.wake_at = None;
         }
         d.executor.step_all();
+        if d.interner.byte_len() > INTERNER_COMPACT_BYTES {
+            // Changing text (a scrolled log, a ticking clock) interns new
+            // strings every frame. Start over before that grows without
+            // bound; one full repaint pays for it.
+            self.compact_interner();
+        }
+        let d = &mut self.inner;
         d.arena.reset();
         let root = d.arena.alloc(Node::new(ROOT_ID, Kind::Container));
         d.last_root = root;

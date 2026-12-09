@@ -13,6 +13,17 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   paste, and undo/redo with typing merged per word. `text_area` and
   `text_editor` take Enter and Up/Down. Long single-line text scrolls to keep
   the caret visible. The engine is `irui::text_edit::EditState`, usable on its own.
+- `Ui::text_view`: a virtualized editor and log viewer over any
+  `text_doc::Document` (the built-in `Lines`, optionally capped as a log
+  that drops its oldest lines, or `RopeEditor` with the `rope` feature). Only
+  visible rows become nodes, so a 1,000,000-line document costs the same per
+  frame as a short one (`examples/bench_text_view.rs`). Line numbers,
+  follow-tail, wheel/Page/arrow navigation, multi-line selection, copy, and for
+  editors typing with auto-indent and undo/redo. Long lines are windowed
+  around the caret.
+- `App` rebuilds its string interner after 32 MiB of interned text
+  (`Stats::interner_compactions`); before, every distinct string ever shown
+  stayed in memory.
 - `TestHarness` can drive text fields: `press_with`, `backspace`, `command`,
   `paste`, `ime_preedit`, `ime_commit`.
 
