@@ -330,6 +330,15 @@ fn leaf_size(
     )
 }
 
+// Only use this for a column calculation that discards intrinsic width.
+fn fixed_text_input_height(node: &Node) -> Option<Size> {
+    if node.kind == Kind::TextInput {
+        node.style.height.map(|height| Size::new(0.0, height))
+    } else {
+        None
+    }
+}
+
 /// intrinsic (border-box, excl. own margin) size. Cached by structural hash.
 pub fn measure(
     arena: &Arena<Node>,
@@ -411,8 +420,15 @@ pub fn measure_ex(
         let mut cur = node.first_child;
         while let Some(c) = cur {
             cur = arena.get(c).next_sibling;
-            let cs = measure_ex(arena, interner, text, cache, c, avail, customs);
-            let m = arena.get(c).style.margin;
+            let child = arena.get(c);
+            let known = if node.style.direction == Direction::Column && node.style.width.is_some() {
+                fixed_text_input_height(child)
+            } else {
+                None
+            };
+            let cs = known
+                .unwrap_or_else(|| measure_ex(arena, interner, text, cache, c, avail, customs));
+            let m = child.style.margin;
             let (cm, cc) = match node.style.direction {
                 Direction::Row => (cs.w + m.horizontal(), cs.h + m.vertical()),
                 Direction::Column => (cs.h + m.vertical(), cs.w + m.horizontal()),
@@ -591,7 +607,13 @@ fn arrange_ex_scratch(
     while let Some(c) = cur {
         let child = arena.get(c);
         cur = child.next_sibling;
-        let cs = measure_ex(arena, interner, text, cache, c, avail, customs);
+        let known = if !is_row && node.style.align == Align::Stretch {
+            fixed_text_input_height(child)
+        } else {
+            None
+        };
+        let cs =
+            known.unwrap_or_else(|| measure_ex(arena, interner, text, cache, c, avail, customs));
         scratch.push(cs);
         let m = child.style.margin;
         fixed_main += if is_row {
@@ -884,7 +906,16 @@ fn arrange_inc_rec(
         let child = arena.get(c);
         cur = child.next_sibling;
         let ps_c = prev_slots[c];
-        let cs = if ps_c.sub_hash == child.hash && ps_c.avail == avail {
+        let known = if !is_row && node.style.align == Align::Stretch {
+            fixed_text_input_height(child)
+        } else {
+            None
+        };
+        // Do not store a partial size: a later non-stretch frame may need its width.
+        let cs = if let Some(size) = known {
+            prev_slots[c].avail = Size::new(f32::NAN, f32::NAN);
+            size
+        } else if ps_c.sub_hash == child.hash && ps_c.avail == avail {
             cache.hits += 1;
             ps_c.measured
         } else {

@@ -51,9 +51,40 @@ impl DisplayItem {
 #[derive(Default)]
 #[doc(hidden)]
 pub struct InkDamage {
-    previous: Vec<(TextItem, Rect)>,
-    next: Vec<(TextItem, Rect)>,
-    runs: FastMap<(InternId, u32), Rect>,
+    previous: Vec<InkRun>,
+    next: Vec<InkRun>,
+    runs: FastMap<(InternId, u32), InkMetrics>,
+}
+
+struct InkRun {
+    item: TextItem,
+    rect: Rect,
+    y: Option<(f32, f32)>,
+}
+
+#[derive(Clone, Copy)]
+struct InkMetrics {
+    rect: Rect,
+    // Minimum and maximum top bearings, maximum last occupied mask row.
+    rows: Option<(i32, i32, u32)>,
+}
+
+impl InkMetrics {
+    fn y_span(self, text: &TextItem) -> Option<(f32, f32)> {
+        let y = text.origin.y;
+        let line = text.size * 1.25;
+        let row = line / 7.0;
+        // Include bitmap fallback rows even for glyphs not returned by the
+        // text system. Match the painter's operation order at both extremes.
+        let mut top = y;
+        let mut bottom = ((y + 6.0 * row) + row * 0.85).max((y + row) + (line - 2.0 * row));
+        if let Some((min_top, max_top, last_row)) = self.rows {
+            let baseline = y + text.size * 0.9;
+            top = top.min(baseline - max_top as f32);
+            bottom = bottom.max((baseline - min_top as f32) + last_row as f32);
+        }
+        (line > 0.0 && top.is_finite() && bottom.is_finite()).then_some((top, bottom))
+    }
 }
 
 impl InkDamage {
@@ -66,28 +97,31 @@ impl InkDamage {
         damage: &mut Damage,
     ) {
         self.next.clear();
+        let stable = sys.stable_glyphs();
         for text in items.iter().filter_map(|item| match item {
             DisplayItem::Text(t) => Some(t),
             _ => None,
         }) {
             let previous = self.previous.get(self.next.len());
-            let rect = if let Some((_, rect)) = previous.filter(|(old, _)| old == text) {
-                *rect
+            let (rect, y) = if let Some(old) = previous.filter(|old| old.item == *text) {
+                (old.rect, old.y)
             } else {
-                if let Some((_, old)) = previous {
-                    damage.add(*old);
+                if let Some(old) = previous {
+                    damage.add(old.rect);
                 }
                 let key = (text.text, text.size.to_bits());
                 let ink = if let Some(&ink) = self.runs.get(&key) {
                     ink
                 } else {
-                    let ink = shaped_ink(interner.resolve(text.text), text.size, sys);
+                    let ink = shaped_ink(interner.resolve(text.text), text.size, sys, stable);
                     if self.runs.len() == 1024 {
                         self.runs.clear();
                     }
                     self.runs.insert(key, ink);
                     ink
                 };
+                let y = stable.then(|| ink.y_span(text)).flatten();
+                let ink = ink.rect;
                 let rect = if ink.is_empty() {
                     Rect::EMPTY
                 } else {
@@ -97,19 +131,24 @@ impl InkDamage {
                         .inflate(1.0)
                 };
                 damage.add(rect);
-                rect
+                (rect, y)
             };
-            self.next.push((*text, rect));
+            self.next.push(InkRun {
+                item: *text,
+                rect,
+                y,
+            });
         }
-        for (_, rect) in self.previous.iter().skip(self.next.len()) {
-            damage.add(*rect);
+        for old in self.previous.iter().skip(self.next.len()) {
+            damage.add(old.rect);
         }
         core::mem::swap(&mut self.previous, &mut self.next);
     }
 }
 
-fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem) -> Rect {
+fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem, stable: bool) -> InkMetrics {
     let mut bounds = Rect::EMPTY;
+    let mut rows: Option<(i32, i32, u32)> = None;
     let mut x = 0.0;
     let baseline = size * 0.9;
     for ch in visual_order(text).chars() {
@@ -120,6 +159,13 @@ fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem) -> Rect {
                 g.width as f32,
                 g.height as f32,
             ));
+            if stable && g.width != 0 && g.height != 0 {
+                rows = Some(
+                    rows.map_or((g.top, g.top, g.height - 1), |(min, max, last)| {
+                        (min.min(g.top), max.max(g.top), last.max(g.height - 1))
+                    }),
+                );
+            }
             x += g.advance;
         } else {
             let advance = char_advance(ch, size);
@@ -127,7 +173,7 @@ fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem) -> Rect {
             x += advance;
         }
     }
-    bounds
+    InkMetrics { rect: bounds, rows }
 }
 
 // ---------------------------------------------------------------- batching
@@ -278,6 +324,12 @@ impl GpuDevice for NullGpu {
 
 // ---------------------------------------------------------------- CPU rasterizer
 
+enum SceneCull<'a> {
+    None,
+    Bitmap(&'a [(f32, f32)]),
+    Shaped(&'a [InkRun]),
+}
+
 pub struct CpuRenderer<B = Vec<u32>> {
     pub fb: B,
     pub w: u32,
@@ -342,7 +394,7 @@ impl CpuRenderer {
                 items_painted: 0,
             };
             let clip = Rect::new(0.0, first as f32, w as f32, rows as f32);
-            strip.render_rects_at::<true>(items, interner, &[clip], None, None, first);
+            strip.render_rects_at::<true>(items, interner, &[clip], None, SceneCull::None, first);
             emit(first, strip.fb);
             first += rows;
         }
@@ -447,7 +499,15 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
             return;
         }
         #[cfg(feature = "std")]
-        if radius > 0.0 && border.is_none() && color.a == 255 {
+        if radius > 0.0
+            && color.a == 255
+            && border.is_none_or(|b| {
+                b.a == 255
+                    && rect.w >= 1.0
+                    && rect.h >= 1.0
+                    && rect.x.abs().max(rect.y.abs()) + rect.w.max(rect.h) < (1 << 24) as f32
+            })
+        {
             let rad = radius.min(rect.w / 2.0).min(rect.h / 2.0);
             if rad <= 0.0 {
                 let value = color.to_argb();
@@ -459,6 +519,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                 return;
             }
             let value = color.to_argb();
+            let border = border.as_ref().map(Color::to_argb);
             let lo_x = rect.x + rad;
             let hi_x = (rect.right() - rad).max(lo_x);
             let lo_y = rect.y + rad;
@@ -514,7 +575,29 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                 }
                 if sx0 < sx1 {
                     let row = strip_row::<STRIP>(y as usize, first_row) * stride;
-                    self.fb.as_mut()[row + sx0 as usize..row + sx1 as usize].fill(value);
+                    let dst = &mut self.fb.as_mut()[row + sx0 as usize..row + sx1 as usize];
+                    if let Some(border) = border {
+                        // Keep the same fractional one-pixel border test as
+                        // the per-pixel path. Only the edge spans need it.
+                        if y as f32 - rect.y < 1.0 || rect.bottom() - (y as f32 + 1.0) < 1.0 {
+                            dst.fill(border);
+                        } else {
+                            let mut left = sx0;
+                            let mut right = sx1;
+                            while left < right && left as f32 - rect.x < 1.0 {
+                                left += 1;
+                            }
+                            while left < right && rect.right() - ((right - 1) as f32 + 1.0) < 1.0 {
+                                right -= 1;
+                            }
+                            let (left, right) = ((left - sx0) as usize, (right - sx0) as usize);
+                            dst[..left].fill(border);
+                            dst[left..right].fill(value);
+                            dst[right..].fill(border);
+                        }
+                    } else {
+                        dst.fill(value);
+                    }
                     written += (sx1 - sx0) as u64;
                 }
             }
@@ -571,6 +654,27 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         self.render_rects(items, interner, &damage.rects, sys, chunk_y);
     }
 
+    /// Use ink records from the latest update of the same scene, interner
+    /// and text system.
+    #[doc(hidden)]
+    pub fn render_with_ink(
+        &mut self,
+        items: &[DisplayItem],
+        interner: &Interner,
+        damage: &Damage,
+        sys: &dyn TextSystem,
+        ink: &InkDamage,
+    ) {
+        self.render_rects_at::<false>(
+            items,
+            interner,
+            &damage.rects,
+            Some(sys),
+            SceneCull::Shaped(&ink.previous),
+            0,
+        );
+    }
+
     pub(crate) fn render_rects(
         &mut self,
         items: &[DisplayItem],
@@ -579,7 +683,12 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         sys: Option<&dyn TextSystem>,
         chunk_y: Option<&[(f32, f32)]>,
     ) {
-        self.render_rects_at::<false>(items, interner, damage, sys, chunk_y, 0);
+        // Unshaped chunk spans do not account for overhang.
+        let cull = match (sys, chunk_y) {
+            (None, Some(bounds)) => SceneCull::Bitmap(bounds),
+            _ => SceneCull::None,
+        };
+        self.render_rects_at::<false>(items, interner, damage, sys, cull, 0);
     }
 
     fn render_rects_at<const STRIP: bool>(
@@ -588,15 +697,13 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         interner: &Interner,
         damage: &[Rect],
         sys: Option<&dyn TextSystem>,
-        chunk_y: Option<&[(f32, f32)]>,
+        cull: SceneCull<'_>,
         first_row: u32,
     ) {
         if damage.is_empty() {
             return;
         }
         let fb_rect = Rect::new(0.0, 0.0, self.w as f32, self.h as f32);
-        // Chunk bounds are only valid for bitmap text (shaped glyphs may overhang).
-        let chunks = if sys.is_none() { chunk_y } else { None };
         for &dr in damage {
             let clip = dr.intersect(fb_rect);
             if clip.is_empty() {
@@ -651,7 +758,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
             if !covered {
                 self.fill_at::<STRIP>(clip, self.clear, 0.0, None, clip, first_row);
             }
-            if let Some(cy) = chunks {
+            if let SceneCull::Bitmap(cy) = cull {
                 for (ci, &(min_y, max_y)) in cy.iter().enumerate() {
                     if max_y <= clip.y || min_y >= clip.bottom() {
                         continue;
@@ -661,6 +768,21 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                     for item in &items[start..end] {
                         self.paint_item::<STRIP>(item, interner, clip, sys, first_row);
                     }
+                }
+            } else if let SceneCull::Shaped(runs) = cull {
+                let mut runs = runs.iter();
+                for item in items {
+                    if let DisplayItem::Text(t) = item {
+                        if runs.next().is_some_and(|r| {
+                            r.item == *t
+                                && r.y
+                                    .is_some_and(|(lo, hi)| lo >= clip.bottom() || hi < clip.y)
+                        }) {
+                            self.items_painted += 1;
+                            continue;
+                        }
+                    }
+                    self.paint_item::<STRIP>(item, interner, clip, sys, first_row);
                 }
             } else {
                 for item in items {
@@ -850,6 +972,18 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                 if let Some(g) = sys.glyph(ch, t.size) {
                     let gx = x + g.left as f32;
                     let gy = baseline - g.top as f32;
+                    x += g.advance;
+                    // Test the first and last sample positions, not the
+                    // advance or nominal line box: either can miss overhang.
+                    if g.width == 0
+                        || g.height == 0
+                        || gx >= clip.right()
+                        || gy >= clip.bottom()
+                        || gx + ((g.width - 1) as f32) < clip.x
+                        || gy + ((g.height - 1) as f32) < clip.y
+                    {
+                        continue;
+                    }
                     for row in 0..g.height {
                         for col in 0..g.width {
                             let a = g.alpha[(row * g.width + col) as usize];
@@ -885,7 +1019,6 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                             self.pixels_written += 1;
                         }
                     }
-                    x += g.advance;
                     continue;
                 }
             }
@@ -1646,33 +1779,203 @@ mod tests {
                 Rect::new(7.5, 6.2, 14.0, 10.0),
             ),
         ];
-        for (rect, radius, clip) in cases {
-            let mut fast = CpuRenderer::new(40, 30, Color::BLACK);
-            fast.fill(rect, Color::WHITE, radius, None, clip);
-            let mut expected_written = 0u64;
-            let r = rect.intersect(clip);
-            let x0 = r.x.max(0.0) as i32;
-            let y0 = r.y.max(0.0) as i32;
-            let x1 = (ceilf(r.right()) as i32).min(40);
-            let y1 = (ceilf(r.bottom()) as i32).min(30);
-            for y in 0..30 {
-                for x in 0..40 {
-                    let inside = x >= x0
-                        && x < x1
-                        && y >= y0
-                        && y < y1
-                        && rounded_contains(rect, radius, x as f32 + 0.5, y as f32 + 0.5);
-                    if inside {
-                        expected_written += 1;
+        let mut state = 13u32;
+        let mut random = |lo, n| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            lo + ((state >> 8) % n) as f32 / 16.0
+        };
+        let extra = (0..512).map(|_| {
+            let rect = Rect::new(
+                random(-37.0, 1477),
+                random(-37.0, 1271),
+                random(0.0625, 1031),
+                random(0.0625, 777),
+            );
+            let radius = random(0.00001, 1033);
+            let clip = Rect::new(
+                random(0.0, 463),
+                random(0.0, 341),
+                random(0.125, 841),
+                random(0.125, 627),
+            );
+            (rect, radius, clip)
+        });
+        for (rect, radius, clip) in cases.into_iter().chain(extra) {
+            for border in [
+                None,
+                Some(Color::rgb(90, 150, 30)),
+                Some(Color::rgba(90, 150, 30, 113)),
+            ] {
+                let mut fast = CpuRenderer::new(40, 30, Color::BLACK);
+                fast.fill(rect, Color::WHITE, radius, border, clip);
+                let mut expected_written = 0u64;
+                let r = rect.intersect(clip);
+                let x0 = r.x.max(0.0) as i32;
+                let y0 = r.y.max(0.0) as i32;
+                let x1 = (ceilf(r.right()) as i32).min(40);
+                let y1 = (ceilf(r.bottom()) as i32).min(30);
+                for y in 0..30 {
+                    for x in 0..40 {
+                        let inside = x >= x0
+                            && x < x1
+                            && y >= y0
+                            && y < y1
+                            && rounded_contains(rect, radius, x as f32 + 0.5, y as f32 + 0.5);
+                        let edge = x as f32 - rect.x < 1.0
+                            || rect.right() - (x as f32 + 1.0) < 1.0
+                            || y as f32 - rect.y < 1.0
+                            || rect.bottom() - (y as f32 + 1.0) < 1.0;
+                        let color = if inside {
+                            expected_written += 1;
+                            if edge {
+                                border.unwrap_or(Color::WHITE)
+                            } else {
+                                Color::WHITE
+                            }
+                        } else {
+                            Color::BLACK
+                        };
+                        assert_eq!(
+                            fast.pixel(x as u32, y as u32),
+                            Color::from_argb(CpuRenderer::<Vec<u32>>::blend(
+                                Color::BLACK.to_argb(),
+                                color
+                            )),
+                            "mismatch at ({x},{y}) for {rect:?} r={radius}, border={border:?}",
+                        );
                     }
-                    assert_eq!(
-                        fast.pixel(x as u32, y as u32),
-                        if inside { Color::WHITE } else { Color::BLACK },
-                        "mismatch at ({x},{y}) for {rect:?} r={radius}"
-                    );
                 }
+                assert_eq!(fast.pixels_written, expected_written);
             }
-            assert_eq!(fast.pixels_written, expected_written);
+        }
+    }
+
+    #[test]
+    fn shaped_glyph_clip_uses_sample_positions_and_keeps_pen_advance() {
+        struct ShiftedGlyphs(core::cell::Cell<usize>);
+        impl TextSystem for ShiftedGlyphs {
+            fn measure(&self, _: &str, _: f32) -> Size {
+                unreachable!()
+            }
+            fn glyph(&self, ch: char, _: f32) -> Option<GlyphImage> {
+                self.0.set(self.0.get() + 1);
+                Some(GlyphImage {
+                    width: 4,
+                    height: 3,
+                    left: if ch == 'A' { -2 } else { -8 },
+                    top: if ch == 'A' { 10 } else { 20 },
+                    advance: 1.5,
+                    alpha: vec![255; 12],
+                })
+            }
+        }
+        let mut interner = Interner::new();
+        let items = [DisplayItem::Text(TextItem {
+            origin: Point::new(7.75, 4.25),
+            text: interner.get_or_intern("AB"),
+            size: 20.0,
+            color: Color::WHITE,
+        })];
+        let sys = ShiftedGlyphs(core::cell::Cell::new(0));
+        for (clip, pixel) in [
+            (Rect::new(6.75, 13.25, 1.0, 1.0), (6, 13)),
+            (Rect::new(0.25, 2.25, 1.01, 1.0), (1, 2)),
+        ] {
+            let mut renderer = CpuRenderer::new(20, 20, Color::BLACK);
+            renderer.render_rects(&items, &interner, &[clip], Some(&sys), None);
+            assert_eq!(renderer.pixel(pixel.0, pixel.1), Color::WHITE);
+            assert_eq!(
+                renderer
+                    .fb
+                    .iter()
+                    .filter(|&&p| p == Color::WHITE.to_argb())
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(sys.0.get(), 4);
+    }
+
+    #[test]
+    fn shaped_line_culling_preserves_overhang_fallback_and_custom_calls() {
+        struct Text {
+            stable: bool,
+            calls: core::cell::Cell<usize>,
+        }
+        impl TextSystem for Text {
+            fn measure(&self, _: &str, _: f32) -> Size {
+                unreachable!()
+            }
+            fn stable_glyphs(&self) -> bool {
+                self.stable
+            }
+            fn glyph(&self, ch: char, _: f32) -> Option<GlyphImage> {
+                self.calls.set(self.calls.get() + 1);
+                if ch == 'F' {
+                    return None;
+                }
+                Some(GlyphImage {
+                    width: 4,
+                    height: 4,
+                    left: -2,
+                    top: if ch == 'A' {
+                        108
+                    } else if ch == 'B' {
+                        -30
+                    } else {
+                        12
+                    },
+                    advance: 5.0,
+                    alpha: vec![128; 16],
+                })
+            }
+        }
+        let mut interner = Interner::new();
+        let items = [("A", 100.25), ("B", -40.25), ("F", 8.25), ("C", 400.25)]
+            .into_iter()
+            .map(|(s, y)| {
+                DisplayItem::Text(TextItem {
+                    origin: Point::new(7.75, y),
+                    text: interner.get_or_intern(s),
+                    size: 20.0,
+                    color: Color::WHITE.with_alpha(172),
+                })
+            })
+            .collect::<Vec<_>>();
+        let damage = Damage {
+            rects: vec![
+                Rect::new(1.25, 7.75, 22.50, 5.75),
+                Rect::new(1.25, 13.25, 22.50, 2.25),
+            ],
+        };
+        for stable in [false, true] {
+            let sys = Text {
+                stable,
+                calls: core::cell::Cell::new(0),
+            };
+            let mut index = InkDamage::default();
+            index.update(&items, &interner, &sys, &mut Damage::default());
+            sys.calls.set(0);
+            let mut reference = CpuRenderer::new(30, 30, Color::BLACK);
+            reference.render_with_sys(&items, &interner, &damage, Some(&sys));
+            let calls = sys.calls.replace(0);
+            let mut tested = CpuRenderer::new(30, 30, Color::BLACK);
+            tested.render_with_ink(&items, &interner, &damage, &sys, &index);
+            assert_eq!(tested.fb, reference.fb);
+            assert_eq!(tested.pixels_written, reference.pixels_written);
+            assert_eq!(tested.items_painted, reference.items_painted);
+            assert_eq!(sys.calls.get() < calls, stable);
+            assert_ne!(
+                tested.pixel(5, 10),
+                Color::BLACK,
+                "ink far above its origin"
+            );
+            assert_ne!(tested.pixel(5, 8), Color::BLACK, "ink below its origin");
+            assert_ne!(
+                tested.pixel(7, 11),
+                Color::BLACK,
+                "missing glyph uses bitmap"
+            );
         }
     }
 
