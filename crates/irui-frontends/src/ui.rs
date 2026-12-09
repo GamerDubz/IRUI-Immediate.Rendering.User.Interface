@@ -1044,6 +1044,7 @@ impl<P: Program> App<P> {
         pub fn retained(&self) -> &Retained { &self.inner.retained }
         pub fn write_ppm(&self, path: &str) -> std::io::Result<()> { self.renderer.write_ppm(path) }
         pub fn dispatch(&mut self, msg: P::Msg) { P::update(&mut self.model, msg); }
+        pub(crate) fn is_custom_widget(&self, id: NodeId) -> bool { self.inner.customs.contains_key(&id) }
         fn has_active_motion(&self) -> bool { self.inner.motion_states.values().any(|s| s.iter().any(|sp| !sp.is_settled())) }
     }
 

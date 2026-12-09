@@ -17,7 +17,8 @@ const USAGE: &str = "usage: irui <command>
   inspect --trace <trace.json> Replay a trace; print its accessibility tree without rendering
   render [--json] [--] [path]  Write the counter scene (default: irui.ppm)
   replay <trace.json> <new-image> Replay the built-in counter; print its accessibility tree as JSON
-  mcp                         Run the read-only MCP server over stdio
+  mcp [--attach <addr>]       Run the MCP server over stdio; --attach drives a running
+                              app started with IRUI_AUTOMATION=1 (prints its address)
   -h, --help                  Show this help
   -V, --version               Alias for version
 
@@ -203,8 +204,18 @@ fn dispatch(args: &[OsString]) -> Result<(), (u8, String)> {
             }
         }
         "replay" => output(replay::run(args)?),
-        "mcp" if args.is_empty() => mcp::serve().map_err(|e| (1, format!("mcp server: {e}"))),
-        "mcp" | "help" | "-h" | "--help" => Err((2, format!("{cmd} does not accept arguments"))),
+        "mcp" => {
+            let attach = match args {
+                [] => None,
+                [f, a] if f == "--attach" => Some(
+                    a.to_str()
+                        .ok_or_else(|| (2, "the attach address must be valid UTF-8".into()))?,
+                ),
+                _ => return Err((2, "expected mcp [--attach <addr>]".into())),
+            };
+            mcp::serve(attach).map_err(|e| (1, format!("mcp server: {e}")))
+        }
+        "help" | "-h" | "--help" => Err((2, format!("{cmd} does not accept arguments"))),
         _ => Err((2, format!("unknown command {cmd:?}"))),
     }
 }

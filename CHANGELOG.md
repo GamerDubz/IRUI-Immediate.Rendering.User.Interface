@@ -6,6 +6,17 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Added
 
+- `automation` feature: run an app with `IRUI_AUTOMATION=1` and it serves a
+  loopback JSON-lines endpoint to click, type, press keys, scroll, focus, read
+  the accessibility tree and frame counters, and take screenshots. The winit
+  runners start it automatically; other hosts call `Automation::poll_with`.
+- The MCP server attaches to such an app (`irui mcp --attach ADDR` or the
+  `irui_attach` tool) with new `irui_tree`, `irui_click`, `irui_type`,
+  `irui_key`, `irui_scroll`, `irui_focus`, `irui_screenshot` (PNG) and
+  `irui_stats` tools. Unattached, the same tools drive the built-in counter.
+- Idle-cost tests (`tests/idle.rs`) and a real-window check
+  (`scripts/idle_e2e.py`, run in CI under Xvfb): untouched windows render 0
+  frames and use no measurable CPU; pointer motion that changes nothing paints nothing.
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
 

@@ -90,7 +90,8 @@ The default build has no optional dependencies. Commonly used features:
 | `clipboard`, `file-dialog` | OS clipboard and native file dialogs |
 | `tui` | A terminal runner over the same scene |
 | `svg-icons`, `png-output` | Small rasterized SVG icons; PNG screenshots for the CLI |
-| `mcp` | The `irui` CLI and its read-only [MCP server](docs/cli.md) |
+| `automation` | A loopback endpoint (`IRUI_AUTOMATION=1`) that tests and AI agents use to drive a running app |
+| `mcp` | The `irui` CLI and its [MCP server](docs/cli.md), which can attach to any app built with `automation` |
 
 The [manifest](Cargo.toml) documents the remaining backends: alternative
 layout (`taffy-layout`, `kasuari-layout`), text (`parley-text`) and rendering
@@ -170,7 +171,7 @@ The `parley-text` feature's dependencies set this floor today.
 - [Guide](GUIDE.md): state, signals, virtual lists and custom widgets
 - [Architecture](ARCHITECTURE.md) and [design records](docs/adr): why IRUI works the way it does
 - [Testing](TESTING.md): headless input, pixel checks and GPU smoke runs
-- [CLI and MCP server](docs/cli.md): render, inspect and replay from the command line
+- [CLI and MCP server](docs/cli.md): render, inspect and replay from the command line, or let an agent click, type, read the accessibility tree and screenshot a running app
 - [Prior art](PROJECT_INDEX.md): the projects that informed IRUI's design
 - [Comparison benchmarks](https://github.com/QromaDigital/IRUI-compare-bench): IRUI against egui, Iced, Slint, GPUI and Fastframe
 

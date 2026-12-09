@@ -6,6 +6,7 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("window", cfg!(feature = "window")),
     ("shaped-text", cfg!(feature = "shaped-text")),
     ("mcp", cfg!(feature = "mcp")),
+    ("automation", cfg!(feature = "automation")),
     ("png-output", cfg!(feature = "png-output")),
     ("svg-icons", cfg!(feature = "svg-icons")),
     ("clipboard", cfg!(feature = "clipboard")),
@@ -54,6 +55,8 @@ pub use irui_layout::rope_editor;
 pub use irui_layout::shaping;
 
 pub use irui_core::{anim, core, executor, geom};
+#[cfg(feature = "automation")]
+pub use irui_frontends::automation;
 pub use irui_frontends::{extend, ui};
 
 pub mod render {

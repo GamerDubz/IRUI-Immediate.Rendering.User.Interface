@@ -1698,6 +1698,7 @@ dependencies = [
  "accesskit",
  "irui-core",
  "irui-layout",
+ "serde_json",
  "ui-events",
  "winit",
 ]

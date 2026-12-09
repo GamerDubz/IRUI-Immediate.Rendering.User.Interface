@@ -203,4 +203,4 @@ ui.key(42); ui.button("target");   // next widget only
 
 - [Testing](TESTING.md) covers simulated input and pixel assertions.
 - [Architecture](ARCHITECTURE.md) describes the extension seams and invariants.
-- The optional `mcp` feature builds the `irui` CLI and its read-only stdio MCP server. Use `irui inspect --json` for demo diagnostics or `irui render PATH` for a local PPM.
+- The optional `mcp` feature builds the `irui` CLI and its stdio MCP server. Use `irui inspect --json` for demo diagnostics or `irui render PATH` for a local PPM. Build an app with the `automation` feature and run it with `IRUI_AUTOMATION=1` to let `irui mcp --attach ADDR` drive it (see [docs/cli.md](docs/cli.md#drive-a-running-app)).

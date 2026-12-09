@@ -47,6 +47,21 @@ jobs:
       - run: cargo +stable check --locked -p irui --no-default-features --features window,shaped-text,clipboard --all-targets
       - run: cargo +stable test --locked -p irui --no-default-features --features png-output,svg-icons
 
+  idle-e2e:
+    name: Zero idle cost and agent automation on a real window (Linux, Xvfb)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xdotool libxkbcommon-x11-0
+      - run: cargo +stable test --locked -p irui --test idle
+      - run: cargo +stable test --locked -p irui --features mcp --test automation
+      - run: cargo +stable build --locked -p irui --example windowed_cpu --features window,softbuffer,automation
+      # 0 frames and ~0 CPU while untouched, 0 painted frames under pointer motion, sleeps again after a click.
+      - run: xvfb-run -a python3 scripts/idle_e2e.py target/debug/examples/windowed_cpu
+
   msrv:
     name: Minimum supported Rust version (1.96)
     runs-on: ubuntu-latest
