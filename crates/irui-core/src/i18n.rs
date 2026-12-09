@@ -413,10 +413,10 @@ impl Catalog {
                 let pc = PluralCategory::parse(cat_name.trim())
                     .ok_or_else(|| err("unknown plural category"))?;
                 let key = lhs[..open].trim();
-                valid_key(key).map_err(&err)?;
-                cat.insert_plural(key, pc, &value).map_err(&err)?;
+                valid_key(key).map_err(err)?;
+                cat.insert_plural(key, pc, &value).map_err(err)?;
             } else {
-                valid_key(lhs).map_err(&err)?;
+                valid_key(lhs).map_err(err)?;
                 if cat.messages.contains_key(lhs) {
                     return Err(err("duplicate key"));
                 }
