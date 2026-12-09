@@ -107,8 +107,11 @@ impl Program for Demo {
             .map_or(16, |size| ((size.h - 90.0) / 23.0).max(0.0) as usize);
         ui.column(Style::default().padding_all(14.0).gap(6.0), |ui| {
             ui.row(Style::default().gap(8.0), |ui| {
-                ui.button_msg("Restart", Msg::Restart);
-                ui.button_msg(if model.paused { "Resume" } else { "Pause" }, Msg::Toggle);
+                ui.add(Button::new("Restart").on_press(Msg::Restart));
+                ui.add(
+                    Button::new(if model.paused { "Resume" } else { "Pause" })
+                        .on_press(Msg::Toggle),
+                );
                 ui.label(if model.cursor == DEMO.len() {
                     "Complete"
                 } else if model.paused {

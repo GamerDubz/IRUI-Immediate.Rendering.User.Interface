@@ -1,5 +1,5 @@
 use super::{mcp, replay};
-use irui::{App, FrameInput, Program, Size, Style, Ui};
+use irui::{App, Button, FrameInput, Program, Size, Style, Ui};
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,
@@ -42,7 +42,7 @@ impl Program for CounterApp {
     fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
             ui.label(&format!("count: {m}"));
-            ui.button_msg("+", Msg::Inc);
+            ui.add(Button::new("+").on_press(Msg::Inc));
         });
     }
 }

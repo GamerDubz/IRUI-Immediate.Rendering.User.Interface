@@ -30,7 +30,7 @@ fn main() {
                     ui.label_styled(title, Style::default().font_size(20.0).fg(Color::WHITE));
                     ui.label(&format!("count: {m}"));
                     ui.row(Style::default().gap(8.0), |ui| {
-                        ui.button_msg("+", Msg::Inc);
+                        ui.add(Button::new("+").on_press(Msg::Inc));
                     });
                 },
             );

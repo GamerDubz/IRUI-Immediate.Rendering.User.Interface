@@ -36,8 +36,8 @@ fn main() {
                     );
                     ui.label(&format!("count: {}", m.count));
                     ui.row(Style::default().gap(8.0), |ui| {
-                        ui.button_msg("-", Msg::Dec);
-                        ui.button_msg("+", Msg::Inc);
+                        ui.add(Button::new("-").on_press(Msg::Dec));
+                        ui.add(Button::new("+").on_press(Msg::Inc));
                     });
                     let (changed, v) = ui.slider(m.volume, Style::default().width(240.0));
                     if changed {

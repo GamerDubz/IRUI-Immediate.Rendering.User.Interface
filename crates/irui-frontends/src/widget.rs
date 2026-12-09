@@ -207,7 +207,7 @@ impl<'a, M> Button<'a, M> {
     }
 
     /// Lets the button take keyboard focus (Tab) and activate with Enter or
-    /// Space, like [`Ui::button_enabled`]. Off by default, like [`Ui::button`]:
+    /// Space. Off by default, like [`Ui::button`]:
     /// the first focusable widget in a view takes focus, so a focusable button
     /// placed above a text field would take typing away from it.
     pub fn focusable(mut self, focusable: bool) -> Self {
@@ -225,11 +225,8 @@ impl<'a, M> Button<'a, M> {
 impl<M> Widget<M> for Button<'_, M> {
     #[track_caller]
     fn ui(self, ui: &mut Ui<'_, M>) -> Response {
-        let clicked = if self.focusable || !self.enabled {
-            ui.button_enabled_styled(&self.text, self.enabled, self.style)
-        } else {
-            ui.button_styled(&self.text, self.style)
-        };
+        let keyboard = self.focusable || !self.enabled;
+        let clicked = ui.button_impl(&self.text, self.enabled, keyboard, self.style);
         if clicked {
             if let Some(msg) = self.on_press {
                 ui.pending.push(msg);
@@ -343,7 +340,7 @@ impl<M> Widget<M> for Checkbox<'_, M> {
     #[track_caller]
     fn ui(mut self, ui: &mut Ui<'_, M>) -> Response {
         let mut v = self.value.get();
-        let changed = ui.checkbox_styled(&self.label, &mut v, self.style);
+        let changed = ui.checkbox_styled(&mut v, &self.label, self.style);
         if changed {
             self.value.set(v);
             if let Some(f) = &self.on_toggle {

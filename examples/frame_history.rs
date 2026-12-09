@@ -133,10 +133,26 @@ impl Program for History {
         ));
         ui.row(Style::default().gap(8.0), |ui| {
             let (i, nav) = (c.selected.get(), Style::default().height(44.0));
-            if ui.button_enabled_styled("Previous frame", i > 0, nav.clone()) {
+            if ui
+                .add(
+                    Button::new("Previous frame")
+                        .enabled(i > 0)
+                        .focusable(true)
+                        .style(nav.clone()),
+                )
+                .clicked()
+            {
                 c.selected.set(i - 1);
             }
-            if ui.button_enabled_styled("Next frame", i + 1 < c.frames.len(), nav) {
+            if ui
+                .add(
+                    Button::new("Next frame")
+                        .enabled(i + 1 < c.frames.len())
+                        .focusable(true)
+                        .style(nav),
+                )
+                .clicked()
+            {
                 c.selected.set(i + 1);
             }
         });

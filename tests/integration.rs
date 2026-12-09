@@ -93,8 +93,8 @@ impl Program for CounterApp {
                 ui.label(&format!("count: {}", m.count));
                 ui.label(&format!("tick: {t}"));
                 ui.row(Style::default().gap(8.0), |ui| {
-                    ui.button_msg("-", Msg::Dec);
-                    ui.button_msg("+", Msg::Inc);
+                    ui.add(Button::new("-").on_press(Msg::Dec));
+                    ui.add(Button::new("+").on_press(Msg::Inc));
                 });
             },
         );
@@ -205,7 +205,7 @@ fn widgets_harness_snapshot_and_button_accessibility() {
         ui.column(
             Style::default().padding_all(12.0).gap(10.0).grow(1.0),
             |ui| {
-                ui.checkbox("agree", &mut m.agree);
+                ui.checkbox(&mut m.agree, "agree");
                 let (ch, v) = ui.slider(m.volume, Style::default().width(200.0));
                 if ch {
                     m.volume = v;
@@ -302,10 +302,16 @@ fn widgets_harness_snapshot_and_button_accessibility() {
     }
     view_app!(Form, FormM, |m, ui| {
         ui.text_input(&mut m.draft, "Name", Style::default());
-        if ui.button_enabled("Save", m.enabled) {
+        if ui
+            .add(Button::new("Save").enabled(m.enabled).focusable(true))
+            .clicked()
+        {
             m.saves += 1;
         }
-        if ui.button_enabled("Cancel", true) {
+        if ui
+            .add(Button::new("Cancel").enabled(true).focusable(true))
+            .clicked()
+        {
             m.cancels += 1;
         }
         ui.text_input(&mut m.second, "Other", Style::default());
@@ -927,7 +933,7 @@ fn harness_window_custom_widget_and_virtual_list() {
         fn view(m: &mut Self::Model, ui: &mut Ui<'_, M7>) {
             ui.window("Harness Window", Style::default(), |ui| {
                 ui.label(&format!("n={}", m.0));
-                ui.button_msg("inc", M7::Inc);
+                ui.add(Button::new("inc").on_press(M7::Inc));
                 ui.text_input(&mut m.1, "name", Style::default());
             });
         }
@@ -1180,7 +1186,7 @@ fn identity_damage_ordering_seams_progress_and_incremental() {
         }
         fn view(m: &mut Self::Model, ui: &mut Ui<'_, OMsg>) {
             ui.column(Style::default().grow(1.0).gap(4.0), |ui| {
-                ui.button_msg("save", OMsg::Save);
+                ui.add(Button::new("save").on_press(OMsg::Save));
                 ui.text_input(&mut m.0, "name", Style::default());
             });
         }

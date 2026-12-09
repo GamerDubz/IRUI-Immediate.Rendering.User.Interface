@@ -4,6 +4,24 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [0.2.0] (not yet tagged)
+
+### Upgrading from 0.1
+
+- `Ui::checkbox` and `Ui::checkbox_styled` take the value first, as in egui:
+  `ui.checkbox(&mut on, "Label")`. The compiler flags every old call with a type
+  error. Swap the first two arguments to fix it.
+- `button_styled`, `button_enabled`, `button_enabled_styled`, `button_msg` and
+  `button_msg_styled` are deprecated in favour of the `Button` builder. They still
+  work and are removed in 0.3. Replace them as follows:
+  - `ui.button_msg(t, msg)` → `ui.add(Button::new(t).on_press(msg))`
+  - `ui.button_styled(t, s)` → `ui.add(Button::new(t).style(s)).clicked()`
+  - `ui.button_enabled(t, en)` → `ui.add(Button::new(t).enabled(en).focusable(true)).clicked()`
+  - add `.style(s)` for the `_styled` variants.
+  `ui.button(t)` stays as the short form.
+- `Program::update` returns `Task<Msg>`. Return `Task::none()` when there is no
+  follow-up work (see the effects entry below).
+
 ### Added
 
 - Migration guides for egui and Iced users (`docs/migrating/`) with side-by-side
@@ -57,6 +75,10 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Changed
 
+- `Ui::checkbox(value, label)` and `Ui::checkbox_styled(value, label, style)`
+  take egui's argument order (breaking; see "Upgrading from 0.1").
+- `Button`, `Checkbox`, `Label`, `Slider`, `TextEdit`, `Response` and `Widget` are
+  also exported from the crate root.
 - `Ui::memo` also reruns when a signal read inside it changes, and it keeps clicks,
   keyboard input, focus, accessibility labels, signal bindings and motions working
   inside reused subtrees. Before, a reused subtree dropped them. Cached subtrees that
@@ -65,6 +87,11 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   hit and miss counters.
 - The framework comparison benchmarks and their patched third-party crates moved to
   [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench). The glyph atlas packing benchmark stays in `bench/glyph-atlas`.
+
+### Deprecated
+
+- `Ui::button_styled`, `button_enabled`, `button_enabled_styled`, `button_msg` and
+  `button_msg_styled`, replaced by `ui.add(Button::new(..))`. Removal is planned for 0.3.
 
 ### Removed
 

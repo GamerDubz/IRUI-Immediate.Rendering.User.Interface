@@ -32,7 +32,7 @@
 //!     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
 //!         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
 //!             ui.label(&format!("count: {}", m.count));
-//!             ui.button_msg("+", Msg::Inc);
+//!             ui.add(Button::new("+").on_press(Msg::Inc));
 //!         });
 //!     }
 //! }
@@ -187,6 +187,7 @@ pub use irui_frontends::ui::{
     App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program, ScrollController,
     Stats, TestHarness, Ui, ROOT_ID,
 };
+pub use irui_frontends::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text::ParleyTextSystem;
 #[cfg(feature = "rope")]
