@@ -86,7 +86,10 @@ impl Program for EffectsDemo {
                 ui.row(Style::default().gap(8.0), |ui| {
                     ui.add(Button::new("Load Cargo.toml").on_press(Msg::LoadFile));
                     ui.add(Button::new("Ask").on_press(Msg::Ask));
-                    ui.add(Button::new(if m.running { "Stop" } else { "Start" }).on_press(Msg::StartStop));
+                    ui.add(
+                        Button::new(if m.running { "Stop" } else { "Start" })
+                            .on_press(Msg::StartStop),
+                    );
                 });
                 let file = match &m.file {
                     None => "file: not loaded".to_owned(),

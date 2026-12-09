@@ -453,9 +453,9 @@ impl<'a, T: SliderNumber, M> Slider<'a, T, M> {
             return end;
         }
         let mixed = lo * (1.0 - frac) + hi * frac;
-        let snapped = self.step.map_or(mixed, |step| {
-            lo + ((mixed - lo) / step).round() * step
-        });
+        let snapped = self
+            .step
+            .map_or(mixed, |step| lo + ((mixed - lo) / step).round() * step);
         let value = T::from_f64(snapped.clamp(lo, hi));
         // Float rounding can land outside the original integer bounds.
         if value < start {
@@ -645,7 +645,9 @@ mod tests {
     impl Program for EguiApp {
         type Model = Egui;
         type Msg = ();
-        fn update(_: &mut Egui, _: ()) -> Task<()> { Task::none() }
+        fn update(_: &mut Egui, _: ()) -> Task<()> {
+            Task::none()
+        }
         fn view(m: &mut Egui, ui: &mut Ui<'_, ()>) {
             ui.heading("Hello");
             ui.horizontal(|ui| {

@@ -236,10 +236,19 @@ impl Program for Demo {
                 ui.row(
                     Style::default().gap(t.space_md).justify(Justify::End),
                     |ui| {
-                        if ui.add(Button::new("Cancel").style(Style::default().bg(t.surface_raised).fg(t.text))).clicked() {
+                        if ui
+                            .add(
+                                Button::new("Cancel")
+                                    .style(Style::default().bg(t.surface_raised).fg(t.text)),
+                            )
+                            .clicked()
+                        {
                             m.confirm = false;
                         }
-                        if ui.add(Button::new("Delete").style(Style::default().bg(t.danger))).clicked() {
+                        if ui
+                            .add(Button::new("Delete").style(Style::default().bg(t.danger)))
+                            .clicked()
+                        {
                             m.todo.clear();
                             m.done.clear();
                             m.confirm = false;

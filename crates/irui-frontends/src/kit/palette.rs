@@ -224,7 +224,10 @@ impl CommandPalette {
                         Color::from_hex(0x1f1f29)
                     };
                     ui.key(*i as u64);
-                    if ui.add(Button::new(items[*i].as_ref()).style(Style::default().bg(bg))).clicked() {
+                    if ui
+                        .add(Button::new(items[*i].as_ref()).style(Style::default().bg(bg)))
+                        .clicked()
+                    {
                         chosen = Some(*i);
                     }
                 }

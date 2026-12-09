@@ -286,7 +286,7 @@ impl<M> Ui<'_, M> {
                     Style::default().bg(Color::TRANSPARENT).fg(t.text)
                 };
                 ui.key(i as u64);
-                if ui.add(Button::new(label).style(s)).clicked() && *selected != i {
+                if ui.add(Button::new(*label).style(s)).clicked() && *selected != i {
                     *selected = i;
                     changed = true;
                 }
@@ -440,7 +440,7 @@ impl<M> Ui<'_, M> {
                     for (i, opt) in options.iter().enumerate() {
                         ui.key(i as u64);
                         let s = ui.item_style(i == *selected);
-                        if ui.add(Button::new(opt).style(s)).clicked() {
+                        if ui.add(Button::new(*opt).style(s)).clicked() {
                             changed = *selected != i;
                             *selected = i;
                             open = false;

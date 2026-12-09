@@ -242,7 +242,13 @@ pub fn tree_view<M>(
                         ui.spacer(Style::default().width(r.depth as f32 * 16.0));
                     }
                     if r.has_children {
-                        if ui.add(Button::new(if r.expanded { "-" } else { "+" }).style(toggle.clone())).clicked() {
+                        if ui
+                            .add(
+                                Button::new(if r.expanded { "-" } else { "+" })
+                                    .style(toggle.clone()),
+                            )
+                            .clicked()
+                        {
                             let open = state.toggle(r.id);
                             state.focused = true;
                             event = Some(TreeEvent::Toggled(r.id, open));
