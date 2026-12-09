@@ -32,6 +32,7 @@
 //! Kind map: 0 Container, 1 Label, 2 Button, 3 TextInput, 4 Checkbox,
 //! 5 Slider, 6 Progress, 7 Image, 8 Custom. Unknown bytes are a
 //! decode error, never a guess.
+#![warn(missing_docs)]
 #![no_std]
 extern crate alloc;
 
@@ -50,13 +51,18 @@ pub struct Patch {
     /// Monotonic sequence number for gap/replay detection (wire v2);
     /// `None` on unsequenced (v1) patches.
     pub seq: Option<u64>,
+    /// Viewport size, when it changed.
     pub viewport: Option<(f32, f32)>,
+    /// Regions to repaint.
     pub damage: Vec<Rect>,
+    /// IDs of nodes removed since the last patch.
     pub removes: Vec<u64>,
+    /// Nodes added or changed since the last patch.
     pub upserts: Vec<NodeSnapshot>,
 }
 
 impl Patch {
+    /// Whether the patch changes no nodes.
     pub fn is_empty(&self) -> bool {
         self.removes.is_empty() && self.upserts.is_empty()
     }
@@ -150,12 +156,18 @@ const JUSTIFIES: [Justify; 4] = [
     Justify::SpaceBetween,
 ];
 
+/// Why a wire patch or event batch could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
+    /// The bytes do not start with the expected magic.
     BadMagic,
+    /// The wire version is not one this build reads.
     UnsupportedVersion(u8),
+    /// The input ended mid-record.
     Truncated,
+    /// A text field is not valid UTF-8.
     InvalidUtf8,
+    /// A field holds an impossible value; the text says which.
     InvalidData(&'static str),
 }
 
@@ -172,6 +184,7 @@ impl fmt::Display for DecodeError {
 }
 
 impl Patch {
+    /// Encodes to wire format v2 (see the crate docs).
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
@@ -200,6 +213,7 @@ impl Patch {
         out
     }
 
+    /// Decodes wire format v1 or v2.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut c = Cursor { bytes, pos: 0 };
         if c.bytes(4)? != MAGIC.as_slice() {

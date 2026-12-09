@@ -7,10 +7,15 @@ use irui_core::core::*;
 use irui_core::render::*;
 use tiny_skia::{Color as SkColor, Paint, Pixmap, Rect as SkRect, Shader, Transform};
 
+/// CPU device that paints the scene with tiny-skia (anti-aliased shapes).
 pub struct TinySkiaDevice {
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
+    /// The painted image, premultiplied RGBA.
     pub pixmap: Pixmap,
+    /// Frames drawn so far.
     pub frames: u64,
 }
 
@@ -26,6 +31,7 @@ fn fill(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Color) {
 }
 
 impl TinySkiaDevice {
+    /// A device with a transparent `width` × `height` pixmap. Panics if either is zero.
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             pixmap: Pixmap::new(width, height).expect("tiny-skia pixmap size"),
@@ -35,6 +41,7 @@ impl TinySkiaDevice {
         }
     }
 
+    /// The pixmap as packed `0xAARRGGBB`, matching [`irui_core::render::CpuRenderer`].
     pub fn framebuffer_argb(&self) -> Vec<u32> {
         self.pixmap
             .pixels()

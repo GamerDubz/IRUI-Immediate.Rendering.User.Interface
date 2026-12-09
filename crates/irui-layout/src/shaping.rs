@@ -18,11 +18,13 @@ struct Inner {
     glyph_keys: FastMap<(char, u32), Option<(CacheKey, f32)>>,
 }
 
+/// Text system backed by cosmic-text: real shaping, system font fallback and swash rasterization.
 pub struct CosmicTextSystem {
     inner: Mutex<Inner>,
 }
 
 impl CosmicTextSystem {
+    /// Scans system fonts, which can take up to a second. Create once and share.
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Inner {

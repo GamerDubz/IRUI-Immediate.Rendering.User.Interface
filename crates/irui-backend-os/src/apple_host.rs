@@ -89,6 +89,7 @@ pub struct AppKitHost {
 }
 
 impl AppKitHost {
+    /// Creates and shows an `NSWindow` of `width` × `height`. Call on the main thread.
     pub fn new(title: &str, width: u32, height: u32) -> Self {
         let mtm = MainThreadMarker::new().expect("AppKit host must be created on the main thread");
         let _ = NSApplication::sharedApplication(mtm);
@@ -119,6 +120,7 @@ impl AppKitHost {
         }
     }
 
+    /// The native view projected for `id`, if any.
     pub fn view_of(&self, id: NodeId) -> Option<&Retained<NSView>> {
         self.map.get(&id)
     }

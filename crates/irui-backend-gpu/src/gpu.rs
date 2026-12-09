@@ -66,14 +66,23 @@ const ATLAS_H: u32 = shelf::BITMAP_ATLAS_H;
 /// Coverage and layout metrics of a packed glyph.
 #[derive(Debug, Clone, Copy)]
 pub struct AtlasGlyph {
+    /// Left texture coordinate in the atlas.
     pub u0: f32,
+    /// Top texture coordinate in the atlas.
     pub v0: f32,
+    /// Right texture coordinate in the atlas.
     pub u1: f32,
+    /// Bottom texture coordinate in the atlas.
     pub v1: f32,
+    /// Horizontal offset from the pen position to the bitmap.
     pub left: f32,
+    /// Vertical offset from the baseline to the bitmap's top.
     pub top: f32,
+    /// Bitmap width in pixels.
     pub w: f32,
+    /// Bitmap height in pixels.
     pub h: f32,
+    /// Horizontal advance to the next glyph.
     pub advance: f32,
 }
 
@@ -488,6 +497,7 @@ fn bgl(binding: u32, visibility: wgpu::ShaderStages, ty: BindingType) -> BindGro
     }
 }
 
+/// wgpu renderer for the batched scene: rounded rectangles as instanced quads, text from a glyph atlas. Draws to a window surface or an offscreen texture.
 pub struct WgpuRenderer {
     device: Device,
     queue: Queue,
@@ -503,8 +513,10 @@ pub struct WgpuRenderer {
     surface: Option<Surface<'static>>,
     config: Option<SurfaceConfiguration>,
     offscreen: Option<Texture>,
+    /// Name of the GPU adapter in use.
     pub adapter_name: String,
     linearize: bool,
+    /// Frames submitted so far.
     pub frames_presented: u64,
     query_set: Option<wgpu::QuerySet>,
     query_buf: Option<Buffer>,
@@ -825,10 +837,12 @@ impl WgpuRenderer {
     pub fn queue(&self) -> &Queue {
         &self.queue
     }
+    /// GPU time of the last frame in microseconds, where the adapter supports timestamp queries.
     pub fn last_gpu_us(&self) -> Option<f64> {
         self.last_gpu_us
     }
 
+    /// Sets the logical viewport size, reconfiguring the surface if there is one.
     pub fn resize(&mut self, size: Size) {
         self.viewport = size;
         self.queue.write_buffer(

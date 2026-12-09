@@ -45,9 +45,13 @@ fn removal_range(text: &str, cursor: usize, backspace: bool) -> Range<usize> {
 
 /// Grapheme-stepping edits for both editor buffers.
 pub trait GraphemeEdit {
+    /// Moves the cursor back one grapheme cluster.
     fn move_left_grapheme(&mut self);
+    /// Moves the cursor forward one grapheme cluster.
     fn move_right_grapheme(&mut self);
+    /// Deletes the grapheme cluster before the cursor.
     fn backspace_grapheme(&mut self);
+    /// Deletes the grapheme cluster after the cursor.
     fn delete_grapheme(&mut self);
 }
 

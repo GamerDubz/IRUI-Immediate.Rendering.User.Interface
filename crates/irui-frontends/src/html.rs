@@ -21,18 +21,24 @@ use std::fmt::Write as _;
 /// One parsed HTML node.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HtmlNode {
+    /// An element with its children.
     Element(Element),
+    /// A text node, with entities decoded.
     Text(String),
 }
 
 /// An HTML element: lowercased tag, attributes in source order, children.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Element {
+    /// Tag name, lowercased.
     pub tag: String,
+    /// Attributes as `(name, value)`, in source order.
     pub attrs: Vec<(String, String)>,
+    /// Child nodes.
     pub children: Vec<HtmlNode>,
 }
 impl Element {
+    /// The value of attribute `name`, if present.
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs
             .iter()
@@ -772,6 +778,7 @@ pub struct HtmlState {
 }
 
 impl HtmlState {
+    /// Empty state: no inputs, checks or clicks.
     pub fn new() -> Self {
         Self::default()
     }
@@ -792,6 +799,7 @@ impl HtmlState {
     pub fn set_media_width(&mut self, width: Option<f32>) {
         self.media_width = width;
     }
+    /// Paths of the buttons clicked since the last call, oldest first.
     pub fn take_clicks(&mut self) -> Vec<String> {
         core::mem::take(&mut self.clicks)
     }
@@ -799,6 +807,7 @@ impl HtmlState {
     pub fn text_input_mut(&mut self, path: &str) -> &mut String {
         self.inputs.entry(path.to_owned()).or_default()
     }
+    /// Whether the checkbox at `path` is checked (unchecked if never seen).
     pub fn checkbox(&self, path: &str) -> bool {
         self.checks.get(path).copied().unwrap_or(false)
     }

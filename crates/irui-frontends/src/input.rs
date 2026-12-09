@@ -8,6 +8,7 @@ use crate::ui::FrameInput;
 use irui_core::core::Point;
 use ui_events::pointer::{PointerButton, PointerEvent};
 
+/// Folds `ui-events` pointer events into the pointer fields of a [`FrameInput`].
 #[derive(Debug, Default)]
 pub struct UiEventsInput {
     mouse: Option<Point>,
@@ -16,10 +17,12 @@ pub struct UiEventsInput {
 }
 
 impl UiEventsInput {
+    /// State with no pointer seen yet.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Updates the pointer state from one event.
     pub fn on_pointer_event(&mut self, ev: &PointerEvent) {
         let pt = |x: f64, y: f64| Some(Point::new(x as f32, y as f32));
         match ev {

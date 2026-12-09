@@ -85,6 +85,7 @@ pub struct UIKitHost {
 }
 
 impl UIKitHost {
+    /// Creates a key window with a root view of `width` × `height` (the title is unused on iOS). Call on the main thread.
     pub fn new(_title: &str, width: u32, height: u32) -> Self {
         let mtm = MainThreadMarker::new().expect("UIKit host must be created on the main thread");
         let frame = NSRect::new(
@@ -109,6 +110,7 @@ impl UIKitHost {
         }
     }
 
+    /// The native view projected for `id`, if any.
     pub fn view_of(&self, id: NodeId) -> Option<&Retained<UIView>> {
         self.map.get(&id)
     }

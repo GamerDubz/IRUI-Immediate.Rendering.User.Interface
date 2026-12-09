@@ -18,11 +18,14 @@ use crate::{apply, DecodeError, Patch};
 /// Sequence/decode failures from applying a patch to a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveViewError {
+    /// The patch bytes could not be decoded.
     Decode(DecodeError),
     /// Sequenced patch arrived out of order (gap or replay); state
     /// was left untouched.
     SequenceMismatch {
+        /// Sequence number the session expected next.
         expected: u64,
+        /// Sequence number the patch carried.
         got: u64,
     },
 }
@@ -53,6 +56,7 @@ pub struct LiveView {
 }
 
 impl LiveView {
+    /// An empty session.
     pub fn new() -> Self {
         Self::default()
     }
@@ -82,6 +86,7 @@ impl LiveView {
         apply(&mut self.state, patch);
         Ok(patch.removes.len() + patch.upserts.len())
     }
+    /// Current nodes, by ID.
     pub fn state(&self) -> &BTreeMap<u64, NodeSnapshot> {
         &self.state
     }
@@ -210,17 +215,29 @@ fn render_node(
 /// Backspace, which core carries as a separate frame flag).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientKey {
+    /// Cursor left.
     Left,
+    /// Cursor right.
     Right,
+    /// Cursor to line start.
     Home,
+    /// Cursor to line end.
     End,
+    /// Delete after the cursor.
     Delete,
+    /// Delete before the cursor.
     Backspace,
+    /// Enter or Return.
     Enter,
+    /// Focus the next control.
     Tab,
+    /// Focus the previous control.
     BackTab,
+    /// Space bar.
     Space,
+    /// Page up.
     PageUp,
+    /// Page down.
     PageDown,
 }
 
@@ -262,11 +279,39 @@ impl From<KeyAction> for ClientKey {
 /// bound-value model of the native hosts), not per-keystroke deltas.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
-    Click { id: u64 },
-    Input { id: u64, value: String },
-    Toggle { id: u64, checked: bool },
-    Slider { id: u64, value: f64 },
-    Key { node: Option<u64>, key: ClientKey },
+    /// A button was pressed.
+    Click {
+        /// The button's node ID.
+        id: u64,
+    },
+    /// A text input now holds `value`.
+    Input {
+        /// The text input's node ID.
+        id: u64,
+        /// The field's full new text.
+        value: String,
+    },
+    /// A checkbox was set to `checked`.
+    Toggle {
+        /// The checkbox's node ID.
+        id: u64,
+        /// The new state.
+        checked: bool,
+    },
+    /// A slider moved to `value` (0..=1).
+    Slider {
+        /// The slider's node ID.
+        id: u64,
+        /// The new position, 0..=1.
+        value: f64,
+    },
+    /// A key was pressed, with the focused node if there is one.
+    Key {
+        /// The focused node, if any.
+        node: Option<u64>,
+        /// The key.
+        key: ClientKey,
+    },
 }
 
 impl ClientEvent {
@@ -283,6 +328,7 @@ impl ClientEvent {
 }
 
 const EVENT_MAGIC: &[u8; 4] = b"IRUE";
+/// Version byte written by [`encode_events`].
 pub const EVENT_WIRE_VERSION: u8 = 1;
 
 /// Encode client events: magic `IRUE` | version u8 | count uvarint |

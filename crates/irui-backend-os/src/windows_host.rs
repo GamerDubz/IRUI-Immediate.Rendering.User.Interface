@@ -144,6 +144,7 @@ pub struct Win32Host {
 }
 
 impl Win32Host {
+    /// Creates and shows a top-level window of `width` × `height` to host native controls.
     pub fn new(title: &str, width: u32, height: u32) -> Result<Self, String> {
         register_class_once();
         let (class, name) = (wide(CLASS_NAME), wide(title));
@@ -180,6 +181,7 @@ impl Win32Host {
         })
     }
 
+    /// The native control projected for `id`, if any.
     pub fn hwnd_of(&self, id: NodeId) -> Option<HWND> {
         self.map.get(&id).copied()
     }

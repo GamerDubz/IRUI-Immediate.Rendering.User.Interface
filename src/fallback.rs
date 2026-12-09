@@ -25,7 +25,9 @@ use {
 /// tiny-skia CPU device when no adapter/device can be created.
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 pub enum FallbackDevice {
+    /// The wgpu renderer.
     Gpu(Box<WgpuRenderer>),
+    /// The tiny-skia CPU device.
     Cpu(Box<TinySkiaDevice>),
 }
 
@@ -43,6 +45,7 @@ impl FallbackDevice {
             Err(_) => Self::Cpu(Box::new(TinySkiaDevice::new(w, h))),
         }
     }
+    /// Whether the GPU renderer is in use.
     pub fn is_gpu(&self) -> bool {
         matches!(self, Self::Gpu(_))
     }

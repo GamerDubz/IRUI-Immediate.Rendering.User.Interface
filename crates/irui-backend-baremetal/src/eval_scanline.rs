@@ -34,6 +34,7 @@ pub fn paint_core_bitmap(
     renderer.pixels_written
 }
 
+/// Prototype: the sample string drawn with embedded-graphics' `FONT_6X10`.
 #[cfg(feature = "embedded-graphics")]
 pub mod embedded_graphics_eval {
     use core::convert::Infallible;
@@ -44,9 +45,13 @@ pub mod embedded_graphics_eval {
 
     /// ARGB framebuffer counting every pixel write.
     pub struct CountingSurface<'a> {
+        /// ARGB pixels, row-major.
         pub fb: &'a mut [u32],
+        /// Width in pixels.
         pub width: u32,
+        /// Height in pixels.
         pub height: u32,
+        /// Pixel writes so far.
         pub writes: u64,
     }
 
@@ -101,6 +106,7 @@ pub mod embedded_graphics_eval {
     }
 }
 
+/// Prototype: the sample string rasterized with fontdue.
 #[cfg(feature = "fontdue")]
 pub mod fontdue_eval {
     use fontdue::{Font, FontSettings};

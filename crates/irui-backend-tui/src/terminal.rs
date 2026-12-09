@@ -34,17 +34,24 @@ fn terminal_char(ch: char) -> char {
     }
 }
 
+/// Terminal device: draws the scene as ANSI text, rewriting only cells that changed.
 pub struct TerminalDevice<W: std::io::Write> {
+    /// Where ANSI output is written.
     pub out: W,
+    /// Terminal width in cells.
     pub cols: u16,
+    /// Terminal height in cells.
     pub rows: u16,
+    /// Logical pixels per cell, horizontally.
     pub cell_w: f32,
+    /// Logical pixels per cell, vertically.
     pub cell_h: f32,
     prev: Vec<TermCell>,
     drawn_once: bool,
 }
 
 impl<W: std::io::Write> TerminalDevice<W> {
+    /// A device writing to `out` for a `cols` × `rows` terminal.
     pub fn new(out: W, cols: u16, rows: u16) -> Self {
         Self {
             out,

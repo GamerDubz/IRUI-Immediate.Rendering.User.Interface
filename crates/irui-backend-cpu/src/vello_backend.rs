@@ -9,15 +9,21 @@ use irui_core::core::*;
 use irui_core::render::*;
 use vello_cpu::{Pixmap, RenderContext, Resources};
 
+/// CPU device that renders the scene with vello_cpu.
 pub struct VelloCpuDevice {
+    /// Width in pixels.
     pub width: u16,
+    /// Height in pixels.
     pub height: u16,
+    /// The rendered image.
     pub pixmap: Pixmap,
     resources: Resources,
+    /// Frames drawn so far.
     pub frames: u64,
 }
 
 impl VelloCpuDevice {
+    /// A device with a `width` × `height` pixmap.
     pub fn new(width: u16, height: u16) -> Self {
         Self {
             pixmap: Pixmap::new(width, height),

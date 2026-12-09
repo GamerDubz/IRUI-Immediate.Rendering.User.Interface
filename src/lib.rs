@@ -43,6 +43,7 @@
 //!     app.write_ppm("frame.ppm").unwrap();
 //! }
 //! ```
+#![warn(missing_docs)]
 
 /// Crate version reported by the CLI and MCP server.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -103,6 +104,7 @@ pub use irui_layout::shaping;
 pub use irui_core::{anim, core, executor, geom};
 pub use irui_frontends::{extend, ui};
 
+/// Scene types and devices from `irui-core`, plus the terminal device.
 pub mod render {
     pub use irui_backend_tui::TerminalDevice;
     pub use irui_core::render::*;

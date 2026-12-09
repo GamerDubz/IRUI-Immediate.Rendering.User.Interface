@@ -17,6 +17,7 @@ use std::rc::Rc;
 use vello::peniko::{Color as VkColor, Fill};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
+/// GPU device that renders the scene with vello's compute pipeline.
 pub struct VelloDevice {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -25,8 +26,11 @@ pub struct VelloDevice {
     surface: Option<wgpu::Surface<'static>>,
     config: Option<wgpu::SurfaceConfiguration>,
     blitter: Option<wgpu::util::TextureBlitter>,
+    /// Target width in pixels.
     pub width: u32,
+    /// Target height in pixels.
     pub height: u32,
+    /// Frames drawn so far.
     pub frames: u64,
     text: Option<Rc<dyn TextSystem>>,
 }
@@ -154,6 +158,7 @@ impl VelloDevice {
         Ok(v)
     }
 
+    /// Resizes the render target and surface (minimum 1 × 1).
     pub fn resize(&mut self, w: u32, h: u32) {
         (self.width, self.height) = (w.max(1), h.max(1));
         self.texture = target_texture(&self.device, self.width, self.height);

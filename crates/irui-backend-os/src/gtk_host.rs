@@ -21,6 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_double, c_int, c_ulong, c_void};
 
+/// Opaque GTK widget, as handed out by [`GtkHost::widget_of`].
 #[repr(C)]
 pub struct GtkWidget {
     _opaque: [u8; 0],
@@ -199,6 +200,7 @@ fn connect(w: Widget, sig: &str, cb: *mut c_void) {
 fn read_entry(e: Widget) -> Option<String> {
     // SAFETY: `e` is a live GtkEditable; GTK returns a NUL-terminated string valid until mutated.
     let p = unsafe { ffi::gtk_editable_get_text(e) };
+    // SAFETY: `p` is non-null and points at that NUL-terminated string.
     (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
 }
 
@@ -212,6 +214,7 @@ pub struct GtkHost {
 }
 
 impl GtkHost {
+    /// Opens a GTK window. Call on the thread that runs the GTK main loop, and only from one thread per process.
     pub fn new(title: &str, width: u32, height: u32) -> Self {
         static THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
         let tid = std::thread::current().id();
@@ -249,6 +252,7 @@ impl GtkHost {
         }
     }
 
+    /// The native widget projected for `id`, if any.
     pub fn widget_of(&self, id: NodeId) -> Option<Widget> {
         self.map.get(&id).copied()
     }
@@ -272,6 +276,7 @@ impl GtkHost {
             if let Some((&id, _)) = self.map.iter().find(|&(_, &w)| w == f) {
                 return Some(id);
             }
+            // SAFETY: `f` is a non-null widget in this window's hierarchy.
             f = unsafe { ffi::gtk_widget_get_parent(f) };
         }
         None

@@ -150,6 +150,7 @@ pub enum NoMsg {}
 /// responses handled inline. CPUI's `App::ui(&mut self, ui: &mut Ui)` and
 /// egui's per-frame closure both reduce to this shape.
 pub trait ImmediateApp {
+    /// Builds this frame's UI, acting on widget responses inline.
     fn ui(&mut self, ui: &mut Ui<'_, NoMsg>);
 }
 /// Wrap an `ImmediateApp` as a IRUI `Program` (state = the app itself).
@@ -168,9 +169,13 @@ impl<T: ImmediateApp> Program for Immediate<T> {
 /// `event`. IRUI's retained diff plays the role of Xilem's view-tree
 /// reconciliation (unchanged subtrees keep their layout via the hash cache).
 pub trait ViewProgram {
+    /// Application state.
     type State;
+    /// Messages emitted by widgets.
     type Msg: Clone;
+    /// Builds the UI from `state`. Must not change it.
     fn view(state: &Self::State, ui: &mut Ui<'_, Self::Msg>);
+    /// Applies one message to `state`.
     fn event(state: &mut Self::State, msg: Self::Msg);
 }
 /// Wrap a `ViewProgram` as a IRUI `Program` (state = the app state).
