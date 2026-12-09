@@ -110,7 +110,7 @@ fn main() {
 | `ui.text_edit_singleline(&mut s)` / `_multiline` | the same | `ui.add(TextEdit::singleline(&mut s).hint_text("Name"))` for a placeholder. |
 | `ui.add_space(8.0)` | the same | |
 | `Response` (`clicked()`, `changed()`) | `Response` from `ui.add(..)`, with `clicked()` and `changed()` | No hover or rect queries on it yet. Use `App::rect_of(id)` after the frame. |
-| `ui.separator()`, `ui.radio_value(..)`, `ui.collapsing(..)`, `ComboBox`, `ui.toggle_value(..)`, tooltips | `separator`, `radio_value`, `collapsing`, `combo_box`, `toggle`, `tooltip` | See the [widget guide](../WIDGETS.md). |
+| `ui.separator()`, `ui.radio_value(..)`, `ui.collapsing(..)`, `ComboBox`, `ui.toggle_value(..)`, `.on_hover_text(..)` | `ui.separator()`, `ui.radio_value(..)`, `ui.collapsing(..)`, `ui.combo_box(..)`, `ui.toggle(..)`, `ui.tooltip(..)` | See [docs/WIDGETS.md](../WIDGETS.md). |
 | `egui::Window::new(title).show(ctx, ..)` | `ui.window(title, style, \|ui\| ..)` | |
 | `ScrollArea::vertical().show_rows(..)` | `ui.virtual_list(..)` / `ui.virtual_scroll(..)` | Only visible rows are built. See the [guide](../../GUIDE.md#4-widgets--virtual-lists--examplesdashboardrs). |
 | `ui.push_id(id, ..)` / `Id` | `ui.key(u64)` before a widget, or `ui.scope("name", \|ui\| ..)` | Identity otherwise comes from the call site and order. See [guide §8](../../GUIDE.md#8-identity-in-dynamic-layouts). |
@@ -124,11 +124,12 @@ fn main() {
 
 - **Styling is per widget, not a global `Visuals`.** Pass a `Style`
   (`Style::default().bg(..).padding_all(..)`) to `row`, `column`, `*_styled`
-  methods or a builder's `.style(..)`. Switch the app's theme with `App::set_theme`.
+  methods or a builder's `.style(..)`. App-wide light and dark themes:
+  `ui.set_theme(Theme::light())` or `App::set_theme(..)`, like egui's `ctx.set_visuals(..)`.
 - **Clicks hit-test last frame's layout**, like egui. A widget that first
   appears this frame responds from the next frame on.
 - **Messages are optional.** egui has none. If you want Elm-style updates,
   implement `Program` instead of `ImmediateApp` and use
   `ui.add(Button::new("+").on_press(Msg::Inc))`. Both styles mix in one view.
-- **Coordinates are logical pixels** in headless apps. In windowed apps they
-  are physical pixels until the HiDPI work (#80) lands.
+- **Coordinates are logical pixels**, like egui's points. The window runners
+  scale to the display's DPI.

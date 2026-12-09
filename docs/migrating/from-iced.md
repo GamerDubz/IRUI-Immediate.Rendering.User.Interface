@@ -123,9 +123,9 @@ impl Program for Counter {
 | `slider(0.0..=100.0, v, Msg::V).step(1.0)` | the same, inside `ui.add(..)` | |
 | `text_input("placeholder", &v).on_input(Msg::Changed)` | the same, inside `ui.add(..)` | `on_submit` isn't supported yet. |
 | `scrollable(..)` | `ui.virtual_scroll(..)` / `ui.virtual_list(..)` | Only visible rows are built. |
-| `Task<Message>` returned from `update` | `irui::Task<Message>` | Return `Task::none()` when there is no follow-up work. The `application` builder also accepts synchronous updates returning `()`. |
-| `Subscription` (`time::every`) | `Program::subscription` with `Subscription::every` | |
-| `Theme::Dark` / styling closures | `Theme::dark()` or `Theme::light()` with `App::set_theme`, plus `Style` per widget. | |
+| `Task<Message>` returned from `update` | `Task<Message>` (`none`, `done`, `perform`, `batch`, `map`, `abortable`...) | With `irui::application`, `update` may return `()` or a `Task`, as in Iced. See `examples/effects.rs`. |
+| `Subscription` (`time::every`) | `Program::subscription` returning `Subscription::every(period, msg)` | |
+| `Theme::Dark` / `.theme(..)` | `ui.set_theme(Theme::dark())` or `App::set_theme(..)`; `Style` per widget | |
 | `iced_test::simulator` | `TestHarness` (`click_text`, `type_text`, `find_access`, `a11y_snapshot`) | Built in. See [Testing](../../TESTING.md). |
 | `widget::Id` / `keyed_column` | `ui.key(u64)` before a widget, or `ui.scope("name", \|ui\| ..)` | Identity otherwise comes from the call site and order. |
 
