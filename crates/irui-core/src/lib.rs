@@ -42,7 +42,7 @@ pub use core::{
     Point, Rect, ShapedText, Signal, Size, Style, TextCache, TextEditor, TextSystem,
 };
 #[cfg(feature = "std")]
-pub use core::{deps_changed, register_wakeup, signal_version, track, FileDialog};
+pub use core::{deps_changed, register_wakeup, report_deps, signal_version, track, FileDialog};
 pub use executor::{Executor, TaskId};
 pub use render::{
     batch, translate_items, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu,
@@ -53,5 +53,3 @@ pub use tree::{
     measure_ex, AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,
     Retained, SpatialIndex, WidgetEvent, WidgetRegistry,
 };
-#[cfg(feature = "persistent-arena")]
-pub use tree::{build_scene_persistent, PrevScene};

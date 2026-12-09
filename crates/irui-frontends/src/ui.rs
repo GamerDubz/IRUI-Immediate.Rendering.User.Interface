@@ -151,6 +151,7 @@ pub trait Program {
 /// Unlike `signal.get()` reads in the view, bindings mutate the node in
 /// place after the view (before hashing), so a signal change alone —
 /// with an otherwise identical view — still produces correct damage.
+#[derive(Clone)]
 pub enum BoundValue {
     /// Text of a label.
     Text(Signal<String>),
@@ -185,6 +186,52 @@ impl UiFrame {
     }
 }
 
+/// Cached subtrees kept between frames for [`Ui::memo`] and [`Ui::reactive`].
+#[derive(Default)]
+pub struct MemoCache {
+    entries: FastMap<NodeId, RegionEntry>,
+    frame: u64,
+    hits: u64,
+    misses: u64,
+}
+
+impl MemoCache {
+    /// Number of cached regions.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    /// Whether no region is cached.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    /// Drops every cached region, so each one rebuilds on its next frame.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+    fn begin_frame(&mut self) {
+        self.frame += 1;
+    }
+    fn end_frame(&mut self) {
+        let frame = self.frame;
+        self.entries.retain(|_, e| e.last_frame == frame);
+    }
+}
+
+struct RegionEntry {
+    inputs: u64,
+    deps: Vec<(u64, u64)>,
+    viewport: Option<Size>,
+    focus: Option<NodeId>,
+    focusables: Vec<NodeId>,
+    bindings: Vec<(NodeId, BoundValue)>,
+    motions: Vec<(u64, Spring)>,
+    access: Vec<(NodeId, AccessInfo)>,
+    cacheable: bool,
+    last_frame: u64,
+    nested: Vec<NodeId>,
+    nodes: Vec<Node>,
+}
+
 /// The view builder passed to [`Program::view`]: call widget methods in order to build this frame's tree.
 pub struct Ui<'a, M> {
     arena: &'a mut Arena<Node>,
@@ -201,12 +248,11 @@ pub struct Ui<'a, M> {
     focus_target: Option<NodeId>,
     focusables: &'a mut Vec<NodeId>,
     focused_button: Option<usize>,
-    memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
+    memo: &'a mut MemoCache,
     loc_counts: FastMap<(NodeId, u64, u8), u32>,
     fmt_buf: String,
-    memo_hits: &'a mut u64,
-    memo_misses: &'a mut u64,
     stack: Vec<UiFrame>,
+    region_stack: Vec<Vec<NodeId>>,
     next_key: Option<u64>,
     next_motion: Option<(u64, Spring)>,
     context: &'a Option<Box<dyn Any + Send>>,
@@ -293,9 +339,7 @@ impl<'a, M> Ui<'a, M> {
         context: &'a Option<Box<dyn Any + Send>>,
         focus: &'a mut Option<NodeId>,
         focusables: &'a mut Vec<NodeId>,
-        memo_templates: &'a mut FastMap<u64, (u64, Vec<Node>)>,
-        memo_hits: &'a mut u64,
-        memo_misses: &'a mut u64,
+        memo: &'a mut MemoCache,
         root: usize,
     ) -> Self {
         let clicked = input.mouse.filter(|_| input.click_edge).and_then(|pt| {
@@ -339,12 +383,11 @@ impl<'a, M> Ui<'a, M> {
             focus_target,
             focusables,
             focused_button: None,
-            memo_templates,
+            memo,
             loc_counts: FastMap::default(),
             fmt_buf: String::new(),
-            memo_hits,
-            memo_misses,
             stack: vec![UiFrame::new(root, root_id)],
+            region_stack: Vec::new(),
             next_key: None,
             next_motion: None,
             context,
@@ -492,48 +535,194 @@ impl<'a, M> Ui<'a, M> {
         focused
     }
 
-    /// Memoized subtree: when `inputs` is unchanged since the last build
-    /// under `key`, the closure is **not run at all** — the previously built
-    /// subtree is cloned from template into this frame's arena. This lifts
-    /// the per-wake view-build ceiling for large static regions (headers,
-    /// sidebars, list rows that repeat). The container is keyed by `key`,
-    /// so identity is position-independent.
+    /// Builds a cached subtree that reruns `f` only when it has to.
+    ///
+    /// `f` runs again when `inputs` differs from the last build, when a
+    /// [`Signal`] that `f` read with [`Signal::get`] has changed since, when
+    /// the viewport size changes, or when this frame's input could reach a
+    /// widget inside it (a click, drag, wheel or accessibility action on
+    /// one of its nodes, a key or text event while it holds focus, or focus
+    /// moving into or out of it). Otherwise the previous nodes are reused
+    /// and `f` is not called, along with everything `f` registered:
+    /// focus order, signal bindings, motions and accessibility labels.
+    ///
+    /// `key` must be unique among the siblings of this region. State that
+    /// `f` reads other than through signals, such as model fields or
+    /// [`Ui::context`], belongs in `inputs`. Regions that hold custom
+    /// widgets always rerun. Regions nest: an outer region that is reused
+    /// skips its inner regions too.
     #[track_caller]
     pub fn memo(&mut self, key: u64, inputs: u64, f: impl FnOnce(&mut Self)) {
-        if let Some((inp, tmpl)) = self.memo_templates.get(&key) {
-            if *inp == inputs {
-                let tmpl = tmpl.clone();
-                *self.memo_hits += 1;
-                self.append_template(&tmpl);
+        self.next_key = Some(key ^ 0x4d45_4d4f);
+        let id = self.node_id_peek(Kind::Container);
+        if let Some(mut entry) = self.memo.entries.remove(&id) {
+            if self.region_reusable(&entry, inputs) {
+                entry.last_frame = self.memo.frame;
+                self.next_key = None;
+                self.memo.hits += 1;
+                report_deps(&entry.deps);
+                self.replay_region(&entry);
+                self.memo.entries.insert(id, entry);
                 return;
             }
         }
-        *self.memo_misses += 1;
-        self.next_key = Some(key ^ 0x4d45_4d4f);
+        self.memo.misses += 1;
+        let (fs, bs, ms) = (
+            self.focusables.len(),
+            self.bindings.len(),
+            self.motions.len(),
+        );
+        let (customs_before, mut deps) = (self.customs.len(), Vec::new());
         let idx = self.push_node(Kind::Container, "", Style::default(), 0.0, false);
+        debug_assert_eq!(self.arena.get(idx).id, id);
+        self.region_stack.push(Vec::new());
         self.push_frame(idx);
-        f(self);
+        track_into(&mut deps, || f(self));
         self.stack.pop();
-        let tmpl = capture_subtree(self.arena, idx);
-        self.memo_templates.insert(key, (inputs, tmpl));
+        let nested = self.region_stack.pop().unwrap_or_default();
+        report_deps(&deps);
+        // The region's nodes were allocated depth-first after `idx`, so the
+        // template is that arena range with links rebased to start at 0.
+        let mut nodes: Vec<Node> = self.arena.as_slice()[idx..]
+            .iter()
+            .map(|n| {
+                let mut c = n.clone();
+                c.first_child = c.first_child.map(|i| i - idx);
+                c.last_child = c.last_child.map(|i| i - idx);
+                c.next_sibling = c.next_sibling.map(|i| i - idx);
+                c
+            })
+            .collect();
+        nodes[0].next_sibling = None;
+        debug_assert_eq!(nodes.len(), capture_subtree(self.arena, idx).len());
+        let focusables = self.focusables[fs..].to_vec();
+        let access = nodes
+            .iter()
+            .filter_map(|n| self.access.get(&n.id).map(|a| (n.id, a.clone())))
+            .collect();
+        let entry = RegionEntry {
+            inputs,
+            deps,
+            viewport: self.viewport,
+            focus: self.focus_target.filter(|f| focusables.contains(f)),
+            focusables,
+            bindings: self.bindings[bs..].to_vec(),
+            motions: self.motions[ms..].to_vec(),
+            access,
+            cacheable: self.customs.len() == customs_before,
+            last_frame: self.memo.frame,
+            nested,
+            nodes,
+        };
+        if let Some(parent) = self.region_stack.last_mut() {
+            parent.extend(entry.nested.iter().copied());
+            parent.push(id);
+        }
+        self.memo.entries.insert(id, entry);
     }
 
-    fn append_template(&mut self, tmpl: &[Node]) {
-        if tmpl.is_empty() {
-            return;
+    /// [`Ui::memo`] without explicit inputs: the subtree reruns only when a
+    /// signal it read changed or input reaches it. Read all changing state
+    /// through [`Signal::get`] inside `f`.
+    #[track_caller]
+    pub fn reactive(&mut self, key: u64, f: impl FnOnce(&mut Self)) {
+        self.memo(key, 0, f);
+    }
+
+    fn region_reusable(&self, e: &RegionEntry, inputs: u64) -> bool {
+        if !e.cacheable || e.inputs != inputs || e.viewport != self.viewport {
+            return false;
         }
-        let map: FastMap<usize, usize> = tmpl
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (i, self.arena.alloc(n.clone())))
-            .collect();
-        for (ti, tn) in tmpl.iter().enumerate() {
-            let n = self.arena.get_mut(map[&ti]);
-            n.first_child = tn.first_child.and_then(|c| map.get(&c).copied());
-            n.last_child = tn.last_child.and_then(|c| map.get(&c).copied());
-            n.next_sibling = tn.next_sibling.and_then(|c| map.get(&c).copied());
+        if deps_changed(&e.deps) {
+            return false;
         }
-        self.link_child(self.stack.last().unwrap().arena_idx, map[&0]);
+        if !e.focusables.is_empty() {
+            let Some(target) = self.focus_target else {
+                return false;
+            };
+            if e.focusables.contains(&target) != e.focus.is_some()
+                || e.focus.is_some_and(|f| f != target)
+            {
+                return false;
+            }
+        }
+        let inp = self.input;
+        let keyboard = inp.key.is_some()
+            || !inp.text.is_empty()
+            || inp.backspace
+            || inp.paste.is_some()
+            || inp.ime_composition.is_some()
+            || inp.ime_commit.is_some();
+        if keyboard && e.focus.is_some() {
+            return false;
+        }
+        let owns = |id: NodeId| e.nodes.iter().any(|n| n.id == id);
+        if inp.access_click.is_some_and(owns) || self.capture.is_some_and(owns) {
+            return false;
+        }
+        if inp.click_edge || inp.mouse_down || inp.scroll_y != 0.0 {
+            if let Some(m) = inp.mouse {
+                let root = e.nodes.first().map(|n| n.id);
+                if root.and_then(|id| self.prev_rect(id)).is_none() {
+                    return false;
+                }
+                let hit = e.nodes.iter().any(|n| {
+                    self.prev_rect(n.id)
+                        .is_some_and(|r| r.inflate(8.0).contains(m))
+                });
+                if hit {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn replay_region(&mut self, e: &RegionEntry) {
+        let base = self.append_template(&e.nodes);
+        self.focusables.extend_from_slice(&e.focusables);
+        if let Some(f) = e.focus {
+            *self.focus = Some(f);
+            if let Some(i) = e
+                .nodes
+                .iter()
+                .position(|n| n.id == f && n.keyboard_button && !n.disabled)
+            {
+                self.focused_button = Some(base + i);
+            }
+        }
+        self.bindings.extend(e.bindings.iter().cloned());
+        self.motions.extend_from_slice(&e.motions);
+        for (id, info) in &e.access {
+            self.access.insert(*id, info.clone());
+        }
+        let frame = self.memo.frame;
+        for id in &e.nested {
+            if let Some(n) = self.memo.entries.get_mut(id) {
+                n.last_frame = frame;
+            }
+        }
+        if let Some(parent) = self.region_stack.last_mut() {
+            parent.extend(e.nested.iter().copied());
+            parent.push(e.nodes[0].id);
+        }
+    }
+
+    /// Appends a captured subtree under the current parent and returns the
+    /// arena index of its root; template node `i` lands at `root + i`.
+    fn append_template(&mut self, tmpl: &[Node]) -> usize {
+        let base = self.arena.alive();
+        for n in tmpl {
+            let mut c = n.clone();
+            c.first_child = c.first_child.map(|i| i + base);
+            c.last_child = c.last_child.map(|i| i + base);
+            c.next_sibling = c.next_sibling.map(|i| i + base);
+            self.arena.alloc(c);
+        }
+        if !tmpl.is_empty() {
+            self.link_child(self.stack.last().unwrap().arena_idx, base);
+        }
+        base
     }
 
     fn link_child(&mut self, parent: usize, child: usize) {
@@ -1112,12 +1301,10 @@ struct AppInner {
     context: Option<Box<dyn Any + Send>>,
     focus: Option<NodeId>,
     focusables: Vec<NodeId>,
-    memo_templates: FastMap<u64, (u64, Vec<Node>)>,
+    memo: MemoCache,
     loc_counts: FastMap<(NodeId, u64, u8), u32>,
     fmt_buf: String,
     ui_stack: Vec<UiFrame>,
-    memo_hits: u64,
-    memo_misses: u64,
     capture: Option<NodeId>,
     deps: Vec<(u64, u64)>,
     last_root_hash: Option<u64>,
@@ -1130,15 +1317,6 @@ struct AppInner {
     new_info: FastMap<NodeId, (Kind, InternId)>,
     new_order: Vec<NodeId>,
     batches: Vec<Batch>,
-    #[cfg(feature = "persistent-arena")]
-    prev_flat: Vec<DisplayItem>,
-    #[cfg(feature = "persistent-arena")]
-    prev_ranges: FastMap<NodeId, (usize, usize)>,
-    #[cfg(feature = "persistent-arena")]
-    rec_ranges: FastMap<NodeId, (usize, usize)>,
-    #[cfg(feature = "persistent-arena")]
-    prev_subtree: FastMap<NodeId, u64>,
-    prev_viewport: Option<Rect>,
 }
 
 /// A running [`Program`]: owns the model and the retained tree, and turns input into frames.
@@ -1188,12 +1366,7 @@ impl<P: Program> App<P> {
         d.ink_damage = InkDamage::default();
         d.layout_cache.clear();
         d.retained = Retained::default();
-        #[cfg(feature = "persistent-arena")]
-        {
-            d.prev_ranges.clear();
-            d.prev_subtree.clear();
-        }
-        (d.prev_viewport, d.last_root_hash) = (None, None);
+        d.last_root_hash = None;
         d.deps.clear();
     }
 
@@ -1259,6 +1432,8 @@ impl<P: Program> App<P> {
         pub fn accessibility(&self) -> &FastMap<NodeId, AccessInfo> { &self.inner.access_info }
         /// Last frame's retained layout state.
         pub fn retained(&self) -> &Retained { &self.inner.retained }
+        /// Subtrees cached by `Ui::memo` and `Ui::reactive`.
+        pub fn memo_cache(&self) -> &MemoCache { &self.inner.memo }
         /// Writes the CPU framebuffer as a binary PPM image.
         pub fn write_ppm(&self, path: &str) -> std::io::Result<()> { self.renderer.write_ppm(path) }
         /// Dispatch a message outside a frame (Elm loop entry point).
@@ -1344,6 +1519,7 @@ impl<P: Program> App<P> {
         d.last_damage.clear();
 
         let prev_rects = std::mem::take(&mut d.retained.rects);
+        d.memo.begin_frame();
         let (pending, forced) = {
             let mut ui = Ui::new(
                 &mut d.arena,
@@ -1358,9 +1534,7 @@ impl<P: Program> App<P> {
                 &d.context,
                 &mut d.focus,
                 &mut d.focusables,
-                &mut d.memo_templates,
-                &mut d.memo_hits,
-                &mut d.memo_misses,
+                &mut d.memo,
                 root,
             );
             ui.loc_counts = std::mem::take(&mut d.loc_counts);
@@ -1388,6 +1562,7 @@ impl<P: Program> App<P> {
             )
         };
         d.retained.rects = prev_rects;
+        d.memo.end_frame();
 
         let had_msgs = !pending.is_empty();
         for m in pending {
@@ -1415,7 +1590,7 @@ impl<P: Program> App<P> {
                 }
             }
         }
-        (self.stats.memo_hits, self.stats.memo_misses) = (d.memo_hits, d.memo_misses);
+        (self.stats.memo_hits, self.stats.memo_misses) = (d.memo.hits, d.memo.misses);
 
         let root_hash = hash_subtree(&mut d.arena, root);
         let hover_now = self.hover_at(input.mouse);
@@ -1554,50 +1729,18 @@ impl<P: Program> App<P> {
 
         marks[1] = ts();
         let content_vp = vp_rect.union(damage.bounds());
-        #[cfg(not(feature = "persistent-arena"))]
-        {
-            d.scene.clear();
-            build_scene_ex_vp(
-                &d.arena,
-                root,
-                &d.new_rects,
-                &mut d.interner,
-                &mut d.text_cache,
-                input.mouse,
-                &mut d.scene,
-                Some(&d.customs),
-                content_vp,
-            );
-        }
-        #[cfg(feature = "persistent-arena")]
-        {
-            std::mem::swap(&mut d.scene, &mut d.prev_flat);
-            std::mem::swap(&mut d.prev_ranges, &mut d.rec_ranges);
-            d.scene.clear();
-            d.rec_ranges.clear();
-            let prev = PrevScene {
-                subtree_hashes: &d.prev_subtree,
-                rects: &d.retained.rects,
-                items_flat: &d.prev_flat,
-                ranges: &d.prev_ranges,
-                viewport: d.prev_viewport,
-            };
-            let prev = (!d.prev_subtree.is_empty()).then_some(&prev);
-            build_scene_persistent(
-                &d.arena,
-                root,
-                &d.new_rects,
-                &mut d.interner,
-                &mut d.text_cache,
-                input.mouse,
-                &mut d.scene,
-                Some(&d.customs),
-                prev,
-                &mut d.rec_ranges,
-                Some(content_vp),
-            );
-        }
-        d.prev_viewport = Some(content_vp);
+        d.scene.clear();
+        build_scene_ex_vp(
+            &d.arena,
+            root,
+            &d.new_rects,
+            &mut d.interner,
+            &mut d.text_cache,
+            input.mouse,
+            &mut d.scene,
+            Some(&d.customs),
+            content_vp,
+        );
         if let Some(sys) = d.text_cache.system().filter(|_| track_ink) {
             d.ink_damage.update(&d.scene, &d.interner, sys, &mut damage);
             for r in &mut damage.rects {
@@ -1626,12 +1769,6 @@ impl<P: Program> App<P> {
         std::mem::swap(&mut d.retained.hashes, &mut d.new_hashes);
         std::mem::swap(&mut d.retained.info, &mut d.new_info);
         std::mem::swap(&mut d.retained.order, &mut d.new_order);
-        #[cfg(feature = "persistent-arena")]
-        {
-            d.prev_subtree.clear();
-            d.prev_subtree
-                .extend(d.arena.iter_alive().map(|(_, n)| (n.id, n.hash)));
-        }
         d.hit_index_valid = input.mouse.is_some();
         if d.hit_index_valid {
             d.hit_index = SpatialIndex::build(&d.retained.rects, &d.retained.order);

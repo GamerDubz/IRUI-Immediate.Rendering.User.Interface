@@ -60,10 +60,11 @@ IRUI needs its own arena node metadata for structural hashing
 ## Addendum (measurement, 10k nodes)
 
 The [large-tree benchmark](../../examples/bench_large.rs) measures
-unvirtualized labels. Use it with the [smaller workload](../../examples/bench.rs)
-to check the optional `persistent-arena` feature for large-tree improvements
-and small-tree regressions. Virtualization and memoization reduce work in
-the default path.
+unvirtualized labels. A `persistent-arena` feature that reused scene items
+for unchanged subtrees was measured at a 5 to 8% gain, had a hover bug, and
+was removed in favour of skipping view work with `ui.reactive` and
+`ui.memo` ([bench_reactive](../../examples/bench_reactive.rs)).
+Virtualization and memoization reduce work in the default path.
 
 ## Consequences
 

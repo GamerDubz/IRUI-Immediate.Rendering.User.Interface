@@ -1,0 +1,20 @@
+[package]
+name = "irui-embedded-sim"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Desktop simulator for the IRUI embedded demo."
+
+[features]
+# Interactive SDL2 window (needs libsdl2-dev). Without it the simulator runs
+# headless: it plays the demo script and writes PNG screenshots.
+window = ["embedded-graphics-simulator/with-sdl"]
+
+[dependencies]
+irui-embedded-demo = { path = "../demo" }
+irui-core = { path = "../../crates/irui-core", default-features = false }
+irui-backend-baremetal = { path = "../../crates/irui-backend-baremetal", features = ["embedded-graphics"] }
+embedded-graphics = "0.8"
+embedded-graphics-simulator = { version = "0.8", default-features = false }
