@@ -109,8 +109,8 @@ jobs:
           if cargo semver-checks --workspace --baseline-rev "origin/$BASE" > semver.txt 2>&1; then
             echo "### No breaking public API changes" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning title=Breaking API change::This PR changes the public API in a breaking way. Note it in CHANGELOG.md; it needs a minor release (docs/STABILITY.md)."
-            { echo "### Breaking public API changes"; echo; echo '```'; tail -c 60000 semver.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=Public API check reported a failure::Review the summary for breaking API changes or a tool error (docs/STABILITY.md)."
+            { echo "### Public API check reported a failure"; echo; echo '```'; tail -c 60000 semver.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
           cat semver.txt
 

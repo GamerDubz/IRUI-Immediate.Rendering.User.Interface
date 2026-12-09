@@ -31,8 +31,8 @@ Covered by these rules:
 Not covered, and free to change in any release:
 
 - Items marked `#[doc(hidden)]` or named with a leading `__` (macro support).
-- Evaluation and experimental features: `persistent-arena`, and in
-  `irui-backend-gpu`, `etagere` and `glyphon-eval`.
+- Evaluation and experimental features in `irui-backend-gpu` include
+  `etagere` and `glyphon-eval`.
 - Exact pixel output, glyph positions and timing. Visual changes are noted in
   the changelog, but they are not breaking.
 - Debug output (`Debug` impls, `debug_tree`, trace files), and the text of
