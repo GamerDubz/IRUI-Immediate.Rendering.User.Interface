@@ -1,4 +1,25 @@
 //! Optional SVG icons for the IRUI scene (`svg-icons` feature).
+//!
+//! Parse a trusted, bundled SVG once per target raster size, retain the icon in
+//! your app model, then pass a cheap clone to `Ui::custom` in each view:
+//!
+//! ```
+//! use irui::{svg::SvgIcon, Style, Ui};
+//!
+//! fn view(icon: &SvgIcon, ui: &mut Ui<'_, ()>) {
+//!     ui.custom(Box::new(icon.clone()), Style::default());
+//! }
+//!
+//! let icon = SvgIcon::new(
+//!     r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M0 0h8v8z"/></svg>"#,
+//!     16, 16,
+//! )?;
+//! # Ok::<(), irui::svg::SvgIconError>(())
+//! ```
+//!
+//! Icons paint as same-color pixel runs through the normal rectangle scene
+//! path, not through a texture upload. This is intended for small decorative
+//! assets, not photographs, large illustrations, or animated SVGs.
 
 use crate::{fnv1a, mix_u64, Color, CustomWidget, DisplayItem, Rect, Size};
 use resvg::{tiny_skia, usvg};
@@ -7,10 +28,14 @@ use std::{fmt, sync::Arc};
 const MAX_SIDE: u32 = 64;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
+/// Why an SVG icon could not be rasterized.
 #[derive(Debug)]
 pub enum SvgIconError {
+    /// Width or height is outside the supported 1–64 pixel range.
     InvalidSize,
+    /// The SVG source is longer than 64 KiB.
     SourceTooLarge,
+    /// The input is not a supported SVG document.
     Parse(usvg::Error),
 }
 
@@ -33,6 +58,7 @@ impl std::error::Error for SvgIconError {
     }
 }
 
+/// A decorative SVG raster, shared across clones without reparsing the SVG.
 #[derive(Clone)]
 pub struct SvgIcon {
     size: Size,
@@ -48,6 +74,11 @@ struct Run {
 }
 
 impl SvgIcon {
+    /// Rasterize trusted SVG markup into the given pixel dimensions.
+    ///
+    /// The viewBox preserves its aspect ratio and is centered. Font rendering
+    /// is not supported; convert text to paths. Embedded and external image
+    /// references are ignored, so this does not load any linked files.
     pub fn new(svg: &str, width: u32, height: u32) -> Result<Self, SvgIconError> {
         if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
             return Err(SvgIconError::InvalidSize);
