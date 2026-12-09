@@ -106,12 +106,13 @@ See [Testing](../TESTING.md#snapshot-tests).
 use irui::persist::Store;
 
 let mut store = Store::new("my-app")?;              // platform config folder
-let mut settings: Settings = store.load_or_default("settings");
+let mut settings: Settings = store.load_or_default("settings")?;
 // After each update; writes only when the JSON changed, atomically.
 store.save("settings", &settings)?;
 ```
 
-A file that no longer parses (say, after a format change) is moved to
-`settings.json.bad` and the default is used, so a bad file never stops the
-app from starting. `IRUI_CONFIG_DIR` overrides the folder for tests and
-portable installs.
+If a file no longer parses, `load_or_default` keeps its bytes in
+`settings.json.bad` or a numbered backup, then uses the default. Existing
+backups are preserved. The original stays in place until the next save;
+read and backup failures are returned to the caller. `IRUI_CONFIG_DIR`
+overrides the folder for tests and portable installs.

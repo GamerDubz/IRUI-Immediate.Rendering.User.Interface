@@ -12,7 +12,7 @@
 //! # struct Settings { dark: bool, recent: Vec<String> }
 //!
 //! let mut store = Store::new("my-app").expect("config folder");
-//! let mut settings: Settings = store.load_or_default("settings");
+//! let mut settings: Settings = store.load_or_default("settings").expect("load settings");
 //! settings.dark = true;
 //! store.save("settings", &settings).expect("save");
 //! ```
@@ -125,29 +125,46 @@ impl Store {
 
     /// Load `key`. `Ok(None)` when it was never saved.
     pub fn load<T: DeserializeOwned>(&mut self, key: &str) -> Result<Option<T>, PersistError> {
+        self.load_inner(key, false)
+    }
+
+    fn load_inner<T: DeserializeOwned>(
+        &mut self,
+        key: &str,
+        recover: bool,
+    ) -> Result<Option<T>, PersistError> {
         let path = self.path(key);
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.saved.remove(key);
+                return Ok(None);
+            }
             Err(e) => return Err(PersistError::Io(path, e)),
         };
-        let v = serde_json::from_slice(&bytes).map_err(|e| PersistError::Format(path, e))?;
-        self.saved.insert(key.to_owned(), hash(&bytes));
-        Ok(Some(v))
+        match serde_json::from_slice(&bytes) {
+            Ok(value) => {
+                self.saved.insert(key.to_owned(), hash(&bytes));
+                Ok(Some(value))
+            }
+            Err(_) if recover => {
+                backup_corrupt(&path, &bytes).map_err(|e| PersistError::Io(path, e))?;
+                self.saved.remove(key);
+                Ok(None)
+            }
+            Err(e) => Err(PersistError::Format(path, e)),
+        }
     }
 
-    /// Load `key`, or `T::default()` when it was never saved or cannot be
-    /// read. An unreadable file (say, from an older app version) is moved to
-    /// `<key>.json.bad` rather than lost, and the default is used.
-    pub fn load_or_default<T: DeserializeOwned + Default>(&mut self, key: &str) -> T {
-        match self.load(key) {
-            Ok(v) => v.unwrap_or_default(),
-            Err(PersistError::Format(p, _)) => {
-                let _ = std::fs::rename(&p, p.with_extension("json.bad"));
-                T::default()
-            }
-            Err(PersistError::Io(..)) => T::default(),
-        }
+    /// Load `key`, or use `T::default()` when it was never saved or cannot be decoded.
+    /// Before recovering, copy the original bytes to `<key>.json.bad` (or a numbered
+    /// backup) without replacing a previous backup. The original stays in place until
+    /// a save. Returns read and backup errors so the caller can choose how to proceed.
+    pub fn load_or_default<T: DeserializeOwned + Default>(
+        &mut self,
+        key: &str,
+    ) -> Result<T, PersistError> {
+        self.load_inner(key, true).map(Option::unwrap_or_default)
     }
 
     /// Save `value` under `key`. Returns `Ok(false)` without touching the
@@ -193,22 +210,44 @@ fn check_key(key: &str) {
     );
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
+fn temporary_write(path: &Path, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let tmp = path.with_extension(format!("json.tmp{}", std::process::id()));
-    let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        // Replaces the old file in one step on every platform std supports.
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    temporary_write(path, bytes)?.persist(path)?;
+    Ok(())
+}
+
+fn backup_corrupt(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut temp = temporary_write(path, bytes)?;
+    let mut index = 0;
+    loop {
+        let backup = if index == 0 {
+            path.with_extension("json.bad")
+        } else {
+            path.with_extension(format!("json.bad.{index}"))
+        };
+        match temp.persist_noclobber(&backup) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if std::fs::read(&backup).is_ok_and(|previous| previous == bytes) {
+                    return Ok(());
+                }
+                temp = e.file;
+                index += 1;
+            }
+            Err(e) => return Err(e.error),
+        }
     }
-    result
 }
 
 #[cfg(test)]
@@ -223,16 +262,11 @@ mod tests {
         recent: Vec<String>,
     }
 
-    fn temp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("irui-persist-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
-    }
-
     #[test]
     fn roundtrip_and_skip_unchanged() {
-        let dir = temp("rt");
-        let mut s = Store::at(&dir);
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
+        let mut s = Store::at(dir);
         assert_eq!(s.load::<Settings>("settings").unwrap(), None);
         let mut v = Settings {
             dark: true,
@@ -244,31 +278,64 @@ mod tests {
         v.zoom = 2.0;
         assert!(s.save("settings", &v).unwrap());
         // A fresh store reads it back and knows it is current.
-        let mut s2 = Store::at(&dir);
+        let mut s2 = Store::at(dir);
         assert_eq!(s2.load::<Settings>("settings").unwrap(), Some(v));
-        let same: Settings = Store::at(&dir).load_or_default("settings");
+        let same: Settings = Store::at(dir).load_or_default("settings").unwrap();
         assert!(!s2.save("settings", &same).unwrap());
-        assert!(std::fs::read_dir(&dir)
+        assert!(std::fs::read_dir(dir)
             .unwrap()
             .all(|e| { !e.unwrap().file_name().to_string_lossy().contains(".tmp") }));
         assert!(s2.remove("settings").unwrap() && !s2.remove("settings").unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn corrupt_file_is_kept_aside() {
-        let dir = temp("bad");
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
         std::fs::write(dir.join("settings.json"), "{ not json").unwrap();
-        let mut s = Store::at(&dir);
+        let mut s = Store::at(dir);
         assert!(matches!(
             s.load::<Settings>("settings"),
             Err(PersistError::Format(..))
         ));
-        let v: Settings = s.load_or_default("settings");
+        let previous = dir.join("settings.json.bad");
+        std::fs::write(&previous, "previous backup").unwrap();
+        let v: Settings = s.load_or_default("settings").unwrap();
         assert_eq!(v, Settings::default());
-        assert!(dir.join("settings.json.bad").exists() && !dir.join("settings.json").exists());
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            std::fs::read_to_string(s.path("settings")).unwrap(),
+            "{ not json"
+        );
+        assert!(s.save("settings", &v).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(previous).unwrap(),
+            "previous backup"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings.json.bad.1")).unwrap(),
+            "{ not json"
+        );
+    }
+
+    #[test]
+    fn separate_writers_commit_complete_json() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
+        let barrier = std::sync::Barrier::new(2);
+        let values = ["a".repeat(64 * 1024), "b".repeat(64 * 1024)];
+        std::thread::scope(|scope| {
+            for value in &values {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let mut store = Store::at(dir);
+                    barrier.wait();
+                    assert!(store.save("shared", value).unwrap());
+                });
+            }
+        });
+        let value = Store::at(dir).load::<String>("shared").unwrap().unwrap();
+        assert!(values.contains(&value));
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
     }
 
     #[test]
