@@ -10,17 +10,25 @@ use alloc::vec::Vec;
 /// damage to repaint. Mirrors the `GpuDevice::draw` call `App` makes
 /// today, so existing backends implement `IRUIBackend` by delegating.
 pub struct Frame<'a> {
+    /// Scene items in paint order.
     pub items: &'a [DisplayItem],
+    /// Draw batches over `items`.
     pub batches: &'a [Batch],
+    /// Resolves the text in `items`.
     pub interner: &'a Interner,
+    /// Regions to repaint. Empty means repaint everything.
     pub damage_rects: &'a [Rect],
 }
 
 /// Universal contract implemented by every Layer 4 target backend.
 pub trait IRUIBackend {
+    /// Why rendering or polling failed. Use [`core::convert::Infallible`] when it cannot.
     type Error;
+    /// Input event type this backend produces.
     type Input;
+    /// Draws one frame, repainting only `frame.damage_rects` where the backend can.
     fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), Self::Error>;
+    /// Appends any input events received since the last call to `out`.
     fn poll_events(&mut self, out: &mut Vec<Self::Input>) -> Result<(), Self::Error>;
 }
 

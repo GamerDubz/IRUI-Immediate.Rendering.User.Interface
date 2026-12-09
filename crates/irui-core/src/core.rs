@@ -58,6 +58,7 @@ impl Hasher for FastHasher {
     }
     write_ints!(write_u8: u8, write_u16: u16, write_u32: u32, write_u64: u64, write_usize: usize, write_i32: i32, write_i64: i64);
 }
+/// Builds [`FastHasher`]s for [`FastMap`].
 #[derive(Default, Clone)]
 pub struct BuildFastHasher;
 impl BuildHasher for BuildFastHasher {
@@ -72,6 +73,7 @@ impl BuildHasher for BuildFastHasher {
 /// iteration order; std behaviour is unchanged.
 #[cfg(feature = "std")]
 pub type FastMap<K, V> = std::collections::HashMap<K, V, BuildFastHasher>;
+/// Integer-keyed map for hot paths (no_std build: a `BTreeMap`).
 #[cfg(not(feature = "std"))]
 pub type FastMap<K, V> = alloc::collections::BTreeMap<K, V>;
 
@@ -79,7 +81,9 @@ pub type FastMap<K, V> = alloc::collections::BTreeMap<K, V>;
 /// (slot reused since issue) resolve to `None` instead of the wrong value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GenHandle {
+    /// Slot index.
     pub idx: u32,
+    /// Arena generation the handle was issued in.
     pub gen: u32,
 }
 
@@ -100,23 +104,36 @@ impl<T> Default for Arena<T> {
 }
 impl<T> Arena<T> {
     fwd! {
+        /// A handle to slot `i` in the current generation, or `None` if out of range.
         #[inline] pub fn handle(&self, i: usize) -> Option<GenHandle> => (i < self.slots.len()).then_some(GenHandle { idx: i as u32, gen: self.generation });
+        /// The value behind `h`, or `None` if the arena was reset since `h` was issued.
         #[inline] pub fn get_gen(&self, h: GenHandle) -> Option<&T> => (h.gen == self.generation).then(|| self.slots.get(h.idx as usize)).flatten();
+        /// The value in slot `i`. Panics if out of range.
         #[inline(always)] pub fn get(&self, i: usize) -> &T => &self.slots[i];
+        /// Every live value, by slot.
         #[inline(always)] pub fn as_slice(&self) -> &[T] => &self.slots;
+        /// Number of live values.
         #[inline] pub fn alive(&self) -> usize => self.slots.len();
+        /// Live values with their slot indices.
         #[inline] pub fn iter_alive(&self) -> impl Iterator<Item = (usize, &T)> => self.slots.iter().enumerate();
+        /// Slots the arena can hold before reallocating.
         #[inline] pub fn capacity(&self) -> usize => self.slots.capacity();
     }
     fwd_mut! {
+        /// Stores `v` and returns its slot index.
         #[inline] pub fn alloc(&mut self, v: T) -> usize => { let i = self.slots.len(); self.slots.push(v); i };
+        /// Mutable access through a handle; `None` if the handle is stale.
         #[inline] pub fn get_gen_mut(&mut self, h: GenHandle) -> Option<&mut T> => (h.gen == self.generation).then(|| self.slots.get_mut(h.idx as usize)).flatten();
+        /// Mutable access to slot `i`. Panics if out of range.
         #[inline(always)] pub fn get_mut(&mut self, i: usize) -> &mut T => &mut self.slots[i];
+        /// Every live value, mutably.
         #[inline(always)] pub fn as_mut_slice(&mut self) -> &mut [T] => &mut self.slots;
+        /// Drops every value and starts a new generation, keeping the capacity. Old handles stop resolving.
         #[inline] pub fn reset(&mut self) => { self.slots.clear(); self.generation = self.generation.wrapping_add(1); };
     }
 }
 
+/// Handle to a string stored in an [`Interner`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct InternId(pub u32);
 
@@ -157,6 +174,7 @@ impl Default for Interner {
     }
 }
 impl Interner {
+    /// An empty interner.
     pub fn new() -> Self {
         let mut s = Self::default();
         s.get_or_intern("");
@@ -196,6 +214,7 @@ impl Interner {
         }
         self.table = tbl;
     }
+    /// The ID for `s`, storing it first if it is new.
     #[inline]
     pub fn get_or_intern(&mut self, s: &str) -> InternId {
         if s.is_empty() && self.entries.first().is_some_and(|e| e.start == e.end) {
@@ -230,25 +249,36 @@ impl Interner {
         InternId(id)
     }
     fwd! {
+        /// The string for `id`. Panics if `id` came from another interner.
         #[inline(always)] pub fn resolve(&self, id: InternId) -> &str => { let e = self.entries[id.0 as usize]; &self.buf[e.start..e.end] };
+        /// The ID for `s` if it has been interned.
         #[inline] pub fn find(&self, s: &str) -> Option<InternId> => {
             if s.is_empty() && self.entries.first().is_some_and(|e| e.start == e.end) { return Some(InternId(0)); }
             self.probe(s.as_bytes(), hash_str(s)).ok().map(InternId)
         };
+        /// The ID `s` has, or would get if interned next.
         #[inline] pub fn peek_id(&self, s: &str) -> InternId => self.find(s).unwrap_or(InternId(self.entries.len() as u32));
+        /// Number of interned strings.
         #[inline] pub fn len(&self) -> usize => self.entries.len();
+        /// Whether nothing has been interned.
         #[inline] pub fn is_empty(&self) -> bool => self.entries.is_empty();
     }
 }
 
+/// One shaped character.
 #[derive(Debug, Clone)]
 pub struct Glyph {
+    /// The character.
     pub ch: char,
+    /// Horizontal advance in pixels.
     pub advance: f32,
 }
+/// Text after shaping: glyphs plus the overall size.
 #[derive(Debug, Clone)]
 pub struct ShapedText {
+    /// Glyphs in logical order.
     pub glyphs: Vec<Glyph>,
+    /// Width of the widest line by the total line height.
     pub size: Size,
 }
 
@@ -397,6 +427,7 @@ pub fn measure_text_size(text: &str, font_size: f32) -> Size {
     Size::new(w, font_size * 1.25 * lines as f32)
 }
 
+/// Shapes `text` with the built-in width model (no font backend), splitting lines at newlines.
 pub fn shape_text(text: &str, font_size: f32) -> ShapedText {
     let mut glyphs = Vec::with_capacity(text.len());
     let (mut w, mut lines) = (0.0f32, 0usize);
@@ -470,6 +501,7 @@ pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec
 /// monospace-ish advance model; swap this to change measurement without
 /// touching layout. Note: one `TextCache` should serve one system.
 pub trait TextSystem {
+    /// Size of `text` at `font_size`, without wrapping (each newline starts a line).
     fn measure(&self, text: &str, font_size: f32) -> Size;
     /// Measure with word-wrapping at `max_w`. Default: greedy wrap over
     /// `measure`; backends with real line layout (cosmic-text) override.
@@ -504,7 +536,9 @@ pub trait TextSystem {
 
 /// OS clipboard seam (arboard implementation behind the `clipboard` feature).
 pub trait Clipboard: Send {
+    /// Current clipboard text, or `None` when empty, non-text or unavailable.
     fn get_text(&mut self) -> Option<String>;
+    /// Replaces the clipboard text. Returns whether it worked.
     fn set_text(&mut self, text: &str) -> bool;
 }
 
@@ -514,18 +548,26 @@ pub trait Clipboard: Send {
 /// std-only: `PathBuf` has no `alloc` equivalent.
 #[cfg(feature = "std")]
 pub trait FileDialog: Send {
+    /// Asks the user for an existing file.
     fn open_file(&self, title: &str) -> Option<std::path::PathBuf>;
+    /// Asks the user where to save a file.
     fn save_file(&self, title: &str) -> Option<std::path::PathBuf>;
+    /// Asks the user for a folder.
     fn open_folder(&self, title: &str) -> Option<std::path::PathBuf>;
 }
 
 /// One outline command of a glyph (backend-neutral path segment).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OutlineCmd {
+    /// Starts a new contour at `(x, y)`.
     MoveTo(f32, f32),
+    /// Straight line to `(x, y)`.
     LineTo(f32, f32),
+    /// Quadratic curve: control point, then end point.
     QuadTo(f32, f32, f32, f32),
+    /// Cubic curve: two control points, then end point.
     CubicTo(f32, f32, f32, f32, f32, f32),
+    /// Closes the current contour.
     Close,
 }
 
@@ -533,14 +575,21 @@ pub enum OutlineCmd {
 /// bearing from the glyph origin, `top` is pixels above the baseline.
 #[derive(Debug, Clone)]
 pub struct GlyphImage {
+    /// Bitmap width in pixels.
     pub width: u32,
+    /// Bitmap height in pixels.
     pub height: u32,
+    /// Horizontal offset from the glyph origin to the bitmap's left edge.
     pub left: i32,
+    /// Pixels from the baseline up to the bitmap's top edge.
     pub top: i32,
+    /// Horizontal advance to the next glyph.
     pub advance: f32,
+    /// Coverage, one byte per pixel, row-major.
     pub alpha: Vec<u8>,
 }
 
+/// The built-in text system: the monospace-ish width model and a 5×7 bitmap font. Used when no other system is installed.
 #[derive(Debug, Default)]
 pub struct DefaultTextSystem;
 impl TextSystem for DefaultTextSystem {
@@ -555,21 +604,28 @@ impl TextSystem for DefaultTextSystem {
 pub struct TextCache {
     map: FastMap<(InternId, u32, u32), Rc<ShapedText>>,
     sizes: FastMap<(InternId, u32, u32), Size>,
+    /// Lookups answered from the cache.
     pub hits: u64,
+    /// Lookups that had to measure.
     pub misses: u64,
     sys: Option<Rc<dyn TextSystem>>,
 }
 impl TextCache {
     fwd! {
+        /// The installed text system, if any.
         pub fn system(&self) -> Option<&dyn TextSystem> => self.sys.as_deref();
+        /// Width of `s` at size `fs`, measured directly (not cached).
         #[inline] pub fn measure_any(&self, s: &str, fs: f32) -> f32 => self.sys.as_deref().map_or_else(|| measure_text_size(s, fs).w, |t| t.measure(s, fs).w);
+        /// Number of cached entries.
         pub fn len(&self) -> usize => self.sizes.len().max(self.map.len());
+        /// Whether the cache is empty.
         pub fn is_empty(&self) -> bool => self.sizes.is_empty() && self.map.is_empty();
     }
     fwd_mut! {
         /// Use a custom shaping backend for measurement (and glyph rasterization
         /// where the backend provides it). Clears cached measurements.
         pub fn set_system(&mut self, sys: Rc<dyn TextSystem>) => { self.sys = Some(sys); self.clear(); };
+        /// Drops every cached measurement.
         pub fn clear(&mut self) => { self.map.clear(); self.sizes.clear(); };
     }
     #[inline]
@@ -596,6 +652,7 @@ impl TextCache {
                 .map_or_else(|| measure_text_size(s, fs), |t| t.measure(s, fs))
         })
     }
+    /// Shapes interned `text` at size `fs`, from the cache when possible.
     pub fn measure_str(&mut self, inr: &Interner, text: InternId, fs: f32) -> Rc<ShapedText> {
         let key = (text, fs.to_bits(), 0);
         if let Some(v) = self.map.get(&key) {
@@ -648,16 +705,27 @@ impl TextCache {
 /// Discrete keys (platform-filled; see `FrameInput::key`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyAction {
+    /// Cursor one character left.
     Left,
+    /// Cursor one character right.
     Right,
+    /// Cursor to line start.
     Home,
+    /// Cursor to line end.
     End,
+    /// Delete the character after the cursor.
     Delete,
+    /// Focus the next widget.
     Tab,
+    /// Focus the previous widget (Shift+Tab).
     BackTab,
+    /// Enter or Return.
     Enter,
+    /// Space bar (activates the focused button or checkbox).
     Space,
+    /// Scroll or move up a page.
     PageUp,
+    /// Scroll or move down a page.
     PageDown,
 }
 
@@ -665,10 +733,13 @@ pub enum KeyAction {
 /// byte cursor; the optional rope-backed editor supports larger documents).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextEditor {
+    /// The buffer contents.
     pub text: String,
+    /// Cursor position as a byte offset into `text`, kept on a character boundary.
     pub cursor: usize,
 }
 impl TextEditor {
+    /// An editor over `text` with the cursor at the end.
     pub fn new(text: String) -> Self {
         let cursor = text.len();
         Self { text, cursor }
@@ -689,17 +760,26 @@ impl TextEditor {
             .map_or(0, char::len_utf8)
     }
     fwd! {
+        /// Number of lines, counting a trailing empty line.
         pub fn line_count(&self) -> usize => self.text.matches('\n').count() + 1;
     }
     fwd_mut! {
+        /// Inserts `s` at the cursor and moves the cursor past it.
         pub fn insert_str(&mut self, s: &str) => { self.clamp(); self.text.insert_str(self.cursor, s); self.cursor += s.len(); };
+        /// Deletes the character before the cursor.
         pub fn backspace(&mut self) => { self.clamp(); let n = self.prev_len(); if n > 0 { self.cursor -= n; self.text.drain(self.cursor..self.cursor + n); } };
+        /// Deletes the character after the cursor.
         pub fn delete(&mut self) => { self.clamp(); let n = self.next_len(); if n > 0 { self.text.drain(self.cursor..self.cursor + n); } };
+        /// Moves the cursor one character left.
         pub fn move_left(&mut self) => { self.clamp(); self.cursor -= self.prev_len(); };
+        /// Moves the cursor one character right.
         pub fn move_right(&mut self) => { self.clamp(); self.cursor += self.next_len(); };
+        /// Moves the cursor to the start of its line.
         pub fn move_home(&mut self) => { self.clamp(); self.cursor = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1); };
+        /// Moves the cursor to the end of its line.
         pub fn move_end(&mut self) => { self.clamp(); self.cursor = self.text[self.cursor..].find('\n').map_or(self.text.len(), |i| self.cursor + i); };
     }
+    /// Applies a navigation or delete key. Other keys are ignored.
     pub fn apply_key(&mut self, key: KeyAction) {
         match key {
             KeyAction::Left => self.move_left(),
@@ -730,6 +810,7 @@ thread_local! {
 pub fn register_wakeup<F: Fn() + Send + Sync + 'static>(f: F) {
     WAKERS.with(|w| w.borrow_mut().push(alloc::sync::Arc::new(f)));
 }
+/// Current version of the signal with this ID (0 if unknown).
 #[cfg(feature = "std")]
 pub fn signal_version(id: u64) -> u64 {
     SIGNAL_VERSIONS.with(|m| m.borrow().get(&id).copied().unwrap_or(0))
@@ -752,6 +833,7 @@ pub fn track_into<T>(deps: &mut Vec<(u64, u64)>, f: impl FnOnce() -> T) -> T {
     *deps = TRACK_STACK.with(|s| s.borrow_mut().pop().unwrap());
     out
 }
+/// Whether any signal in a [`track`] snapshot has changed since it was taken.
 #[cfg(feature = "std")]
 pub fn deps_changed(deps: &[(u64, u64)]) -> bool {
     deps.iter().any(|&(id, v)| signal_version(id) != v)
@@ -776,6 +858,7 @@ impl<T> Clone for Signal<T> {
     }
 }
 impl<T: Clone + PartialEq> Signal<T> {
+    /// A signal holding `initial`.
     pub fn new(initial: T) -> Self {
         #[cfg(feature = "std")]
         let id = NEXT_SIGNAL.with(|n| {
@@ -790,6 +873,7 @@ impl<T: Clone + PartialEq> Signal<T> {
             inner: Rc::new(RefCell::new((initial, 0))),
         }
     }
+    /// The current value, recording a dependency when called inside [`track`].
     pub fn get(&self) -> T {
         let (v, _ver) = self.inner.borrow().clone();
         #[cfg(feature = "std")]
@@ -802,12 +886,15 @@ impl<T: Clone + PartialEq> Signal<T> {
         });
         v
     }
+    /// The current value, without recording a dependency.
     pub fn peek(&self) -> T {
         self.inner.borrow().0.clone()
     }
+    /// How many times the value has changed.
     pub fn version(&self) -> u64 {
         self.inner.borrow().1
     }
+    /// Process-unique ID, as used in [`track`] snapshots.
     #[cfg(feature = "std")]
     pub fn id(&self) -> u64 {
         self.id
@@ -821,9 +908,11 @@ impl<T: Clone + PartialEq> Signal<T> {
             }
         }
     }
+    /// Replaces the value. Wakes dependants only if it differs from the old one.
     pub fn set(&self, v: T) {
         self.update(|cur| *cur = v);
     }
+    /// Edits the value in place. Wakes dependants only if the result differs.
     pub fn update(&self, f: impl FnOnce(&mut T)) {
         let ver = {
             let mut inner = self.inner.borrow_mut();

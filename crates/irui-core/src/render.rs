@@ -9,30 +9,47 @@ use alloc::vec::Vec;
 #[cfg(feature = "std")]
 use std::io::Write;
 
+/// One run of text in the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextItem {
+    /// Top-left corner of the text's first line box.
     pub origin: Point,
+    /// The text, interned in the frame's [`Interner`].
     pub text: InternId,
+    /// Font size in logical pixels.
     pub size: f32,
+    /// Text colour.
     pub color: Color,
 }
 
+/// One paint operation in the backend-neutral scene, in paint order.
 #[derive(Debug, Clone)]
 pub enum DisplayItem {
+    /// A filled, optionally rounded and bordered rectangle.
     Rect {
+        /// Area to fill.
         rect: Rect,
+        /// Fill colour.
         color: Color,
+        /// Corner radius.
         radius: f32,
+        /// One-pixel border colour, if any.
         border: Option<Color>,
     },
+    /// A run of text.
     Text(TextItem),
+    /// An image loaded from a path, scaled to fill `rect`.
     Image {
+        /// Area the image covers.
         rect: Rect,
+        /// Image path, interned in the frame's [`Interner`].
         path: InternId,
+        /// Corner radius used to clip the image.
         radius: f32,
     },
 }
 impl DisplayItem {
+    /// Area the item may paint, for damage tests. Text uses a conservative box, since its width depends on the text system.
     pub fn bounds(&self) -> Rect {
         match self {
             Self::Rect { rect, .. } | Self::Image { rect, .. } => *rect,
@@ -197,18 +214,27 @@ fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem, stable: bool) -> InkM
     InkMetrics { rect: bounds, rows }
 }
 
+/// The material a [`Batch`] draws with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchKind {
+    /// Filled rectangles.
     Rect,
+    /// Text.
     Text,
+    /// Images.
     Image,
 }
 
+/// A run of consecutive scene items that share one material, so a GPU backend can draw them in one call.
 #[derive(Debug, Clone)]
 pub struct Batch {
+    /// Material of every item in the run.
     pub kind: BatchKind,
+    /// Material key: items with equal keys can share pipeline state.
     pub key: u64,
+    /// Index of the first item in the scene.
     pub start: usize,
+    /// One past the index of the last item.
     pub end: usize,
 }
 
@@ -294,12 +320,16 @@ pub fn translate_items(items: &[DisplayItem], dx: f32, dy: f32) -> Vec<DisplayIt
 /// Anything that can turn the batched scene into pixels: wgpu/metal/gl backend
 /// in production, `NullGpu` in tests, `CpuRenderer` without any GPU at all.
 pub trait GpuDevice {
+    /// Draws the whole batched scene.
     fn draw(&mut self, batches: &[Batch], items: &[DisplayItem], interner: &Interner);
 }
 
+/// A [`GpuDevice`] that draws nothing and counts calls, for tests.
 #[derive(Default)]
 pub struct NullGpu {
+    /// Number of `draw` calls.
     pub draw_calls: u64,
+    /// Total batches passed to `draw`.
     pub batches_seen: u64,
 }
 impl GpuDevice for NullGpu {
@@ -309,15 +339,23 @@ impl GpuDevice for NullGpu {
     }
 }
 
+/// Pure-software rasterizer over a packed `0xAARRGGBB` framebuffer, with damage-scoped repaint. `B` is the pixel storage: an owned `Vec<u32>` or a borrowed slice.
 pub struct CpuRenderer<B = Vec<u32>> {
+    /// Pixels, row-major, `w * h` long.
     pub fb: B,
+    /// Width in pixels.
     pub w: u32,
+    /// Height in pixels.
     pub h: u32,
+    /// Colour damaged areas are cleared to before repainting.
     pub clear: Color,
+    /// Pixels written since creation, for measuring repaint cost.
     pub pixels_written: u64,
+    /// Scene items painted since creation.
     pub items_painted: u64,
 }
 impl CpuRenderer {
+    /// An owned framebuffer of `w` × `h` filled with `clear`.
     pub fn new(w: u32, h: u32, clear: Color) -> Self {
         Self {
             fb: vec![clear.to_argb(); (w * h) as usize],
@@ -375,6 +413,7 @@ impl CpuRenderer {
         }
         true
     }
+    /// Resizes the framebuffer, clearing it when the size changes.
     pub fn resize(&mut self, w: u32, h: u32) {
         if w != self.w || h != self.h {
             (self.w, self.h) = (w, h);
@@ -413,6 +452,7 @@ fn strip_row<const STRIP: bool>(row: usize, first: u32) -> usize {
 }
 
 impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
+    /// The colour at `(x, y)`. Panics if out of bounds.
     pub fn pixel(&self, x: u32, y: u32) -> Color {
         Color::from_argb(self.fb.as_ref()[(y * self.w + x) as usize])
     }
@@ -482,6 +522,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
     pub fn render(&mut self, items: &[DisplayItem], inr: &Interner, damage: &Damage) {
         self.render_with_sys(items, inr, damage, None);
     }
+    /// Like [`render`](Self::render), drawing text with `sys` when given instead of the built-in bitmap font.
     pub fn render_with_sys(
         &mut self,
         items: &[DisplayItem],
