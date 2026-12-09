@@ -1,15 +1,31 @@
-//! HTML-subset frontend (feature `html`): parses markup + CSS rules into [`Ui`] widgets.
+//! HTML-subset frontend (feature `html`): parses markup into a small tree
+//! and renders it through [`Ui`] widgets into the same arena
+//! as the Rust frontend. The parser and stylesheet support use the
+//! existing frontend without an external DOM or CSS engine.
+//!
+//! Supported: div/span/p/section/main/header/footer/ul/li/label/body/html
+//! containers, button, input (text + checkbox), img, h1–h6, br, hr, text
+//! with entities, and inline `style` for width, height, background,
+//! color, flex-direction, gap, padding, margin, font-size. `<style>`
+//! blocks (and `<link rel="stylesheet">` via an app-supplied loader on
+//! [`HtmlState`]) add rules with tag/class/id/universal simple selectors,
+//! compound selectors, descendant, child and sibling combinators,
+//! `(ids, classes, tags)` specificity cascade into inline precedence,
+//! inherited color/font-size, and viewport width media queries.
+//! Unknown tags render as transparent containers over their children.
 
 use crate::ui::Ui;
 use irui_core::core::{Color, Direction, Edges, FastMap, Style};
 use std::fmt::Write as _;
 
+/// One parsed HTML node.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HtmlNode {
     Element(Element),
     Text(String),
 }
 
+/// An HTML element: lowercased tag, attributes in source order, children.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Element {
     pub tag: String,
@@ -23,6 +39,7 @@ impl Element {
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
     }
+    /// Descendant text joined with single spaces (button/heading labels).
     pub fn text_content(&self) -> String {
         fn collect(node: &HtmlNode, out: &mut Vec<String>) {
             match node {
@@ -106,6 +123,9 @@ fn decode_entities(text: &str) -> String {
     out
 }
 
+/// Parse HTML (subset above) into nodes. Whitespace-only text between
+/// elements is dropped; other text is trimmed. Mismatched or unclosed
+/// tags are errors naming the byte offset.
 pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
     let mut scan = Scanner { src: html, pos: 0 };
     let mut stack = vec![Element {
@@ -292,6 +312,7 @@ fn parse_color(v: &str) -> Option<Color> {
         .flatten()
 }
 
+/// One simple selector from a stylesheet: tag name, `.class`, `#id`, `*`.
 #[derive(Debug, Clone, PartialEq)]
 enum SimpleSelector {
     Tag(String),
@@ -301,17 +322,22 @@ enum SimpleSelector {
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Combinator {
+    /// First part of a complex selector (no leftward constraint).
     Root,
     Descendant,
     Child,
     AdjacentSibling,
     GeneralSibling,
 }
+/// A complex selector: parts left-to-right, each (combinator-to-left,
+/// compound) where a compound is one or more simple selectors that must
+/// ALL match the same element (`div.hot`, `.a.b`, `#id.class`).
 #[derive(Debug, Clone, PartialEq)]
 struct ComplexSelector {
     parts: Vec<(Combinator, Vec<SimpleSelector>)>,
 }
 impl ComplexSelector {
+    /// CSS specificity `(ids, classes, tags)` summed over all simples.
     fn specificity(&self) -> (u32, u32, u32) {
         self.parts
             .iter()
@@ -328,7 +354,9 @@ impl ComplexSelector {
 #[derive(Debug, Clone)]
 struct CssRule {
     selector: ComplexSelector,
+    /// `(property, value)` pairs in source order, property lowercased.
     decls: Vec<(String, String)>,
+    /// `@media` conditions this rule is gated on, if any.
     media: Option<MediaQuery>,
 }
 
@@ -369,6 +397,8 @@ fn parse_simple_selector(mut rest: &str) -> Option<Vec<SimpleSelector>> {
     (!parts.is_empty()).then_some(parts)
 }
 
+/// Parse one complex selector (`div .hot > span`); `None` if any part
+/// is empty or not a supported simple selector.
 fn parse_selector(raw: &str) -> Option<ComplexSelector> {
     let mut spaced = String::with_capacity(raw.len() + 8);
     for c in raw.chars() {
@@ -411,6 +441,8 @@ fn parse_decls(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Width conditions from an `@media` query. Neither bound present
+/// never happens (parsing requires at least one feature).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct MediaQuery {
     min_width: Option<f32>,
@@ -439,6 +471,8 @@ impl MediaQuery {
     }
 }
 
+/// Parse `(min-width: Npx) and (max-width: Mpx)` conjunctions.
+/// Any unsupported feature or malformed part rejects the whole query.
 fn parse_media_query(raw: &str) -> Option<MediaQuery> {
     let lowered = raw.trim().to_ascii_lowercase();
     let (mut rest, mut q) = (lowered.as_str(), MediaQuery::default());
@@ -470,6 +504,9 @@ fn parse_media_query(raw: &str) -> Option<MediaQuery> {
     }
 }
 
+/// Parse a stylesheet body (`selector { decls }` rules, comma-separated
+/// selector lists, `@media` blocks nested to any depth). Unsupported
+/// at-rules and malformed rules are skipped.
 fn parse_css(css: &str) -> Vec<CssRule> {
     let (mut stripped, mut rest) = (String::with_capacity(css.len()), css);
     while let Some(s) = rest.find("/*") {
@@ -609,6 +646,7 @@ fn matches_from(
     }
 }
 
+/// Apply declarations; returns which inherited-capable properties were set.
 fn apply_decls(s: &mut Style, decls: &[(String, String)]) -> (bool, bool) {
     let (mut fg, mut font) = (false, false);
     for (p, val) in decls {
@@ -671,6 +709,10 @@ fn apply_decls(s: &mut Style, decls: &[(String, String)]) -> (bool, bool) {
     (fg, font)
 }
 
+/// Cascaded style for `element`: matching rules in ascending
+/// `(specificity, source order)`, then the inline `style` attribute —
+/// later declarations overwrite per property. Unset `color`/`font-size`
+/// inherit from the parent's computed style.
 fn style_from(
     pos: ElementPosition<'_>,
     rules: &[CssRule],
@@ -717,6 +759,8 @@ fn style_from(
 
 type StylesheetLoader = Box<dyn Fn(&str) -> Option<String>>;
 
+/// Interactive state owned by the app across frames, keyed by structural
+/// path (`"0/2"` = third child of the first root node).
 #[derive(Default)]
 pub struct HtmlState {
     inputs: FastMap<String, String>,
@@ -731,19 +775,27 @@ impl HtmlState {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Install the external-stylesheet loader: given an `href` from
+    /// `<link rel="stylesheet">`, return the CSS text (or `None` to
+    /// skip). Results are parsed once and cached per href; the frontend
+    /// itself performs no IO. Installing a loader clears the cache.
     pub fn set_stylesheet_loader(&mut self, loader: impl Fn(&str) -> Option<String> + 'static) {
         self.stylesheet_loader = Some(Box::new(loader));
         self.clear_stylesheet_cache();
     }
+    /// Drop cached external stylesheets (next render re-loads them).
     pub fn clear_stylesheet_cache(&mut self) {
         self.sheet_cache.clear();
     }
+    /// Set the viewport width `@media` width queries evaluate against
+    /// (`None` = unknown: width features never match).
     pub fn set_media_width(&mut self, width: Option<f32>) {
         self.media_width = width;
     }
     pub fn take_clicks(&mut self) -> Vec<String> {
         core::mem::take(&mut self.clicks)
     }
+    /// The persisted buffer for the text input at `path` (created empty).
     pub fn text_input_mut(&mut self, path: &str) -> &mut String {
         self.inputs.entry(path.to_owned()).or_default()
     }
@@ -764,6 +816,8 @@ impl HtmlState {
         self.sheet_cache.insert(href.to_owned(), rules.clone());
         rules
     }
+    /// Render the tree into `ui`. Read this frame's button activations
+    /// with [`take_clicks`](HtmlState::take_clicks) after rendering.
     pub fn render<M>(&mut self, ui: &mut Ui<'_, M>, nodes: &[HtmlNode]) {
         self.clicks.clear();
         let mut rules = Vec::new();
@@ -913,6 +967,8 @@ mod tests {
             .find(|n| n.text == text)
             .unwrap()
     }
+    /// The styled host element of the text node carrying `near_text`
+    /// (snapshot text lives on leaf labels; style sits on the parent).
     fn host_of(app: &TestHarness<Page>, text: &str) -> NodeSnapshot {
         let tree = app.app.arena_snapshot();
         let pid = tree

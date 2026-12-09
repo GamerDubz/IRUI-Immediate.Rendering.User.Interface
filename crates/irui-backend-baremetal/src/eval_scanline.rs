@@ -1,11 +1,19 @@
-//! Scanline-painting prototypes: core 5x7 bitmap, embedded-graphics `FONT_6X10`, and `fontdue`.
+//! Scanline-painting prototypes: the same sample string
+//! painted into an ARGB framebuffer by (a) the core 5×7 bitmap painter,
+//! (b) embedded-graphics `FONT_6X10` (feature `embedded-graphics`), and
+//! (c) fontdue rasterization of a TTF (feature `fontdue`). Metrics are
+//! static font bytes, pixel writes, and wall time. The external painters
+//! are gated by their respective features.
 
 use irui_core::core::{Color, Interner, Point, Rect};
 use irui_core::render::{CpuRenderer, DisplayItem, TextItem};
 use irui_core::tree::Damage;
 
+/// Static bytes of the core FONT5X7 table: 95 glyphs × 7 rows × 1 byte.
 pub const CORE_FONT_BYTES: usize = 95 * 7;
 
+/// Paint `text` at the origin with the core bitmap painter; returns the
+/// renderer's counted pixel writes (scaled fills count their area).
 pub fn paint_core_bitmap(
     fb: &mut [u32],
     w: u32,
@@ -34,6 +42,7 @@ pub mod embedded_graphics_eval {
     use embedded_graphics::prelude::*;
     use embedded_graphics::text::Text;
 
+    /// ARGB framebuffer counting every pixel write.
     pub struct CountingSurface<'a> {
         pub fb: &'a mut [u32],
         pub width: u32,
@@ -67,11 +76,13 @@ pub mod embedded_graphics_eval {
         }
     }
 
+    /// Packed bitmap bytes of FONT_6X10 (1 bit per pixel).
     pub fn font_bytes() -> usize {
         let s = FONT_6X10.image.size();
         ((s.width * s.height) as usize).div_ceil(8)
     }
 
+    /// Paint `text` white at (0, 10); returns counted pixel writes.
     pub fn paint(fb: &mut [u32], width: u32, height: u32, text: &str) -> u64 {
         let mut surface = CountingSurface {
             fb,
@@ -94,6 +105,8 @@ pub mod embedded_graphics_eval {
 pub mod fontdue_eval {
     use fontdue::{Font, FontSettings};
 
+    /// Paint `text` white with coverage blending at baseline y=10;
+    /// returns (nonzero-coverage writes, summed glyph raster bytes).
     pub fn paint(
         fb: &mut [u32],
         w: u32,

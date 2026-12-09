@@ -1,4 +1,9 @@
-//! GPU vello backend (feature `vello`).
+//! GPU vello backend (feature `vello`): encodes the same `DisplayItem`
+//! scene into a `vello::Scene` (rects as kurbo shapes, rounded rects via
+//! `RoundedRect`, text as vector outlines from `TextSystem::glyph_outline`
+//! when a shaping system is installed) and renders it to an offscreen
+//! wgpu texture. Images use the same deterministic tint as the other
+//! backends (placeholder parity — there is no texture upload path yet).
 
 use crate::gpu::{
     border_rects, present_surface, request_offscreen, request_surface, tex2d, tex_view,
@@ -65,6 +70,7 @@ fn fill_rect(scene: &mut Scene, r: Rect, radius: f32, color: Color) {
     }
 }
 
+/// Backend-neutral glyph outline -> kurbo path at `(x, baseline)`.
 fn outline_path(cmds: &[OutlineCmd], x: f32, baseline: f32) -> BezPath {
     let p = |cx: f32, cy: f32| KPoint::new((x + cx) as f64, (baseline + cy) as f64);
     let mut path = BezPath::new();
@@ -81,11 +87,14 @@ fn outline_path(cmds: &[OutlineCmd], x: f32, baseline: f32) -> BezPath {
 }
 
 impl VelloDevice {
+    /// Offscreen vello renderer on its own wgpu device.
     pub fn new_offscreen(w: u32, h: u32) -> Result<Self, String> {
         let (dev, q, _) = request_offscreen("irui-vello", false)?;
         Self::new_with(dev, q, w, h)
     }
 
+    /// Offscreen vello renderer on a caller-shared wgpu device/queue (e.g.
+    /// the quad pipeline's — same wgpu major since the wgpu-30 unification).
     pub fn new_with(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -118,6 +127,10 @@ impl VelloDevice {
         })
     }
 
+    /// Surface renderer for a winit window: vello renders into an
+    /// intermediate texture (its compute fine stage needs a storage
+    /// binding, which surface textures can't provide), then blits to the
+    /// surface — the same pattern as vello's own `util::RenderSurface`.
     pub fn for_surface(
         inst: &wgpu::Instance,
         surface: wgpu::Surface<'static>,
@@ -150,10 +163,12 @@ impl VelloDevice {
         }
     }
 
+    /// Install a text system; glyphs with vector outlines render as paths.
     pub fn set_text_system(&mut self, sys: Rc<dyn TextSystem>) {
         self.text = Some(sys);
     }
 
+    /// Read back the offscreen target as RGBA8 rows (tightly packed).
     pub fn read_rgba8(&self) -> Result<Vec<u8>, String> {
         crate::readback::rgba8(
             &self.device,

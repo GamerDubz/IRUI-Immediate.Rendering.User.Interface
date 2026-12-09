@@ -1,4 +1,6 @@
-//! Retained element tree, flex/grid layout with structural-hash caching, diffing, and scene building.
+//! Retained element tree (arena + sibling linked lists, no per-node allocation),
+//! single-pass flex layout with a structural-hash cache, frame diffing into
+//! damage rects, and scene building (GPUI's "elements -> scene" step).
 
 use crate::core::*;
 use crate::geom::floorf;
@@ -18,21 +20,37 @@ pub enum Kind {
     Slider,
     Progress,
     Image,
+    /// User widget supplied through the `CustomWidget` trait (see `extend`).
     Custom,
 }
 
+/// A widget from another toolkit (Floem/Xilem-style custom view) hosted inside
+/// IRUI's tree: it measures itself, paints into the shared scene, and
+/// receives pointer events. Implementations are recreated by the view each
+/// frame (immediate mode) and registered by node id for layout/paint.
 pub trait CustomWidget: 'static {
     fn measure(&self, avail: Size) -> Size;
     fn paint(&self, rect: Rect, out: &mut Vec<DisplayItem>);
+    /// Return true if consumed. `clicked` is a press edge inside `rect`
+    /// (from last frame's layout, like every other widget). Once pressed,
+    /// the widget captures the pointer: subsequent `dragging` events are
+    /// delivered even outside `rect`, ending with `released`.
     fn on_event(&self, _rect: Rect, _ev: &WidgetEvent) -> bool {
         false
     }
+    /// Repaint-request protocol: change this value when internal state that
+    /// affects painting changes. It is mixed into the node's own-hash, so
+    /// diffing damages the widget exactly when the key changes.
     fn damage_key(&self) -> u64 {
         0
     }
+    /// Optional accessibility description; without it screen readers see a
+    /// blank custom control.
     fn accessibility(&self) -> Option<AccessInfo> {
         None
     }
+    /// Whether this widget participates in keyboard focus (Tab cycling,
+    /// click-to-focus, gated editing like the built-in text widgets).
     fn focusable(&self) -> bool {
         false
     }
@@ -68,6 +86,7 @@ pub struct Node {
     pub id: NodeId,
     pub kind: Kind,
     pub text: InternId,
+    /// Slider position 0..1; otherwise unused.
     pub value: f64,
     pub checked: bool,
     #[doc(hidden)]
@@ -79,10 +98,18 @@ pub struct Node {
     pub last_child: Option<usize>,
     pub next_sibling: Option<usize>,
     pub child_count: u32,
+    /// Structural hash of this subtree, filled by `hash_subtree` each frame.
     pub hash: u64,
+    /// Hash of this node's own fields only (no children). This is what frame
+    /// diffing compares: a changed leaf damages itself, not every ancestor.
     pub own_hash: u64,
+    /// `CustomWidget::damage_key` snapshot (0 for built-in widgets), mixed
+    /// into `own_hash`.
     pub custom_hash: u64,
+    /// Motion key for frame-to-frame rect interpolation (0 = static).
+    /// See `Ui::motion`.
     pub motion_key: u64,
+    /// Number of nodes in this subtree (including self), filled by `hash_subtree`.
     pub subtree_size: u32,
 }
 impl Node {
@@ -110,6 +137,7 @@ impl Node {
     }
 }
 
+/// One node of the live accessibility tree (`App::accessibility_tree`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessNode {
     pub id: NodeId,
@@ -122,6 +150,8 @@ pub struct AccessNode {
     pub focusable: bool,
 }
 
+/// Snapshot a subtree as a standalone template (links remapped to template
+/// indices, root's `next_sibling` cleared) for `Ui::memo` cloning.
 pub fn capture_subtree(arena: &Arena<Node>, root: usize) -> Vec<Node> {
     fn visit(a: &Arena<Node>, idx: usize, map: &mut FastMap<usize, usize>, out: &mut Vec<Node>) {
         map.insert(idx, out.len());
@@ -146,6 +176,7 @@ pub fn capture_subtree(arena: &Arena<Node>, root: usize) -> Vec<Node> {
     out
 }
 
+/// Children of `idx` in order, without mutating the arena.
 pub fn children(arena: &Arena<Node>, idx: usize) -> Vec<usize> {
     let (mut out, mut cur) = (Vec::new(), arena.get(idx).first_child);
     while let Some(i) = cur {
@@ -507,6 +538,7 @@ fn fixed_text_input_height(node: &Node) -> Option<Size> {
         .map(|h| Size::new(0.0, h))
 }
 
+/// intrinsic (border-box, excl. own margin) size. Cached by structural hash.
 pub fn measure(
     arena: &Arena<Node>,
     interner: &Interner,
@@ -517,6 +549,7 @@ pub fn measure(
 ) -> Size {
     measure_ex(arena, interner, text, cache, idx, avail, None)
 }
+/// `measure` with a custom-widget registry (for `Kind::Custom` subtrees).
 #[allow(clippy::too_many_arguments)]
 pub fn measure_ex(
     arena: &Arena<Node>,
@@ -536,6 +569,8 @@ pub fn measure_ex(
     }
     .measure(idx, avail)
 }
+/// Top-down arrangement. `rects`/`order` (DFS paint order) are rebuilt each
+/// non-skipped frame; measuring is what the cache saves.
 #[allow(clippy::too_many_arguments)]
 pub fn arrange(
     arena: &Arena<Node>,
@@ -549,6 +584,7 @@ pub fn arrange(
 ) {
     arrange_ex(arena, interner, text, cache, idx, rect, rects, order, None);
 }
+/// `arrange` with a custom-widget registry (for `Kind::Custom` subtrees).
 #[allow(clippy::too_many_arguments)]
 pub fn arrange_ex(
     arena: &Arena<Node>,
@@ -616,8 +652,13 @@ pub struct Retained {
     pub order: Vec<NodeId>,
 }
 
+/// Wire-ready snapshot of one arena node for the patch protocol.
+/// identity, parent link, kind, resolved text, laid-out rect and the
+/// node's own style. Produced by `App::arena_snapshot()` in the
+/// front-ends; diffed/encoded by `irui-backend-web`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeSnapshot {
+    /// Zero-based paint order among children of the same parent.
     pub sibling_index: usize,
     pub id: NodeId,
     pub parent: Option<NodeId>,
@@ -625,10 +666,15 @@ pub struct NodeSnapshot {
     pub text: String,
     pub rect: Rect,
     pub style: Style,
+    /// Slider/progress fraction 0..1 (0.0 for other kinds).
     pub value: f64,
+    /// Checkbox state (false for other kinds).
     pub checked: bool,
 }
 
+/// Uniform-grid spatial index over retained rects (rstar-style hit testing
+/// without the dependency): point queries touch one cell plus the
+/// always-checked `large` list (rects spanning many cells).
 pub struct SpatialIndex {
     cell: f32,
     map: FastMap<(i32, i32), Vec<(usize, NodeId)>>,
@@ -671,6 +717,7 @@ impl SpatialIndex {
         }
         ix
     }
+    /// Candidate node ids containing `p`, topmost (latest paint order) first.
     pub fn query(&self, p: Point, rects: &FastMap<NodeId, Rect>) -> Vec<NodeId> {
         let key = (
             floorf(p.x / self.cell) as i32,
@@ -692,6 +739,7 @@ impl SpatialIndex {
     }
 }
 
+/// Diff new layout against the retained frame -> damaged screen rects.
 pub fn diff(
     old: &Retained,
     new_rects: &FastMap<NodeId, Rect>,
@@ -715,11 +763,18 @@ pub fn diff(
     d
 }
 
+/// Previous frame's scene data for `build_scene_persistent` (experimental,
+/// feature `persistent-arena`): per-node subtree hashes and rects, plus the
+/// previous frame's flat item buffer with per-node (start, len) ranges into
+/// it — recording ranges (not per-node item vecs) keeps reuse allocation-free
+/// on the record side.
 pub struct PrevScene<'a> {
     pub subtree_hashes: &'a FastMap<NodeId, u64>,
     pub rects: &'a FastMap<NodeId, Rect>,
     pub items_flat: &'a [DisplayItem],
     pub ranges: &'a FastMap<NodeId, (usize, usize)>,
+    /// Viewport the previous build pruned against; reuse is only valid
+    /// when the current build uses the same one (`None` = unpruned).
     pub viewport: Option<Rect>,
 }
 
@@ -972,6 +1027,8 @@ fn run_scene(
     .walk(idx, record);
 }
 
+/// Walk the laid-out tree into the pooled scene buffer. `ui_state` carries the
+/// pointer position so buttons can paint their hover variant.
 pub fn build_scene(
     arena: &Arena<Node>,
     idx: usize,
@@ -985,6 +1042,7 @@ pub fn build_scene(
         arena, idx, rects, interner, text, hover, items, None, None, None, None,
     );
 }
+/// `build_scene` with a custom-widget registry (for `Kind::Custom` subtrees).
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene_ex(
     arena: &Arena<Node>,
@@ -1000,6 +1058,8 @@ pub fn build_scene_ex(
         arena, idx, rects, interner, text, hover, items, customs, None, None, None,
     );
 }
+/// `build_scene_ex` with viewport culling for nodes confined to their
+/// layout rect. Children still recurse so overflowing descendants paint.
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene_ex_vp(
     arena: &Arena<Node>,
@@ -1026,6 +1086,13 @@ pub fn build_scene_ex_vp(
         Some(viewport),
     );
 }
+/// `build_scene_ex` with persistent-arena reuse (feature `persistent-arena`):
+/// a subtree whose hash and rect match `prev` clones its recorded item range
+/// instead of re-walking/re-measuring. `record` collects this frame's
+/// per-node (start, len) ranges into `items` for the next frame. Buttons are
+/// not skipped while hover is active (hover changes fill without changing
+/// the hash) and `Custom` nodes are never skipped (paint may exceed the
+/// `damage_key` contract).
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene_persistent(
     arena: &Arena<Node>,

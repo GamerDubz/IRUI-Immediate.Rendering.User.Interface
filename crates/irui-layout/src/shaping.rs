@@ -1,4 +1,10 @@
-//! Real text shaping backend (feature `shaped-text`): cosmic-text + swash.
+//! Real text shaping backend (feature `shaped-text`): cosmic-text for
+//! measurement (HarfBuzz-class shaping with system-font fallback) and swash
+//! for glyph rasterization. Install with `App::set_text_system(Rc::new(
+//! CosmicTextSystem::new()))`; the CPU renderer and the wgpu glyph atlas then
+//! draw real glyphs instead of the built-in 5×7 bitmap font.
+//!
+//! `FontSystem::new()` scans system fonts (up to ~1s) — create once, share.
 
 use cosmic_text::{Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache, Wrap};
 use irui_core::core::{FastMap, GlyphImage, OutlineCmd, Size, TextSystem};

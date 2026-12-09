@@ -1,5 +1,9 @@
-//! Pure geometry, colour and style types (`no_std`-ready).
+//! Pure geometry, colour and style types (no_std-ready: core-only dependencies).
+//! Extracted from core.rs as the first step of the irui-core split (ADR 0005).
 
+/// `floor` without libm (not in core on this toolchain): exact for
+/// pixel-space magnitudes (`as i32` saturates beyond ±2.1e9, far past
+/// any layout coordinate).
 pub(crate) fn floorf(x: f32) -> f32 {
     let t = x as i32 as f32;
     t - f32::from(t > x)
@@ -8,6 +12,7 @@ pub(crate) fn ceilf(x: f32) -> f32 {
     let f = floorf(x);
     f + f32::from(f != x)
 }
+/// Round half away from zero, matching `f32::round`.
 pub(crate) fn roundf(x: f32) -> f32 {
     if x >= 0.0 {
         floorf(x + 0.5)
@@ -52,6 +57,8 @@ pub struct Color {
     pub a: u8,
 }
 
+/// OKLCH chroma below which a colour counts as grey: sRGB greys measure under
+/// 4e-7 (rounding), the least saturated non-grey (254, 255, 255) about 1e-3.
 #[cfg(feature = "std")]
 const ACHROMATIC_CHROMA: f32 = 1e-4;
 
@@ -105,6 +112,7 @@ methods! {
         pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self { Self { r, g, b, a } }
         pub fn from_hex(h: u32) -> Self { Self::rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
         pub fn with_alpha(&self, a: u8) -> Self { Self { a, ..*self } }
+        /// Packed 0xAARRGGBB as stored in the CPU framebuffer.
         pub fn to_argb(&self) -> u32 {
             ((self.a as u32) << 24) | ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
         }
@@ -162,6 +170,10 @@ impl Color {
             a,
         )
     }
+    /// OKLCH channels `[L, C, H]`: lightness 0..1, chroma ≥ 0, hue in CSS
+    /// degrees normalized to 0..360. Achromatic colours report hue 0
+    /// (CSS "powerless hue" serialized), like [`lerp_oklch`](Self::lerp_oklch)
+    /// treats them internally. std-only (libm via OKLab).
     pub fn to_oklch(&self) -> [f32; 3] {
         let [l, a, b] = self.to_oklab();
         let c = (a * a + b * b).sqrt();
@@ -175,10 +187,15 @@ impl Color {
             },
         ]
     }
+    /// Build from OKLCH `[L, C, H]` (hue degrees, any sign or magnitude —
+    /// wraps). Negative chroma clamps to 0; out-of-gamut channels clamp
+    /// through the sRGB conversion. Inverse of [`to_oklch`](Self::to_oklch).
     pub fn from_oklch([l, c, h]: [f32; 3], alpha: u8) -> Color {
         let (c, h) = (c.max(0.0), h.to_radians());
         Self::from_oklab([l, c * h.cos(), c * h.sin()], alpha)
     }
+    /// Perceptually-uniform interpolation via OKLCH (avoids muddy midpoints
+    /// of naive RGB lerp). std-only: powf/cbrt/atan2/cos/sin are libm.
     pub fn lerp_oklch(&self, o: Color, t: f32) -> Color {
         let ([l1, c1, mut h1], [l2, c2, mut h2]) = (self.to_oklch(), o.to_oklch());
         if c1 < ACHROMATIC_CHROMA {
@@ -192,6 +209,10 @@ impl Color {
             .clamp(0.0, 255.0) as u8;
         Self::from_oklch([l1 + (l2 - l1) * t, c1 + (c2 - c1) * t, h1 + dh * t], a)
     }
+    /// Parse a CSS `oklch()` token: `oklch(L C H)` or with alpha
+    /// `oklch(L C H / A)`. L accepts 0..1 or percent, C a plain number or
+    /// percent (100% = 0.4, per CSS Color 4), H degrees with optional
+    /// `deg` suffix, A 0..1 or percent. Returns `None` on any mismatch.
     pub fn parse_oklch(token: &str) -> Option<Color> {
         let inner = token.trim().strip_prefix("oklch(")?.strip_suffix(')')?;
         let (ch, al) = inner
@@ -259,6 +280,8 @@ pub struct Style {
     pub height: Option<f32>,
     pub font_size: f32,
     pub radius: f32,
+    /// Equal-track grid column count (Taffy-style grid, simplified): when
+    /// set on a container, children flow row-major into `cols` equal tracks.
     pub grid_cols: Option<usize>,
 }
 
@@ -312,6 +335,7 @@ impl Style {
         size(w: f32, h: f32) => width = Some(w), height = Some(h);
     }
 
+    /// Fast structural hash; part of the per-node diff key.
     #[inline]
     pub fn hash(&self) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -354,6 +378,7 @@ pub fn mix_u64(mut h: u64, v: u64) -> u64 {
     h ^ (h >> 29)
 }
 
+/// Stable node identity within a frame's structure (path + kind + text).
 pub type NodeId = u64;
 
 #[cfg(all(test, feature = "std"))]

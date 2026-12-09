@@ -2,6 +2,9 @@
 //!
 //! Platform-neutral [`Projector`] diffs arena snapshots onto a [`NativeHost`]
 //! (Win32, AppKit, GTK4, or UIKit).
+//! AppKit host (feature `appkit`), the GTK4 host (feature `gtk`), and the
+//! UIKit host (feature `uikit`) project controls and expose native events
+//! for the application to consume.
 
 #![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
 
@@ -38,6 +41,8 @@ impl<H: NativeHost> Projector<H> {
         &self.state
     }
 
+    /// Project a new arena snapshot onto the host. Native controls repaint
+    /// themselves, so there is no need to build a damage list.
     pub fn apply_snapshot(&mut self, snapshot: &[NodeSnapshot]) {
         let cur: BTreeMap<_, _> = snapshot.iter().map(|n| (n.id, n)).collect();
         let rem: Vec<_> = self

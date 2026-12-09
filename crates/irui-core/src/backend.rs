@@ -1,9 +1,14 @@
-//! Backends consume a core-owned scene and damage rectangles.
+//! Backends consume a core-owned scene and damage rectangles. Platform
+//! accessibility adapters belong in the host. The associated `Input` type
+//! lets frontends supply their own input representation.
 
 use crate::core::{Interner, Rect};
 use crate::render::{Batch, CpuRenderer, DisplayItem};
 use alloc::vec::Vec;
 
+/// One frame's worth of backend input: the batched scene plus the
+/// damage to repaint. Mirrors the `GpuDevice::draw` call `App` makes
+/// today, so existing backends implement `IRUIBackend` by delegating.
 pub struct Frame<'a> {
     pub items: &'a [DisplayItem],
     pub batches: &'a [Batch],
@@ -11,6 +16,7 @@ pub struct Frame<'a> {
     pub damage_rects: &'a [Rect],
 }
 
+/// Universal contract implemented by every Layer 4 target backend.
 pub trait IRUIBackend {
     type Error;
     type Input;
@@ -63,6 +69,7 @@ mod tests {
     use crate::core::{Color, Point};
     use crate::render::TextItem;
 
+    /// Null/headless implementation: records what it was given.
     #[derive(Default)]
     struct NullBackend {
         frames: usize,

@@ -1,4 +1,9 @@
-//! Parley text layout backend (feature `parley-text`).
+//! Parley text layout backend (feature `parley-text`): Fontique font
+//! discovery/fallback + HarfRust shaping via parley's `LayoutContext`.
+//! Measurement (incl. wrapped via `break_all_lines`) — glyph rasterization
+//! still goes through the bitmap atlas or cosmic-text/swash (`glyph()`
+//! returns `None`), so pair with `shaped-text` when rendered glyphs must
+//! match shaped advances exactly.
 
 use irui_core::core::{Size, TextSystem};
 use parley::{FontContext, LayoutContext, StyleProperty};

@@ -1,4 +1,11 @@
-//! Win32 native host (feature `windows`, Windows targets only).
+//! Win32 native host (feature `windows`, Windows targets only):
+//! maps arena snapshots onto live HWND controls — changed
+//! properties only (the projector diffs; this host just applies).
+//! Offer Tab messages to [`Win32Host::handle_tab`] before normal dispatch.
+//! After dispatch, hosts can drain button and checkbox activations for
+//! `FrameInput::access_click`, send text edits, slider values, and menu
+//! commands to their app model, and mirror [`Win32Host::focused_node`]
+//! into app focus.
 
 use crate::{relative_rect, validate_menu, ControlEvents, NativeHost};
 use irui_core::core::{FastMap, NodeId};
@@ -176,13 +183,22 @@ impl Win32Host {
     pub fn hwnd_of(&self, id: NodeId) -> Option<HWND> {
         self.map.get(&id).copied()
     }
+    /// Take the oldest pending Win32 button-class activation (push button or
+    /// checkbox) after dispatching messages. Feed the ID into `access_click`.
+    /// The queue keeps the first 64 pending clicks when full.
     pub fn next_button_click(&mut self) -> Option<NodeId> {
         self.with_input(|i| i.next_click())
     }
+    /// Take the oldest menu command after message dispatch. Only this host's
+    /// registered native menu IDs are returned. The queue keeps the first 64
+    /// pending commands when full; accelerators and child controls are separate.
     pub fn next_menu_command(&mut self) -> Option<u16> {
         self.with_input(|i| i.next_menu())
     }
 
+    /// Report this host's focused projected control on the owning UI thread.
+    /// Call after a native focus change and pass the result to the app's
+    /// `set_focus_by_id`. No focus, foreign windows, and unmapped HWNDs return `None`.
     pub fn focused_node(&self) -> Option<NodeId> {
         // SAFETY: GetFocus queries the calling thread's focused window.
         let h = unsafe { GetFocus() };
@@ -195,6 +211,9 @@ impl Win32Host {
         self.map.iter().find_map(|(&id, &w)| (w == h).then_some(id))
     }
 
+    /// Offer queued messages to the host before TranslateMessage/DispatchMessage.
+    /// If this returns true, do not translate or dispatch that message again.
+    /// Tab order follows native child creation order.
     pub fn handle_tab(&self, message: &MSG) -> bool {
         if message.message != WM_KEYDOWN || message.wParam.0 != VK_TAB {
             return false;
@@ -206,6 +225,9 @@ impl Win32Host {
         }
     }
 
+    /// Install one native menu group. The labels must be nonempty and NUL-free,
+    /// and the 1–64 command IDs must be distinct and nonzero. Call before laying
+    /// out controls: the menu changes the client area. Replacement is not supported.
     pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
         if self.with_input(|i| Some(!i.menu_installed)) != Some(true)
             // SAFETY: The host owns root and GetMenu only reads its menu handle.
@@ -240,6 +262,11 @@ impl Win32Host {
         Ok(())
     }
 
+    /// Bind an EDIT control to its raw app value, not its snapshot display
+    /// text (which may contain a placeholder or preview). Call after the first
+    /// snapshot and again when the app changes the value. Echoing the current
+    /// value leaves the native caret and selection alone; a different value
+    /// replaces the contents and any pending edit for this control.
     pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
         let hwnd = self.hwnd_of(id).ok_or("unknown node")?;
         if value.contains('\0') {
@@ -273,6 +300,11 @@ impl Win32Host {
         res.map_err(|e| e.to_string())
     }
 
+    /// Drain the latest native value for one changed bound EDIT control.
+    /// Forward the value to the app model by node ID before syncing it back.
+    /// Changes coalesce per control until drained after Win32 dispatch.
+    /// Drain after each message if ordering relative to button clicks matters.
+    /// Win32 owns the caret and selection; this is not an IME event stream.
     pub fn next_text_edit(&mut self) -> Option<(NodeId, String)> {
         loop {
             let id = self.with_input(|i| i.next_edit())?;
@@ -282,6 +314,10 @@ impl Win32Host {
         }
     }
 
+    /// Drain the latest native value (0..1) for one changed trackbar.
+    /// Forward the value to the app model by node ID before syncing it back.
+    /// Changes coalesce per control until drained after Win32 dispatch,
+    /// like [`Win32Host::next_text_edit`].
     pub fn next_slider_value(&mut self) -> Option<(NodeId, f64)> {
         let id = self.with_input(|i| i.next_slider())?;
         let hwnd = self.hwnd_of(id)?;

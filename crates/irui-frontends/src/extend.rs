@@ -1,7 +1,28 @@
-//! Adapter seams for immediate-mode, declarative view-program, and AccessKit integration.
+//! Adapter seams so applications written for other Rust UI toolkits — and
+//! future ones — run on IRUI without forking the core.
+//!
+//! Three shapes are supported natively because they are the shapes every
+//! Rust GUI framework converges to:
+//!
+//! | Source shape | Adapter |
+//! |--------------|---------|
+//! | Elm (Iced): `update(model, msg)` + `view(model, ui)` | `Program` (core, `ui.rs`) |
+//! | Immediate (egui/CPUI): `fn ui(&mut self, ui)` returning widget responses | `ImmediateApp` + `Immediate<T>` below |
+//! | Declarative view tree (Xilem): `fn view(state) -> tree`, events handled separately | `ViewProgram` + `ViewProgramApp<T>` below |
+//!
+//! Floem's reactive model maps onto the core types directly: its signals are
+//! IRUI `Signal<T>`s, its custom views are `CustomWidget`s hosted via
+//! `Ui::custom`, and its event handlers are widget-response checks in the view.
+//!
+//! New backends plug into the remaining seams: text shaping via `TextSystem`,
+//! rendering via `GpuDevice`, windowing via `run_windowed` (or any loop that
+//! produces `FrameInput` and calls `App::frame_with`).
 
 use crate::ui::{Program, Ui};
 
+/// Convert a custom widget's accessibility description to an AccessKit node
+/// (feature `accesskit`). The winit runner can build its platform tree from
+/// `App::accessibility()` + this mapping.
 #[cfg(feature = "accesskit")]
 pub fn to_accesskit_node(info: &irui_core::tree::AccessInfo) -> accesskit::Node {
     use irui_core::tree::AccessRole as R;
@@ -43,6 +64,10 @@ fn live_accesskit_node(n: &irui_core::tree::AccessNode) -> accesskit::Node {
     node
 }
 
+/// Build a complete AccessKit `TreeUpdate` from an app's live accessibility
+/// tree (feature `accesskit`): synthetic window root (id 0) + converted
+/// nodes with parent/child links + focus. This is the exact value platform
+/// adapters (`accesskit_winit`, tao, baseview) consume per frame.
 #[cfg(feature = "accesskit")]
 pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> accesskit::TreeUpdate {
     let (nodes, root_id) = (app.accessibility_tree(), accesskit::NodeId(0));
@@ -92,6 +117,9 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
     }
 }
 
+/// Build an AccessKit node list (+ focused id) from an app's live
+/// accessibility tree (feature `accesskit`). Platform adapters consume
+/// this Vec; a full `accesskit::Tree` can be built from it by the runner.
 #[cfg(feature = "accesskit")]
 pub fn build_accesskit_tree<P: Program>(
     app: &crate::ui::App<P>,
@@ -114,12 +142,17 @@ pub fn build_accesskit_tree<P: Program>(
     (pairs, focus)
 }
 
+/// Message type for apps that never queue messages (pure immediate mode).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoMsg {}
 
+/// egui/CPUI-style application: one `ui(&mut self, ui)` method, widget
+/// responses handled inline. CPUI's `App::ui(&mut self, ui: &mut Ui)` and
+/// egui's per-frame closure both reduce to this shape.
 pub trait ImmediateApp {
     fn ui(&mut self, ui: &mut Ui<'_, NoMsg>);
 }
+/// Wrap an `ImmediateApp` as a IRUI `Program` (state = the app itself).
 pub struct Immediate<T>(pub T);
 impl<T: ImmediateApp> Program for Immediate<T> {
     type Model = T;
@@ -130,12 +163,17 @@ impl<T: ImmediateApp> Program for Immediate<T> {
     }
 }
 
+/// Xilem-style declarative application: the view is a pure function of state
+/// returning a widget tree description; events arrive as messages handled by
+/// `event`. IRUI's retained diff plays the role of Xilem's view-tree
+/// reconciliation (unchanged subtrees keep their layout via the hash cache).
 pub trait ViewProgram {
     type State;
     type Msg: Clone;
     fn view(state: &Self::State, ui: &mut Ui<'_, Self::Msg>);
     fn event(state: &mut Self::State, msg: Self::Msg);
 }
+/// Wrap a `ViewProgram` as a IRUI `Program` (state = the app state).
 pub struct ViewProgramApp<T: ViewProgram>(pub std::marker::PhantomData<T>);
 impl<T: ViewProgram> Program for ViewProgramApp<T> {
     type Model = T::State;

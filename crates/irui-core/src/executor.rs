@@ -1,4 +1,7 @@
-//! Cooperative frame-stepped task executor.
+//! Cooperative frame-stepped task executor (Blit `executor/` analogue):
+//! named tasks stepped once per frame from `App::frame_with` (before the
+//! view). A task returns `true` when finished. Tasks typically mutate
+//! `Signal`s, whose change then wakes/redraws through the normal pipeline.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -46,6 +49,8 @@ impl Executor {
     pub fn completed_names(&self) -> &[String] {
         &self.completed
     }
+    /// Step every active task once; finished tasks are removed and recorded.
+    /// Returns the number of tasks still active afterwards.
     pub fn step_all(&mut self) -> usize {
         let mut i = 0;
         while i < self.tasks.len() {

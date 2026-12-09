@@ -1,4 +1,8 @@
-//! Normalized input from `ui-events` types (feature `ui-events`).
+//! Normalized input from `ui-events` types (feature `ui-events`):
+//! backends that produce ui-events (web, touch, custom platforms) feed
+//! `UiEventsInput`; the winit runners map winit events directly to
+//! `FrameInput` (same normalized shape). Pointer position/button state
+//! persists across takes; click edges are consumed per take.
 
 use crate::ui::FrameInput;
 use irui_core::core::Point;
@@ -38,6 +42,8 @@ impl UiEventsInput {
         }
     }
 
+    /// Take the accumulated pointer frame (click edge consumed; position
+    /// and button state persist for the next frame).
     pub fn take(&mut self) -> FrameInput {
         FrameInput {
             mouse: self.mouse,

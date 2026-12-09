@@ -1,4 +1,8 @@
 //! Geometry, colour, style, arena, string interning, reactive signals, text metrics.
+//!
+//! The optimisation story lives here: everything per-frame is arena-allocated or
+//! interned, signals carry versions so views can be skipped entirely, and text
+//! measurement is cached by (interned string, font size).
 
 use alloc::borrow::{Cow, ToOwned};
 use alloc::rc::Rc;
@@ -20,6 +24,8 @@ macro_rules! fwd_mut {
     };
 }
 
+/// FxHash-style hasher: std SipHash is needlessly slow for our integer-keyed
+/// per-frame maps (node ids, layout keys). Not DoS-resistant; internal only.
 #[derive(Default)]
 pub struct FastHasher {
     hash: u64,
@@ -60,17 +66,26 @@ impl BuildHasher for BuildFastHasher {
         FastHasher::default()
     }
 }
+/// Integer-keyed map for hot paths. std builds: FxHash-style HashMap.
+/// no_std builds: BTreeMap (`alloc::collections::HashMap` is behind an
+/// unstable path on this toolchain) — same API surface we use, sorted
+/// iteration order; std behaviour is unchanged.
 #[cfg(feature = "std")]
 pub type FastMap<K, V> = std::collections::HashMap<K, V, BuildFastHasher>;
 #[cfg(not(feature = "std"))]
 pub type FastMap<K, V> = alloc::collections::BTreeMap<K, V>;
 
+/// Generational handle into an `Arena` (slotmap-style): stale handles
+/// (slot reused since issue) resolve to `None` instead of the wrong value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GenHandle {
     pub idx: u32,
     pub gen: u32,
 }
 
+/// Contiguous bump arena with generation counter. `reset()` keeps capacity and
+/// runs in O(1) for non-Drop types: steady-state frames allocate nothing and
+/// keep sequential memory locality.
 pub struct Arena<T> {
     slots: Vec<T>,
     generation: u32,
@@ -120,10 +135,15 @@ struct InternEntry {
     end: usize,
 }
 
+/// Flat-buffer string interner with open-addressing hash table and sequential
+/// hit predictor: zero per-string heap allocations, O(1) empty-string fast
+/// path, and zero-hash sequential hits when views emit strings in stable order.
 pub struct Interner {
     buf: String,
     entries: Vec<InternEntry>,
+    /// Power-of-2 open-addressing table storing `id + 1` (0 = empty).
     table: Vec<u32>,
+    /// Last returned id for sequential-order prediction (`last_hit + 1`).
     last_hit: u32,
 }
 impl Default for Interner {
@@ -232,6 +252,8 @@ pub struct ShapedText {
     pub size: Size,
 }
 
+/// Width model until a real font backend (cosmic-text / DirectWrite) is plugged
+/// in through `TextSystem`. Monospace-ish: 0.6em ASCII, 1.0em wide CJK.
 pub fn char_advance(ch: char, font_size: f32) -> f32 {
     font_size * if (ch as u32) >= 0x1100 { 1.0 } else { 0.6 }
 }
@@ -264,6 +286,14 @@ fn maybe_rtl(text: &str) -> bool {
     chunks.iter().any(|c| !c.is_ascii() && has(c)) || has(tail)
 }
 
+/// Reorder `text` from logical to visual order for per-character glyph
+/// drawing. Implements the implicit-level core of the Unicode bidi
+/// algorithm (rules W/N/I/L1 simplified): paragraph direction from the
+/// first strong character, neutral runs resolved by their neighbours,
+/// levels assigned, then level-by-level run reversal. No explicit
+/// embedding/override controls and no bracket mirroring — those need the
+/// shaped glyph-run interface. Pure-LTR text (the common case)
+/// returns the input unallocated.
 #[inline]
 pub fn visual_order(text: &str) -> Cow<'_, str> {
     if text.is_ascii() || !maybe_rtl(text) || !text.chars().any(|c| rtl_class(c).is_some()) {
@@ -347,6 +377,7 @@ pub fn visual_order(text: &str) -> Cow<'_, str> {
     Cow::Owned(ord.into_iter().map(|i| chars[i]).collect())
 }
 
+/// Zero-allocation size measurement for the built-in advance model.
 #[inline]
 pub fn measure_text_size(text: &str, font_size: f32) -> Size {
     let (mut w, mut lines) = (0.0f32, 0usize);
@@ -385,6 +416,9 @@ pub fn shape_text(text: &str, font_size: f32) -> ShapedText {
     }
 }
 
+/// Greedy word-wrap: split `text` into lines fitting `max_w` measured by
+/// `measure` (width of a candidate line). Words longer than a line are
+/// broken by characters. `max_w <= 0` means no wrapping.
 pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec<String> {
     if max_w <= 0.0 || text.is_empty() {
         return vec![text.to_owned()];
@@ -431,8 +465,14 @@ pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec
     lines
 }
 
+/// Pluggable text shaping/measuring backend (cosmic-text, HarfRust+Skrifa as
+/// in CPUI, DirectWrite, ...). IRUI's built-in `DefaultTextSystem` uses the
+/// monospace-ish advance model; swap this to change measurement without
+/// touching layout. Note: one `TextCache` should serve one system.
 pub trait TextSystem {
     fn measure(&self, text: &str, font_size: f32) -> Size;
+    /// Measure with word-wrapping at `max_w`. Default: greedy wrap over
+    /// `measure`; backends with real line layout (cosmic-text) override.
     fn measure_wrapped(&self, text: &str, font_size: f32, max_w: f32) -> Size {
         if max_w <= 0.0 {
             return self.measure(text, font_size);
@@ -444,6 +484,8 @@ pub trait TextSystem {
             .fold(0.0f32, f32::max);
         Size::new(w, font_size * 1.25 * lines.len().max(1) as f32)
     }
+    /// Rasterize one glyph at `px` font size (coverage alpha, row-major).
+    /// `None` falls back to the built-in bitmap font.
     fn glyph(&self, _ch: char, _px: f32) -> Option<GlyphImage> {
         None
     }
@@ -451,16 +493,25 @@ pub trait TextSystem {
     fn stable_glyphs(&self) -> bool {
         false
     }
+    /// Vector outline of one glyph at `px` size `(advance, commands)`,
+    /// pixel space relative to the glyph origin, y down from the baseline.
+    /// `None` = bitmap-only backend (vector-text devices like vello skip
+    /// or fall back). Default: none.
     fn glyph_outline(&self, _ch: char, _px: f32) -> Option<(f32, Vec<OutlineCmd>)> {
         None
     }
 }
 
+/// OS clipboard seam (arboard implementation behind the `clipboard` feature).
 pub trait Clipboard: Send {
     fn get_text(&mut self) -> Option<String>;
     fn set_text(&mut self, text: &str) -> bool;
 }
 
+/// Native file-dialog seam (rfd implementation behind the `file-dialog`
+/// feature). Calls block on the platform dialog: invoke from `update`/
+/// event handling, never from `view`. `None` means cancelled/dismissed.
+/// std-only: `PathBuf` has no `alloc` equivalent.
 #[cfg(feature = "std")]
 pub trait FileDialog: Send {
     fn open_file(&self, title: &str) -> Option<std::path::PathBuf>;
@@ -468,6 +519,7 @@ pub trait FileDialog: Send {
     fn open_folder(&self, title: &str) -> Option<std::path::PathBuf>;
 }
 
+/// One outline command of a glyph (backend-neutral path segment).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OutlineCmd {
     MoveTo(f32, f32),
@@ -477,6 +529,8 @@ pub enum OutlineCmd {
     Close,
 }
 
+/// A rasterized glyph: coverage `alpha` is `width*height` bytes, `left` is the
+/// bearing from the glyph origin, `top` is pixels above the baseline.
 #[derive(Debug, Clone)]
 pub struct GlyphImage {
     pub width: u32,
@@ -495,6 +549,8 @@ impl TextSystem for DefaultTextSystem {
     }
 }
 
+/// `(text, font_size)` -> measured/shaped text. This is the cache that makes
+/// repeated frames measure text in O(1) regardless of string length growth.
 #[derive(Default)]
 pub struct TextCache {
     map: FastMap<(InternId, u32, u32), Rc<ShapedText>>,
@@ -511,6 +567,8 @@ impl TextCache {
         pub fn is_empty(&self) -> bool => self.sizes.is_empty() && self.map.is_empty();
     }
     fwd_mut! {
+        /// Use a custom shaping backend for measurement (and glyph rasterization
+        /// where the backend provides it). Clears cached measurements.
         pub fn set_system(&mut self, sys: Rc<dyn TextSystem>) => { self.sys = Some(sys); self.clear(); };
         pub fn clear(&mut self) => { self.map.clear(); self.sizes.clear(); };
     }
@@ -529,6 +587,7 @@ impl TextCache {
         self.sizes.insert(key, sz);
         sz
     }
+    /// Fast zero-allocation size measurement, cached by `(InternId, font_size)`.
     #[inline]
     pub fn measure_size(&mut self, inr: &Interner, text: InternId, fs: f32) -> Size {
         self.cached((text, fs.to_bits(), 0), |sys| {
@@ -556,6 +615,8 @@ impl TextCache {
         self.map.insert(key, Rc::clone(&sh));
         sh
     }
+    /// Measure through a custom `TextSystem`, caching by the same key as
+    /// `measure_str` (use one system per cache).
     pub fn measure_with(
         &mut self,
         sys: &dyn TextSystem,
@@ -567,6 +628,8 @@ impl TextCache {
             sys.measure(inr.resolve(text), fs)
         })
     }
+    /// Wrapped measurement (word-wrap at `max_w`), cached by width bits.
+    /// Uses the installed system if any, else the built-in model.
     pub fn measure_wrapped_str(
         &mut self,
         inr: &Interner,
@@ -582,6 +645,7 @@ impl TextCache {
     }
 }
 
+/// Discrete keys (platform-filled; see `FrameInput::key`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyAction {
     Left,
@@ -597,6 +661,8 @@ pub enum KeyAction {
     PageDown,
 }
 
+/// Cursor-based multi-line text buffer for editor widgets (a `String` with a
+/// byte cursor; the optional rope-backed editor supports larger documents).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextEditor {
     pub text: String,
@@ -654,6 +720,12 @@ thread_local! {
     static WAKERS: RefCell<Vec<alloc::sync::Arc<dyn Fn() + Send + Sync>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Register a callback invoked whenever any `Signal` actually changes value.
+/// This is the idle-wakeup trigger: a platform loop (see `run_windowed`)
+/// registers a waker that requests a redraw, so the event loop can sleep
+/// (`ControlFlow::Wait`) instead of running view+hash at refresh rate.
+/// Immediate-mode view execution stays the primary model; signals decide
+/// *when* to wake, the structural hash decides *what* to repaint.
 #[cfg(feature = "std")]
 pub fn register_wakeup<F: Fn() + Send + Sync + 'static>(f: F) {
     WAKERS.with(|w| w.borrow_mut().push(alloc::sync::Arc::new(f)));
@@ -662,11 +734,14 @@ pub fn register_wakeup<F: Fn() + Send + Sync + 'static>(f: F) {
 pub fn signal_version(id: u64) -> u64 {
     SIGNAL_VERSIONS.with(|m| m.borrow().get(&id).copied().unwrap_or(0))
 }
+/// Run `f` while recording every `Signal::get`. Returns the deps snapshot
+/// `(signal_id, version)` the app compares against next frame.
 #[cfg(feature = "std")]
 pub fn track<T>(f: impl FnOnce() -> T) -> (T, Vec<(u64, u64)>) {
     let mut deps = Vec::new();
     (track_into(&mut deps, f), deps)
 }
+/// Like [`track`], reusing `deps`'s allocation across frames.
 #[cfg(feature = "std")]
 #[inline]
 pub fn track_into<T>(deps: &mut Vec<(u64, u64)>, f: impl FnOnce() -> T) -> T {
@@ -682,6 +757,9 @@ pub fn deps_changed(deps: &[(u64, u64)]) -> bool {
     deps.iter().any(|&(id, v)| signal_version(id) != v)
 }
 
+/// A reactive property. `get()` inside a tracked view registers a dependency;
+/// `set()` bumps the version only when the value actually changes, so
+/// equal-value writes never trigger repaint (Slint binding semantics).
 #[derive(Debug)]
 pub struct Signal<T> {
     #[cfg(feature = "std")]

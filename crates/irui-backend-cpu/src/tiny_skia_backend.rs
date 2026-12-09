@@ -1,4 +1,7 @@
-//! tiny-skia CPU backend (feature `tiny-skia`).
+//! tiny-skia CPU backend (feature `tiny-skia`): paints the scene into a
+//! persistent `Pixmap`. `draw` repaints everything; `render_damage`
+//! repaints into scratch and copies only damaged rows across — the
+//! damage-scoped present path (compare `CpuRenderer`'s clipped repaint).
 
 use irui_core::core::*;
 use irui_core::render::*;
@@ -74,6 +77,8 @@ impl TinySkiaDevice {
         }
     }
 
+    /// Repaint only `damage` regions: rasterize to scratch, copy damaged
+    /// rows into the persistent pixmap.
     pub fn render_damage(&mut self, items: &[DisplayItem], inr: &Interner, damage: &[Rect]) {
         if damage.iter().all(Rect::is_empty) {
             self.frames += 1;

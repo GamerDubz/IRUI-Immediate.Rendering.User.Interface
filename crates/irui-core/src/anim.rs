@@ -1,7 +1,10 @@
-//! Zero-allocation animation primitives: spring integrator and keyframe tracks.
+//! Zero-allocation animation primitives (Floem transitions/springs, Rosace
+//! easing): a spring integrator and keyframe tracks over `f64`, intended to
+//! be driven by `App::wake_in` at frame rate and read via `Signal`s.
 
 use alloc::vec::Vec;
 
+/// Damped spring toward a target: `a = (target - x) * stiffness - v * damping`.
 #[derive(Debug, Clone, Copy)]
 pub struct Spring {
     pub x: f64,
@@ -30,12 +33,19 @@ impl Spring {
             damping: 2.0 * omega,
         }
     }
+    /// Semi-implicit Euler step; returns false when settled (|dx|,|dv| tiny).
     pub fn step(&mut self, dt: f64) -> bool {
         let a = (self.target - self.x) * self.stiffness - self.v * self.damping;
         self.v += a * dt;
         self.x += self.v * dt;
         !self.is_settled()
     }
+    /// Exact closed-form step over `dt` (damped-oscillator solution):
+    /// frame-rate independent and unconditionally stable, unlike
+    /// [`step`](Spring::step) whose Euler integration diverges when a
+    /// frame hitch makes `dt` large. Returns false when settled.
+    /// `stiffness <= 0` falls back to [`step`](Spring::step).
+    /// std-only: exp/cos/sin are libm, like the OKLab conversions.
     #[cfg(feature = "std")]
     pub fn step_exact(&mut self, dt: f64) -> bool {
         if self.stiffness <= 0.0 || dt <= 0.0 {
@@ -100,6 +110,7 @@ impl Easing {
     }
 }
 
+/// Keyframed scalar track: `(time_secs, value)` keys, eased between keys.
 #[derive(Debug, Clone)]
 pub struct Keyframes {
     pub keys: Vec<(f64, f64)>,

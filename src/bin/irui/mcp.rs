@@ -1,4 +1,5 @@
-//! Bounded MCP stdio adapter for the built-in headless demo. Stdout is JSON-RPC only.
+//! Bounded MCP stdio adapter for the built-in headless demo, not a remote
+//! control surface for arbitrary local apps. Stdout is JSON-RPC only.
 
 use super::cli::{
     demo_app, features, features_json, inspect_json, scene_texts, version, version_json,
@@ -223,6 +224,8 @@ fn tools() -> Value {
     json!({"tools": list})
 }
 
+/// Read one message without letting a missing newline grow the buffer.
+/// Drain an oversized record before resuming normal protocol operations.
 fn read_frame(input: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<Option<bool>> {
     frame.clear();
     let mut oversized = false;

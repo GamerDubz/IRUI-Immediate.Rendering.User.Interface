@@ -1,4 +1,18 @@
-//! GTK4 native host (feature `gtk`, Linux targets only).
+//! GTK4 native host (feature `gtk`, Linux targets only): maps arena
+//! snapshots onto live GTK widgets — changed properties only (the
+//! projector diffs; this host just applies), mirroring
+//! the Win32 host's contract. After a main-loop turn,
+//! drain button and checkbox activations for `FrameInput::access_click`,
+//! text edits, and slider values to the app model, and mirror
+//! [`GtkHost::focused_node`] into app focus.
+//!
+//! shortcut: this binds a hand-written FFI subset of libgtk-4 instead of
+//! gtk4-rs, so it type-checks anywhere (`cargo check --target
+//! x86_64-unknown-linux-gnu`) without system GTK headers; swap in gtk4-rs
+//! bindings when a Linux host can verify them. Runtime behaviour is
+//! exercised on Linux; everywhere else this module is only type-checked.
+//! Menus use the model-based `GtkPopoverMenuBar` + `GSimpleActionGroup`
+//! (the `GtkMenuBar` widget family was removed from current libgtk-4).
 
 use crate::{relative_rect, validate_menu, ControlEvents, NativeHost, MAX_PENDING};
 use irui_core::core::{FastMap, NodeId};
@@ -118,6 +132,9 @@ thread_local! {
     static SUPPRESS: Cell<u32> = const { Cell::new(0) };
 }
 
+/// Setting entry text or range values from the host emits the same signals
+/// a user drag would; hold this guard around those calls so they never
+/// echo back into the drain queues.
 struct SuppressGuard;
 impl SuppressGuard {
     fn new() -> Self {
@@ -235,13 +252,19 @@ impl GtkHost {
     pub fn widget_of(&self, id: NodeId) -> Option<Widget> {
         self.map.get(&id).copied()
     }
+    /// Take the oldest menu command after a main-loop turn. Only this
+    /// host's registered menu item IDs are returned.
     pub fn next_menu_command(&mut self) -> Option<u16> {
         self.with_root(|i| i.next_menu())
     }
+    /// Take the oldest pending button-class activation (push button or
+    /// check button) after a main-loop turn. Feed the ID into `access_click`.
     pub fn next_button_click(&mut self) -> Option<NodeId> {
         self.with_root(|i| i.next_click())
     }
 
+    /// Report this host's focused projected widget. Call after a native
+    /// focus change and pass the result to the app's `set_focus_by_id`.
     pub fn focused_node(&self) -> Option<NodeId> {
         // SAFETY: `window` is live; parent pointers stay inside this window hierarchy.
         let mut f = unsafe { ffi::gtk_window_get_focus(self.window) };
@@ -254,6 +277,9 @@ impl GtkHost {
         None
     }
 
+    /// Install one menu, mirroring the Win32 host: labels must be nonempty
+    /// and NUL-free, and the 1–64 command IDs distinct and nonzero.
+    /// Replacement is not supported.
     pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
         if self.with_root(|i| Some(i.menu_installed)) == Some(true) {
             return Err("a menu is already installed".into());
@@ -294,6 +320,8 @@ impl GtkHost {
         Ok(())
     }
 
+    /// Drain the latest native value (0..1) for one changed GtkScale.
+    /// Changes coalesce per control until drained after a main-loop turn.
     pub fn next_slider_value(&mut self) -> Option<(NodeId, f64)> {
         let id = self.with_root(|i| i.next_slider())?;
         let w = self.widget_of(id)?;
@@ -304,6 +332,10 @@ impl GtkHost {
         ))
     }
 
+    /// Bind a GtkEntry to its raw app value, not its snapshot display text.
+    /// Call after the first snapshot and again when the app changes the
+    /// value. Echoing the current value leaves the entry untouched; a
+    /// different value replaces the contents and any pending edit.
     pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
         let e = self.widget_of(id).ok_or("unknown node")?;
         let key = e as usize;
@@ -323,6 +355,9 @@ impl GtkHost {
         Ok(())
     }
 
+    /// Drain the latest text for one changed bound GtkEntry. Forward the
+    /// value to the app model by node ID before syncing it back. Changes
+    /// coalesce per control until drained after a main-loop turn.
     pub fn next_text_edit(&mut self) -> Option<(NodeId, String)> {
         loop {
             let id = self.with_root(|i| i.next_edit())?;

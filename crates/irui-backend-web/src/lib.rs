@@ -1,4 +1,37 @@
 //! # irui-backend-web — IRUI Layer 4, web target (arena-patch wire v2 & LiveView)
+//!
+//! In the binary arena-patch protocol, a remote shell
+//! (DOM, canvas, or a test double) receives `Patch`es instead of the
+//! retained tree and replays them onto its own node map. Producer
+//! side is `App::arena_snapshot()` (front-ends) over core-owned
+//! `NodeSnapshot`s; this crate diffs snapshots, encodes patches to a
+//! versioned binary wire format, and applies them. The consumer side
+//! ([`liveview::LiveView`]) decodes patches and projects the tree to
+//! HTML; real transport (WebSocket/event handling) belongs to the
+//! embedding app. The `no_std` build stays pure (`irui-core` with
+//! default features off).
+//!
+//! Wire format v2 (all integers little-endian, IEEE floats in little-endian order):
+//! ```text
+//! magic "IRUI" | version u8 = 2 | flags u8 (bit0: viewport present, bit1: sequence present)
+//! [sequence: u64 LE]
+//! [viewport: w f32, h f32]
+//! damage:  uvarint count, then count × (x, y, w, h) f32
+//! removes: uvarint count, then count × u64 id
+//! upserts: uvarint count, then per node:
+//!   id u64 | parent u64 (u64::MAX = none) | sibling index uvarint | kind u8 (stable map below)
+//!   text: uvarint byte len + utf8 bytes
+//!   rect: 4 × f32 | value f64 | checked u8
+//!   style: direction u8 | align u8 | justify u8
+//!          font_size f32 | gap f32 | grow f32 | radius f32
+//!          padding 4×f32 (t,r,b,l) | margin 4×f32
+//!          width: tag u8 + f32? | height: tag u8 + f32?
+//!          fg: 4×u8 | bg: tag + 4×u8 | border: tag + 4×u8
+//!          grid_cols: tag u8 + uvarint?
+//! ```
+//! Kind map: 0 Container, 1 Label, 2 Button, 3 TextInput, 4 Checkbox,
+//! 5 Slider, 6 Progress, 7 Image, 8 Custom. Unknown bytes are a
+//! decode error, never a guess.
 #![no_std]
 extern crate alloc;
 
@@ -11,8 +44,11 @@ use core::fmt;
 use irui_core::core::{Align, Color, Direction, Edges, Justify, Rect, Style};
 use irui_core::tree::{Kind, NodeSnapshot};
 
+/// One frame's worth of arena changes plus repaint damage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Patch {
+    /// Monotonic sequence number for gap/replay detection (wire v2);
+    /// `None` on unsequenced (v1) patches.
     pub seq: Option<u64>,
     pub viewport: Option<(f32, f32)>,
     pub damage: Vec<Rect>,
@@ -24,12 +60,16 @@ impl Patch {
     pub fn is_empty(&self) -> bool {
         self.removes.is_empty() && self.upserts.is_empty()
     }
+    /// Attach a sequence number (see `liveview::LiveView` gap detection).
     pub fn with_seq(mut self, seq: u64) -> Self {
         self.seq = Some(seq);
         self
     }
 }
 
+/// Diff two snapshots (DFS order from `App::arena_snapshot`).
+/// Damage is the uncoalesced old∪new rects of touched nodes;
+/// consumers clip/coalesce as their surface requires.
 pub fn diff(old: &[NodeSnapshot], new: &[NodeSnapshot], viewport: (f32, f32)) -> Patch {
     let old_by_id: BTreeMap<u64, &NodeSnapshot> = old.iter().map(|n| (n.id, n)).collect();
     let new_ids: BTreeSet<u64> = new.iter().map(|n| n.id).collect();
@@ -68,6 +108,7 @@ pub fn diff(old: &[NodeSnapshot], new: &[NodeSnapshot], viewport: (f32, f32)) ->
     }
 }
 
+/// Apply a patch onto a consumer-side node map.
 pub fn apply(state: &mut BTreeMap<u64, NodeSnapshot>, patch: &Patch) {
     for id in &patch.removes {
         state.remove(id);
@@ -77,10 +118,13 @@ pub fn apply(state: &mut BTreeMap<u64, NodeSnapshot>, patch: &Patch) {
     }
 }
 
+/// Snapshot list → node map (the state a consumer starts from).
 pub fn to_state(snapshot: &[NodeSnapshot]) -> BTreeMap<u64, NodeSnapshot> {
     snapshot.iter().map(|n| (n.id, n.clone())).collect()
 }
 
+/// Wire version emitted by [`Patch::encode`]. Version 1 (no sequence field)
+/// still decodes, yielding `seq: None`.
 pub const WIRE_VERSION: u8 = 2;
 const MAGIC: &[u8; 4] = b"IRUI";
 const FLAG_VIEWPORT: u8 = 1 << 0;
