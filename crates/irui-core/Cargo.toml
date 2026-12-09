@@ -17,8 +17,5 @@ default = ["std"]
 # Std-only surface (signal thread-locals, FileDialog/PathBuf, PPM/terminal
 # io). Off ⇒ pure no_std+alloc build (single-threaded registry fallback).
 std = []
-# Placeholder forwarded from the facade; the persistent scene build in
-# tree.rs is compiled unconditionally (as it was in the single crate).
-persistent-arena = []
 
 [dependencies]

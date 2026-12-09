@@ -1,11 +1,30 @@
 //! # irui-backend-baremetal — IRUI Layer 4, fixed-buffer `no_std` bare-metal backend
 //!
-//! `no_std` (alloc only for the `IRUIBackend::poll_events` out-vec the
-//! caller lends). Every buffer is caller-owned: the framebuffer and the
-//! strip scratch are slices handed in at construction, the input queue is
-//! a const-generic ring array. Nothing here allocates after construction,
-//! and [`FixedSurface::ram_bytes`] / [`InputQueue::bytes`] report the exact
-//! static footprint so a target's RAM budget is checkable arithmetic.
+//! Runs IRUI on microcontrollers with no operating system and no
+//! framebuffer:
+//!
+//! - [`screen::Screen`] is the frame loop: an immediate-mode [`screen::Ui`]
+//!   builder (columns, rows, labels, buttons, checkboxes, sliders, progress
+//!   bars), touch and button-focus input, layout, and damage tracking. An
+//!   unchanged frame does no layout and sends no pixels.
+//! - [`stream::StreamSurface`] renders only the damaged pixels, a strip of
+//!   rows at a time, into a caller-owned scratch buffer and hands each strip
+//!   to a [`stream::StripSink`] such as a SPI display. With the
+//!   `embedded-graphics` feature, [`stream::DrawTargetSink`] drives any
+//!   `embedded-graphics` display driver.
+//! - [`FixedSurface`] keeps a full caller-owned framebuffer instead, for
+//!   chips with the RAM for one.
+//!
+//! The `embedded/` directory of the repository has a complete STM32F411 +
+//! ST7789 demo, a desktop simulator and a QEMU Cortex-M4 run.
+//!
+//! Every pixel buffer is caller-owned: the framebuffer and the strip scratch
+//! are slices handed in at construction, and the input queue is a
+//! const-generic ring array. [`FixedSurface::ram_bytes`],
+//! [`stream::StreamSurface::ram_bytes`] and [`InputQueue::bytes`] report the
+//! exact footprint, so a target's RAM budget is checkable arithmetic. The
+//! surfaces never allocate; [`screen::Screen`] keeps its node tree and
+//! layout cache on the heap (`alloc`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 #![no_std]
@@ -14,6 +33,8 @@ extern crate alloc;
 extern crate std;
 
 pub mod eval_scanline;
+pub mod screen;
+pub mod stream;
 
 use alloc::vec::Vec;
 use core::convert::Infallible;

@@ -6,3 +6,9 @@
 *.ppm
 *.png
 __pycache__/
+
+# Embedded demo: standalone workspaces under embedded/.
+/embedded/target
+/embedded/qemu/target
+/embedded/stm32f4/target
+!/embedded/screenshots/*.png

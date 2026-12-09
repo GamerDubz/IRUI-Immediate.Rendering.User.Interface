@@ -1,0 +1,26 @@
+# Embedded demo for IRUI: a thermostat UI on a 240x320 ST7789 panel.
+#
+# Its own workspace so the firmware crates (cortex-m, stm32f4xx-hal, ...)
+# never enter the main workspace's lockfile or `cargo test --workspace`.
+#
+#   demo     no_std app shared by every target (model, view, test script)
+#   sim      desktop simulator (headless PNGs, or an SDL window)
+#   qemu     Cortex-M4 build that runs the script under QEMU (netduinoplus2)
+#   stm32f4  firmware for an STM32F411 "Black Pill" + ST7789 over SPI
+[workspace]
+resolver = "2"
+members = ["demo", "sim"]
+# Cross-compiled crates are built with --target from their own directory.
+exclude = ["qemu", "stm32f4"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = 2

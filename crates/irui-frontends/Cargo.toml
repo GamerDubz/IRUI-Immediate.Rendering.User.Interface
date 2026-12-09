@@ -23,8 +23,6 @@ winit-input = ["dep:winit"]
 rope = ["irui-layout/rope"]
 # Taffy whole-tree solver in the frame pipeline (ui.rs cfg taffy-layout).
 taffy-layout = ["irui-layout/taffy-layout"]
-# Persistent-arena scene build in the frame pipeline (ui.rs cfg).
-persistent-arena = ["irui-core/persistent-arena"]
 # HTML-subset frontend over Ui (html.rs): parse + render into the arena.
 html = []
 # Grapheme-aware cursor movement in editor widgets (irui-layout grapheme).
