@@ -19,7 +19,7 @@
 //!   later `set` wakes only the frames that read it.
 //!
 //! ```rust,no_run
-//! use irui::*;
+//! use irui::prelude::*;
 //!
 //! struct Counter { count: i32 }
 //! #[derive(Clone)]
@@ -101,6 +101,8 @@ pub use irui_layout::parley_text;
 pub use irui_layout::rope_editor;
 #[cfg(feature = "shaped-text")]
 pub use irui_layout::shaping;
+
+pub mod prelude;
 
 pub use irui_core::{anim, core, executor, geom};
 pub use irui_frontends::{extend, ui};

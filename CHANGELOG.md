@@ -10,6 +10,9 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   workspace crate), with a CI job that checks the workspace on that toolchain.
 - docs.rs builds every crate with all features and labels each feature-gated
   item with the feature it needs. CI builds the docs the same way.
+- `irui::prelude`: one curated import for apps (`use irui::prelude::*`) with the
+  app model, styling, geometry, signals and the test harness. The crate-root
+  glob still works.
 - A [stability policy](docs/STABILITY.md): what counts as public API and what
   patch and minor releases may change. Pull requests get an advisory
   cargo-semver-checks report; release tags fail if the version bump is too small.
