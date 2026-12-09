@@ -7,6 +7,11 @@ description = "IRUI Layer 3: swappable layout/text solver plugins (taffy whole-t
 license.workspace = true
 repository.workspace = true
 
+[package.metadata.docs.rs]
+# Document every feature-gated API; rustdoc labels each with the features it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # cosmic-text shaping/rasterization plugin.
 shaped-text = ["dep:cosmic-text"]

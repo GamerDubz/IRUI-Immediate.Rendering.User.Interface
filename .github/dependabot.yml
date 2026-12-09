@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # Rust crates (workspace root covers every member crate).
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # Semver-compatible bumps land as one PR; breaking bumps stay separate.
+      cargo-compatible:
+        update-types: [minor, patch]
+  # Pinned GitHub Actions (SHA pins get bumped with their version comment).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

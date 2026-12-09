@@ -7,6 +7,11 @@ description = "IRUI Layer 4 terminal target: ANSI TerminalDevice with UAX#14 wra
 license.workspace = true
 repository.workspace = true
 
+[package.metadata.docs.rs]
+# Document every feature-gated API; rustdoc labels each with the features it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # Crossterm terminal input runner (run_tui). Off by default so the
 # ANSI device alone has no terminal-control deps.
