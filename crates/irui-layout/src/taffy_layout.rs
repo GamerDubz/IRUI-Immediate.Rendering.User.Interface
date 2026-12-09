@@ -1,4 +1,5 @@
-//! Taffy whole-tree solver plugin (feature `taffy-layout`).
+//! Taffy whole-tree solver plugin (feature `taffy-layout`): builds a
+//! TaffyTree mirroring the arena, solves once, writes absolute rects.
 
 use irui_core::core::*;
 use irui_core::tree::{children, measure_ex, LayoutCache, Node, WidgetRegistry};
@@ -62,6 +63,9 @@ fn to_taffy_style(style: &Style) -> taffy::Style {
     ts
 }
 
+/// Whole-tree arrangement via taffy (feature `taffy-layout`): builds a
+/// TaffyTree mirroring the arena (leaf sizes from our cached measure),
+/// solves once, and writes absolute rects in DFS order.
 #[allow(clippy::too_many_arguments)]
 pub fn arrange_taffy(
     arena: &Arena<Node>,

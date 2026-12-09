@@ -3,6 +3,7 @@
 use crate::core::FileDialog;
 use std::path::PathBuf;
 
+/// [`FileDialog`] that shows the platform's native dialogs through rfd.
 pub struct RfdFileDialog;
 
 impl FileDialog for RfdFileDialog {

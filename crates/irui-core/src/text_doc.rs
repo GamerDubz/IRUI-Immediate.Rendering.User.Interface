@@ -17,11 +17,14 @@ use alloc::vec::Vec;
 /// A place in a document: line index and byte offset within that line.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pos {
+    /// Line index, from 0.
     pub line: usize,
+    /// Byte offset within the line.
     pub col: usize,
 }
 
 impl Pos {
+    /// Position at `line`, byte `col`.
     pub const fn new(line: usize, col: usize) -> Self {
         Self { line, col }
     }
@@ -93,6 +96,7 @@ impl Lines {
             read_only: false,
         }
     }
+    /// A document holding `text`, split at `\n`.
     pub fn from_text(text: &str) -> Self {
         let mut l = Self::new();
         l.lines = text.split('\n').map(String::from).collect();
@@ -109,6 +113,7 @@ impl Lines {
         self.read_only = yes;
         self
     }
+    /// Whether `Document::replace` refuses edits.
     pub fn is_read_only(&self) -> bool {
         self.read_only
     }
@@ -211,16 +216,25 @@ pub fn end_of_insert(at: Pos, s: &str) -> Pos {
 /// Caret movements in a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocMotion {
+    /// One character (grapheme with the `grapheme` feature) left, or word with `word`.
     Left,
+    /// One character right, or word with `word`.
     Right,
+    /// First non-space of the line, then column 0.
     Home,
+    /// End of the line.
     End,
+    /// Previous line, same column.
     Up,
+    /// Next line, same column.
     Down,
     /// Up or down by this many lines (Page Up/Down).
     PageUp(usize),
+    /// Down by this many lines (Page Down).
     PageDown(usize),
+    /// Start of the document.
     Start,
+    /// End of the document.
     EndOfDoc,
 }
 
@@ -261,9 +275,11 @@ fn floor(s: &str, at: usize) -> usize {
 }
 
 impl DocEdit {
+    /// Caret position.
     pub fn cursor(&self) -> Pos {
         self.cursor
     }
+    /// Selection anchor, if text is selected.
     pub fn anchor(&self) -> Option<Pos> {
         self.anchor
     }
@@ -272,12 +288,15 @@ impl DocEdit {
         let a = self.anchor.unwrap_or(self.cursor);
         (a.min(self.cursor), a.max(self.cursor))
     }
+    /// Whether any text is selected.
     pub fn has_selection(&self) -> bool {
         self.anchor.is_some_and(|a| a != self.cursor)
     }
+    /// Whether there is an edit to undo.
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
+    /// Drop the undo and redo history.
     pub fn clear_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -290,6 +309,7 @@ impl DocEdit {
         Pos::new(line, floor(&doc.line(line), p.col))
     }
 
+    /// Move the caret and anchor onto valid positions of `doc`.
     pub fn clamp(&mut self, doc: &dyn Document) {
         self.cursor = Self::clamp_pos(doc, self.cursor);
         self.anchor = self
@@ -310,6 +330,7 @@ impl DocEdit {
         self.clear_history();
     }
 
+    /// Put the caret at `p`; with `extend`, keep or start a selection.
     pub fn set_cursor(&mut self, doc: &dyn Document, p: Pos, extend: bool) {
         let p = Self::clamp_pos(doc, p);
         if extend {
@@ -325,12 +346,14 @@ impl DocEdit {
         self.group = None;
     }
 
+    /// Select the whole document.
     pub fn select_all(&mut self, doc: &dyn Document) {
         let last = doc.line_count().saturating_sub(1);
         self.set_cursor(doc, Pos::default(), false);
         self.set_cursor(doc, Pos::new(last, doc.line(last).len()), true);
     }
 
+    /// The selected text, lines joined by `\n`.
     pub fn selected_text(&self, doc: &dyn Document) -> Option<String> {
         let (a, b) = self.selection();
         (a != b).then(|| doc.text_range(a, b))
@@ -536,13 +559,16 @@ impl DocEdit {
         a != b && self.apply(doc, a, b, "", group)
     }
 
+    /// Delete the selection, or what is before the caret (joins lines at column 0).
     pub fn backspace(&mut self, doc: &mut dyn Document, word: bool, seg: &dyn Segmenter) -> bool {
         self.delete_dir(doc, true, word, seg)
     }
+    /// Delete the selection, or what is after the caret (joins lines at line end).
     pub fn delete(&mut self, doc: &mut dyn Document, word: bool, seg: &dyn Segmenter) -> bool {
         self.delete_dir(doc, false, word, seg)
     }
 
+    /// Remove and return the selected text.
     pub fn cut(&mut self, doc: &mut dyn Document) -> Option<String> {
         self.clamp(doc);
         let s = self.selected_text(doc)?;
@@ -582,9 +608,11 @@ impl DocEdit {
         true
     }
 
+    /// Undo the last edit; `false` if none or the document changed underneath.
     pub fn undo(&mut self, doc: &mut dyn Document) -> bool {
         self.undo_step(doc, true)
     }
+    /// Redo the last undone edit.
     pub fn redo(&mut self, doc: &mut dyn Document) -> bool {
         self.undo_step(doc, false)
     }

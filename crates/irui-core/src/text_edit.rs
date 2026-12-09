@@ -83,23 +83,32 @@ pub struct KeyMods {
 /// keys (Ctrl+C or Cmd+C, and so on) by the input layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditCommand {
+    /// Select the whole text.
     SelectAll,
+    /// Copy the selection.
     Copy,
+    /// Copy and delete the selection.
     Cut,
+    /// Undo the last edit.
     Undo,
+    /// Redo the last undone edit.
     Redo,
 }
 
 /// Caret movements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
+    /// One caret stop left (word with `KeyMods::word`).
     Left,
+    /// One caret stop right (word with `KeyMods::word`).
     Right,
     /// Start of the current line.
     Home,
     /// End of the current line.
     End,
+    /// Previous line, same column.
     Up,
+    /// Next line, same column.
     Down,
     /// Start of the buffer.
     Start,
@@ -240,7 +249,9 @@ pub struct FieldGeom {
     pub y: f32,
     /// Width available for text.
     pub inner_w: f32,
+    /// Height of one line.
     pub line_h: f32,
+    /// Text has line breaks: top-aligned rows instead of one centred line.
     pub multiline: bool,
     /// Single-line horizontal scroll that keeps the caret visible.
     pub scroll: f32,
@@ -375,12 +386,15 @@ impl EditState {
         let a = self.anchor.unwrap_or(self.cursor);
         a.min(self.cursor)..a.max(self.cursor)
     }
+    /// Whether any text is selected.
     pub fn has_selection(&self) -> bool {
         self.anchor.is_some_and(|a| a != self.cursor)
     }
+    /// Whether there is an edit to undo.
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
+    /// Whether there is an undone edit to redo.
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
@@ -422,6 +436,7 @@ impl EditState {
         self.set_cursor(text, range.end, true);
     }
 
+    /// Select the whole text.
     pub fn select_all(&mut self, text: &str) {
         self.select(text, 0..text.len());
     }
@@ -653,9 +668,11 @@ impl EditState {
         true
     }
 
+    /// Undo the last edit; `false` if none or the text changed underneath.
     pub fn undo(&mut self, buf: &mut dyn TextBuffer) -> bool {
         self.step(buf, true)
     }
+    /// Redo the last undone edit.
     pub fn redo(&mut self, buf: &mut dyn TextBuffer) -> bool {
         self.step(buf, false)
     }

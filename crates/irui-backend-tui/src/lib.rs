@@ -5,6 +5,7 @@
 //! input runner (`run_tui`, feature `crossterm`) sharing the layout
 //! tree and keyboard navigation. The `irui` facade re-exports
 //! the terminal device and runner.
+#![warn(missing_docs)]
 
 pub mod terminal;
 pub use terminal::TerminalDevice;

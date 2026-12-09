@@ -14,10 +14,13 @@ use irui_core::text_edit::nearest_boundary;
 /// history and scroll position.
 #[derive(Debug, Clone)]
 pub struct TextView<D: Document> {
+    /// The text being shown or edited.
     pub doc: D,
+    /// Caret, selection and undo history.
     pub edit: DocEdit,
     /// Typing, paste, cut and undo change the document.
     pub editable: bool,
+    /// Show a line-number gutter.
     pub line_numbers: bool,
     /// Keep showing the newest lines while the view is scrolled to the end.
     pub follow_tail: bool,

@@ -228,9 +228,12 @@ pub trait WinitBackend<P: Program, E: 'static> {
 #[macro_export]
 macro_rules! define_winit_runner_extras {
     () => {
+        /// Events the runner posts to its own winit event loop.
         #[derive(Debug)]
         pub enum RunnerEvent {
+            /// A signal changed or a timer fired: redraw.
             Wake,
+            /// An event from the AccessKit platform adapter.
             #[cfg(feature = "accesskit-winit")]
             A11y(accesskit_winit::Event),
         }

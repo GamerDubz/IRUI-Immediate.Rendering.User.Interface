@@ -1,4 +1,9 @@
-//! LiveView consumer side: decodes wire patches, applies them, projects HTML, and encodes client events.
+//! LiveView consumer side (trigger-based slice): a session that
+//! decodes wire patches, applies them to its node map, and projects
+//! the arena tree to HTML — the remote-UI loop `diff → encode →
+//! apply → DOM`. Transport (WebSocket, real DOM APIs) belongs to the
+//! embedding app; this module is the transport-agnostic projection a
+//! browser shell or test double drives.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -10,10 +15,19 @@ use irui_core::tree::{Kind, NodeSnapshot};
 
 use crate::{apply, DecodeError, Patch};
 
+/// Sequence/decode failures from applying a patch to a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveViewError {
+    /// The patch bytes could not be decoded.
     Decode(DecodeError),
-    SequenceMismatch { expected: u64, got: u64 },
+    /// Sequenced patch arrived out of order (gap or replay); state
+    /// was left untouched.
+    SequenceMismatch {
+        /// Sequence number the session expected next.
+        expected: u64,
+        /// Sequence number the patch carried.
+        got: u64,
+    },
 }
 
 impl fmt::Display for LiveViewError {
@@ -33,6 +47,8 @@ impl From<DecodeError> for LiveViewError {
     }
 }
 
+/// Stateful LiveView session: owns the consumer-side node map and the
+/// next expected patch sequence number.
 #[derive(Debug, Default)]
 pub struct LiveView {
     state: BTreeMap<u64, NodeSnapshot>,
@@ -40,15 +56,24 @@ pub struct LiveView {
 }
 
 impl LiveView {
+    /// An empty session.
     pub fn new() -> Self {
         Self::default()
     }
+    /// The next sequence number this session will accept, once a
+    /// sequenced patch has established the baseline.
     pub fn expected_sequence(&self) -> Option<u64> {
         self.expected_seq
     }
+    /// Decode one wire patch and apply it; returns the change count
+    /// (removes + upserts). Decode and sequence failures leave the
+    /// state untouched.
     pub fn apply_wire(&mut self, bytes: &[u8]) -> Result<usize, LiveViewError> {
         self.apply_patch(&Patch::decode(bytes)?)
     }
+    /// Apply a decoded patch. Sequenced patches must arrive in order
+    /// (first one sets the baseline); unsequenced (v1) patches always
+    /// apply and do not affect sequencing.
     pub fn apply_patch(&mut self, patch: &Patch) -> Result<usize, LiveViewError> {
         if let Some(seq) = patch.seq {
             if let Some(expected) = self.expected_seq {
@@ -61,9 +86,11 @@ impl LiveView {
         apply(&mut self.state, patch);
         Ok(patch.removes.len() + patch.upserts.len())
     }
+    /// Current nodes, by ID.
     pub fn state(&self) -> &BTreeMap<u64, NodeSnapshot> {
         &self.state
     }
+    /// Project the current tree to an HTML string.
     pub fn html(&self) -> String {
         project(&self.state)
     }
@@ -135,6 +162,10 @@ fn attrs_for(node: &NodeSnapshot, origin: Point) -> String {
     s
 }
 
+/// Project a node map to HTML: siblings ordered by `sibling_index`,
+/// orphans (parent missing from the map) render as roots. Nested offsets
+/// are relative to each parent's arena origin. The decimal `data-irui-id`
+/// attribute carries the node's full 64-bit ID for client events.
 pub fn project(state: &BTreeMap<u64, NodeSnapshot>) -> String {
     let mut children: BTreeMap<Option<u64>, Vec<&NodeSnapshot>> = BTreeMap::new();
     for node in state.values() {
@@ -180,21 +211,37 @@ fn render_node(
     let _ = write!(html, "</{tag}>");
 }
 
+/// Discrete keys a client can send (mirrors core `KeyAction` plus
+/// Backspace, which core carries as a separate frame flag).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientKey {
+    /// Cursor left.
     Left,
+    /// Cursor right.
     Right,
+    /// Cursor to line start.
     Home,
+    /// Cursor to line end.
     End,
+    /// Delete after the cursor.
     Delete,
+    /// Delete before the cursor.
     Backspace,
+    /// Enter or Return.
     Enter,
+    /// Focus the next control.
     Tab,
+    /// Focus the previous control.
     BackTab,
+    /// Space bar.
     Space,
+    /// Page up.
     PageUp,
+    /// Page down.
     PageDown,
+    /// Arrow up.
     Up,
+    /// Arrow down.
     Down,
 }
 
@@ -235,16 +282,48 @@ impl From<KeyAction> for ClientKey {
     }
 }
 
+/// One client → server LiveView event, addressed by node id where
+/// applicable. Text inputs carry the full field value (matching the
+/// bound-value model of the native hosts), not per-keystroke deltas.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
-    Click { id: u64 },
-    Input { id: u64, value: String },
-    Toggle { id: u64, checked: bool },
-    Slider { id: u64, value: f64 },
-    Key { node: Option<u64>, key: ClientKey },
+    /// A button was pressed.
+    Click {
+        /// The button's node ID.
+        id: u64,
+    },
+    /// A text input now holds `value`.
+    Input {
+        /// The text input's node ID.
+        id: u64,
+        /// The field's full new text.
+        value: String,
+    },
+    /// A checkbox was set to `checked`.
+    Toggle {
+        /// The checkbox's node ID.
+        id: u64,
+        /// The new state.
+        checked: bool,
+    },
+    /// A slider moved to `value` (0..=1).
+    Slider {
+        /// The slider's node ID.
+        id: u64,
+        /// The new position, 0..=1.
+        value: f64,
+    },
+    /// A key was pressed, with the focused node if there is one.
+    Key {
+        /// The focused node, if any.
+        node: Option<u64>,
+        /// The key.
+        key: ClientKey,
+    },
 }
 
 impl ClientEvent {
+    /// The addressed node id, if any.
     pub fn node_id(&self) -> Option<u64> {
         match self {
             Self::Click { id }
@@ -257,8 +336,12 @@ impl ClientEvent {
 }
 
 const EVENT_MAGIC: &[u8; 4] = b"IRUE";
+/// Version byte written by [`encode_events`].
 pub const EVENT_WIRE_VERSION: u8 = 1;
 
+/// Encode client events: magic `IRUE` | version u8 | count uvarint |
+/// per event: tag u8 + payload (id u64 LE | text uvarint+bytes | bool
+/// u8 | value f64 LE | key: node tag u8 + id u64? + key code u8).
 pub fn encode_events(events: &[ClientEvent]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(EVENT_MAGIC);
@@ -301,6 +384,8 @@ pub fn encode_events(events: &[ClientEvent]) -> Vec<u8> {
     out
 }
 
+/// Decode client events; unknown tags/codes and trailing bytes are
+/// errors, never guesses.
 pub fn decode_events(bytes: &[u8]) -> Result<Vec<ClientEvent>, DecodeError> {
     let mut c = crate::Cursor { bytes, pos: 0 };
     if c.bytes(4)? != EVENT_MAGIC.as_slice() {

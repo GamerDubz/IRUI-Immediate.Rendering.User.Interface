@@ -1,7 +1,54 @@
 //! # IRUI: an immediate-mode UI that does no work when nothing changes
+//!
+//! An [`App`] owns a model and calls your [`Program::view`] whenever input, a
+//! [`Signal`] write or a timer wakes it. The view rebuilds a node tree in a
+//! slab arena; IRUI hashes each subtree, reuses cached layout for unchanged
+//! ones, diffs the result against the previous frame and repaints only the
+//! damaged rectangles. When nothing changed, the frame ends before layout.
+//!
+//! The resulting batched scene is backend-neutral: the built-in CPU
+//! rasterizer, the wgpu renderer (`window`), the terminal device and the
+//! optional Vello, vello_cpu and tiny-skia devices all draw the same items.
+//!
+//! State can flow three ways, freely mixed in one view:
+//!
+//! - **Messages**: widgets emit a `Msg` that [`Program::update`] applies
+//!   after the view returns, as in the example below.
+//! - **Immediate responses**: `if ui.button("+") { m.count += 1 }`.
+//! - **Signals**: reading a [`Signal`] in the view records a dependency, so a
+//!   later `set` wakes only the frames that read it.
+//!
+//! ```rust,no_run
+//! use irui::*;
+//!
+//! struct Counter { count: i32 }
+//! #[derive(Clone)]
+//! enum Msg { Inc }
+//! struct CounterApp;
+//! impl Program for CounterApp {
+//!     type Model = Counter;
+//!     type Msg = Msg;
+//!     fn update(m: &mut Counter, msg: Msg) { match msg { Msg::Inc => m.count += 1 } }
+//!     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
+//!         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
+//!             ui.label(&format!("count: {}", m.count));
+//!             ui.button_msg("+", Msg::Inc);
+//!         });
+//!     }
+//! }
+//!
+//! fn main() {
+//!     let mut app = App::<CounterApp>::new(Counter { count: 0 }, Size::new(400.0, 300.0));
+//!     app.frame(&FrameInput::default());
+//!     app.write_ppm("frame.ppm").unwrap();
+//! }
+//! ```
+#![warn(missing_docs)]
 
+/// Crate version reported by the CLI and MCP server.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Optional features that can appear in [`compiled_features`], in report order.
 const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("window", cfg!(feature = "window")),
     ("shaped-text", cfg!(feature = "shaped-text")),
@@ -24,6 +71,7 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("file-dialog", cfg!(feature = "file-dialog")),
 ];
 
+/// Optional features compiled into this build (for tooling/diagnostics).
 pub fn compiled_features() -> Vec<&'static str> {
     OPTIONAL_FEATURES
         .iter()
@@ -56,17 +104,21 @@ pub use irui_layout::shaping;
 pub use irui_core::{anim, core, executor, geom, text_doc, text_edit};
 pub use irui_frontends::{extend, ui};
 
+/// Scene types and devices from `irui-core`, plus the terminal device.
 pub mod render {
     pub use irui_backend_tui::TerminalDevice;
     pub use irui_core::render::*;
 }
 
+/// Tree types from `irui-core` and the optional taffy solver.
 pub mod tree {
     pub use irui_core::tree::*;
     #[cfg(feature = "taffy-layout")]
     pub use irui_layout::taffy_layout::arrange_taffy;
 }
 
+/// Automatic GPU→CPU fallback: device-level composition and
+/// the runtime-choice windowed runner. Items are individually gated.
 #[cfg(feature = "window")]
 pub mod fallback;
 #[cfg(feature = "window")]
@@ -76,6 +128,7 @@ pub use fallback::run_windowed_auto;
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 pub use fallback::FallbackDevice;
 
+/// GPU renderer and window runner, with the optional softbuffer CPU runner.
 #[cfg(feature = "window")]
 pub mod gpu {
     #[cfg(feature = "softbuffer")]

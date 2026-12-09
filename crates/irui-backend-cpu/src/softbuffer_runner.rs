@@ -1,4 +1,5 @@
-//! CPU window runner (feature `softbuffer`): winit event loop over softbuffer presentation.
+//! CPU window runner (feature `softbuffer`): winit event loop over
+//! softbuffer presentation from the CPU renderer.
 
 use irui_core::core::*;
 use irui_frontends::ui::{App, Program};
@@ -89,6 +90,12 @@ impl PresentRetry {
     }
 }
 
+/// Zero-GPU windowed path (feature `softbuffer`): winit events in, the
+/// software CPU framebuffer blitted straight to the window. Same
+/// `FrameInput` pipeline as the wgpu runner — no GPU required. Under
+/// feature `accesskit-winit` it also feeds the live platform accessibility
+/// tree (initial tree, per-frame updates, Click/Focus actions), like the
+/// wgpu runner.
 #[cfg(feature = "softbuffer")]
 pub fn run_windowed_cpu<P: Program>(
     model: P::Model,

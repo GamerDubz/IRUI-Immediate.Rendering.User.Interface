@@ -1,17 +1,22 @@
-//! Rope-backed multi-line editor buffer (feature `rope`, ropey).
+//! Rope-backed multi-line editor buffer (feature `rope`, ropey):
+//! same cursor/editing semantics as `TextEditor` (String-backed) but O(log n)
+//! edits on large documents. Convert with `to_string` via `text()`.
 
 use irui_core::core::KeyAction;
 use irui_core::text_doc::Pos;
 use ropey::Rope;
 use std::borrow::Cow;
 
+/// Multi-line editor buffer on a rope, for documents too large for [`irui_core::core::TextEditor`].
 #[derive(Debug, Clone)]
 pub struct RopeEditor {
     rope: Rope,
+    /// Cursor position as a byte offset.
     pub cursor: usize,
 }
 
 impl RopeEditor {
+    /// An editor over `text` with the cursor at the end.
     pub fn new(text: String) -> Self {
         let cursor = text.len();
         Self {
@@ -19,9 +24,11 @@ impl RopeEditor {
             cursor,
         }
     }
+    /// The whole buffer as a `String`. Allocates.
     pub fn text(&self) -> String {
         String::from(&self.rope)
     }
+    /// Number of lines (at least 1).
     pub fn line_count(&self) -> usize {
         self.rope.lines().count().max(1)
     }
@@ -29,17 +36,20 @@ impl RopeEditor {
         self.rope
             .byte_to_char(self.cursor.min(self.rope.len_bytes()))
     }
+    /// Inserts `s` at the cursor and moves the cursor past it.
     pub fn insert_str(&mut self, s: &str) {
         let i = self.cursor_char();
         self.cursor = self.rope.char_to_byte(i) + s.len();
         self.rope.insert(i, s);
     }
+    /// Deletes the character before the cursor.
     pub fn backspace(&mut self) {
         let i = self.cursor_char();
         let prev = i.saturating_sub(1);
         self.rope.remove(prev..i);
         self.cursor = self.rope.char_to_byte(prev);
     }
+    /// Deletes the character after the cursor.
     pub fn delete(&mut self) {
         let i = self.cursor_char();
         self.cursor = self.rope.char_to_byte(i);
@@ -56,18 +66,22 @@ impl RopeEditor {
         self.rope.remove(s..e);
         self.cursor = range.start;
     }
+    /// Moves the cursor one character left.
     pub fn move_left(&mut self) {
         self.cursor = self.rope.char_to_byte(self.cursor_char().saturating_sub(1));
     }
+    /// Moves the cursor one character right.
     pub fn move_right(&mut self) {
         self.cursor = self
             .rope
             .char_to_byte((self.cursor_char() + 1).min(self.rope.len_chars()));
     }
+    /// Moves the cursor to the start of its line.
     pub fn move_home(&mut self) {
         let line = self.rope.char_to_line(self.cursor_char());
         self.cursor = self.rope.line_to_byte(line);
     }
+    /// Moves the cursor to the end of its line.
     pub fn move_end(&mut self) {
         let len = self.rope.len_bytes();
         let start = self.cursor.min(len);
@@ -77,6 +91,7 @@ impl RopeEditor {
             .position(|b| b == b'\n')
             .map_or(len, |off| start + off);
     }
+    /// Applies a navigation or delete key, like [`irui_core::core::TextEditor::apply_key`].
     pub fn apply_key(&mut self, key: KeyAction) {
         match key {
             KeyAction::Left => self.move_left(),
