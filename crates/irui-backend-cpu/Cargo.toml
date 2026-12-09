@@ -8,7 +8,7 @@ repository.workspace = true
 
 [features]
 # CPU framebuffer window runner (softbuffer present via winit).
-softbuffer = ["dep:softbuffer", "dep:winit"]
+softbuffer = ["dep:softbuffer", "dep:winit", "irui-frontends/winit-input"]
 # tiny-skia CPU backend with damage-scoped repaint.
 tiny-skia = ["dep:tiny-skia"]
 # vello_cpu software rendering backend over the same scene.
