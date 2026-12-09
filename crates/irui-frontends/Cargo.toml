@@ -11,6 +11,8 @@ repository.workspace = true
 accesskit = ["dep:accesskit"]
 # Normalized pointer input from ui-events types (input.rs).
 ui-events = ["dep:ui-events"]
+# Shared native input path, enabled only by the window runners.
+winit-input = ["dep:winit"]
 # Rope-backed editor buffer in text widgets (ui.rs cfg rope).
 rope = ["irui-layout/rope"]
 # Taffy whole-tree solver in the frame pipeline (ui.rs cfg taffy-layout).
@@ -27,3 +29,4 @@ irui-core = { path = "../irui-core", version = "0.1.1" }
 irui-layout = { path = "../irui-layout", version = "0.1.1" }
 accesskit = { version = "0.25", optional = true }
 ui-events = { version = "0.3", optional = true }
+winit = { version = "0.30", optional = true }
