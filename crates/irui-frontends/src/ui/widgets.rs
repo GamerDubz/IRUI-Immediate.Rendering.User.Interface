@@ -617,6 +617,20 @@ impl<M> Ui<'_, M> {
     pub fn dragging(&self) -> Option<u64> {
         self.ext.drag.filter(|d| d.active).map(|d| d.key)
     }
+
+    /// True when the widget made just before this call has keyboard focus.
+    /// Use it to submit a text field on Enter:
+    ///
+    /// ```ignore
+    /// ui.text_input(&mut draft, "New task", Style::default());
+    /// if ui.last_focused() && ui.input().key == Some(KeyAction::Enter) {
+    ///     add(&draft);
+    /// }
+    /// ```
+    pub fn last_focused(&self) -> bool {
+        self.last_node_id()
+            .is_some_and(|id| *self.focus == Some(id))
+    }
 }
 
 #[cfg(test)]
