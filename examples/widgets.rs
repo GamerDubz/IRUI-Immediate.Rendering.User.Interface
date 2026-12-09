@@ -152,7 +152,7 @@ impl Program for Demo {
             ui.column(Style::default().gap(t.space_lg).grow(1.0), |ui| {
                 card(ui, "Inputs", |ui| {
                     ui.text_input(&mut m.name, "Your name", Style::default());
-                    ui.checkbox("I agree to the terms", &mut m.agree);
+                    ui.checkbox(&mut m.agree, "I agree to the terms");
                     ui.row(Style::default().gap(t.space_lg), |ui| {
                         ui.radio_value(&mut m.size, 0, "Small");
                         ui.radio_value(&mut m.size, 1, "Medium");
@@ -165,9 +165,9 @@ impl Program for Demo {
                     ui.row(Style::default().gap(t.space_md), |ui| {
                         ui.button("Primary");
                         ui.tooltip("Buttons take the theme's accent color");
-                        ui.button_enabled("Disabled", false);
+                        ui.add(Button::new("Disabled").enabled(false).focusable(true));
                         let danger = Style::default().bg(t.danger);
-                        ui.button_styled("Delete", danger);
+                        ui.add(Button::new("Delete").style(danger));
                     });
                 });
                 card(ui, "Choosers and menus", |ui| {
@@ -236,13 +236,10 @@ impl Program for Demo {
                 ui.row(
                     Style::default().gap(t.space_md).justify(Justify::End),
                     |ui| {
-                        if ui.button_styled(
-                            "Cancel",
-                            Style::default().bg(t.surface_raised).fg(t.text),
-                        ) {
+                        if ui.add(Button::new("Cancel").style(Style::default().bg(t.surface_raised).fg(t.text))).clicked() {
                             m.confirm = false;
                         }
-                        if ui.button_styled("Delete", Style::default().bg(t.danger)) {
+                        if ui.add(Button::new("Delete").style(Style::default().bg(t.danger))).clicked() {
                             m.todo.clear();
                             m.done.clear();
                             m.confirm = false;

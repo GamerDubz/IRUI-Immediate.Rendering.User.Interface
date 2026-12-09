@@ -21,6 +21,10 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   `ui.button(t)` stays as the short form.
 - `Program::update` returns `Task<Msg>`. Return `Task::none()` when there is no
   follow-up work (see the effects entry below).
+- Exhaustive `FrameInput` literals need the new input fields. Use
+  `..FrameInput::default()` for fields your host does not provide.
+- Exhaustive matches on `KeyAction` and `ClientKey` need to handle the new
+  navigation keys.
 
 ### Added
 

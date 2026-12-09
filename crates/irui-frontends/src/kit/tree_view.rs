@@ -44,6 +44,7 @@
 //! [`TreeState::rows`] to [`Ui::virtual_scroll`] and draw each row yourself.
 
 use crate::ui::Ui;
+use crate::widget::Button;
 use irui_core::core::KeyAction;
 use irui_core::geom::{Align, Color, Edges, Style};
 use std::collections::HashSet;
@@ -241,7 +242,7 @@ pub fn tree_view<M>(
                         ui.spacer(Style::default().width(r.depth as f32 * 16.0));
                     }
                     if r.has_children {
-                        if ui.button_styled(if r.expanded { "-" } else { "+" }, toggle.clone()) {
+                        if ui.add(Button::new(if r.expanded { "-" } else { "+" }).style(toggle.clone())).clicked() {
                             let open = state.toggle(r.id);
                             state.focused = true;
                             event = Some(TreeEvent::Toggled(r.id, open));
@@ -254,7 +255,7 @@ pub fn tree_view<M>(
                     let style = Style::default()
                         .bg(Color::from_hex(bg))
                         .padding(Edges::symmetric(6.0, 2.0));
-                    if ui.button_styled(&label(r.id), style) {
+                    if ui.add(Button::new(label(r.id)).style(style)).clicked() {
                         state.focused = true;
                         if !selected {
                             state.selected = Some(r.id);
