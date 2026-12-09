@@ -20,7 +20,7 @@ impl RopeEditor {
         }
     }
     pub fn text(&self) -> String {
-        self.rope.lines().map(|l| l.to_string()).collect::<String>()
+        String::from(&self.rope)
     }
     pub fn line_count(&self) -> usize {
         self.rope.lines().count().max(1)
@@ -70,14 +70,14 @@ impl RopeEditor {
         self.cursor = self.rope.line_to_byte(line);
     }
     pub fn move_end(&mut self) {
-        // End of the current line (before its '\n'), via materialized text
-        // (editor-scale documents; rope line APIs agree with this).
-        let text = self.text();
-        let cur = text.floor_char_boundary(self.cursor);
-        self.cursor = text[cur..]
-            .find('\n')
-            .map(|i| cur + i)
-            .unwrap_or(text.len());
+        let len = self.rope.len_bytes();
+        let start = self.cursor.min(len);
+        // Starting inside a UTF-8 scalar cannot skip a newline: LF is ASCII.
+        self.cursor = self
+            .rope
+            .bytes_at(start)
+            .position(|b| b == b'\n')
+            .map_or(len, |offset| start + offset);
     }
     pub fn apply_key(&mut self, key: KeyAction) {
         match key {
@@ -115,6 +115,27 @@ mod tests {
         assert_eq!((ed.text(), ed.cursor), ("é!".into(), 2));
         ed.backspace();
         assert_eq!((ed.text(), ed.cursor), ("!".into(), 0));
+    }
+
+    #[test]
+    fn move_end_matches_the_original_search_at_every_byte() {
+        for text in [
+            String::new(),
+            "aé界\r\nline\u{2028}after separator\nlast".to_owned(),
+            format!("{}\nend\n", "é界".repeat(480)),
+        ] {
+            let mut editor = RopeEditor::new(text.clone());
+            assert_eq!(editor.text(), text);
+            for cursor in 0..=text.len() + 2 {
+                editor.cursor = cursor;
+                editor.move_end();
+                let cur = text.floor_char_boundary(cursor);
+                assert_eq!(
+                    editor.cursor,
+                    text[cur..].find('\n').map_or(text.len(), |i| cur + i)
+                );
+            }
+        }
     }
 
     #[test]
