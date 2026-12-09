@@ -1432,7 +1432,7 @@ impl<P: Program> App<P> {
         pub fn accessibility(&self) -> &FastMap<NodeId, AccessInfo> { &self.inner.access_info }
         /// Last frame's retained layout state.
         pub fn retained(&self) -> &Retained { &self.inner.retained }
-        /// Cached subtrees from the most recent frame.
+        /// Subtrees cached by `Ui::memo` and `Ui::reactive`.
         pub fn memo_cache(&self) -> &MemoCache { &self.inner.memo }
         /// Writes the CPU framebuffer as a binary PPM image.
         pub fn write_ppm(&self, path: &str) -> std::io::Result<()> { self.renderer.write_ppm(path) }
