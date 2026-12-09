@@ -47,6 +47,8 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   `WgpuRenderer`, `VelloDevice` and `FallbackDevice` use `irui_backend_gpu::GpuError`;
   the Win32, AppKit, GTK and UIKit hosts use `irui_backend_os::HostError`. Both
   are `#[non_exhaustive]` and implement `std::error::Error`.
+- **Breaking:** `irui::html::parse` returns `HtmlError`, which carries the message
+  and the byte offset, instead of `String`.
 - `run_windowed` and `run_windowed_cpu` return the window or surface setup
   error instead of printing it and returning `Ok(())`.
 - The framework comparison benchmarks and their patched third-party crates moved to

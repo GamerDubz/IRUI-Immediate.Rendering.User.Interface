@@ -129,10 +129,44 @@ fn decode_entities(text: &str) -> String {
     out
 }
 
+/// Why [`parse`] rejected its input, and the byte offset where it stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HtmlError {
+    message: String,
+    offset: usize,
+}
+
+impl HtmlError {
+    fn new(offset: usize, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            offset,
+        }
+    }
+
+    /// Byte offset into the input where parsing stopped.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    /// What was wrong, without the offset, such as `unclosed <div>`.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for HtmlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} at byte {}", self.message, self.offset)
+    }
+}
+
+impl std::error::Error for HtmlError {}
+
 /// Parse HTML (subset above) into nodes. Whitespace-only text between
 /// elements is dropped; other text is trimmed. Mismatched or unclosed
 /// tags are errors naming the byte offset.
-pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
+pub fn parse(html: &str) -> Result<Vec<HtmlNode>, HtmlError> {
     let mut scan = Scanner { src: html, pos: 0 };
     let mut stack = vec![Element {
         tag: String::new(),
@@ -141,13 +175,16 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
     }];
     while scan.peek().is_some() {
         if scan.eat("<!--") {
-            let end = scan.rest().find("-->").ok_or("unterminated comment")?;
+            let end = scan
+                .rest()
+                .find("-->")
+                .ok_or_else(|| HtmlError::new(scan.pos, "unterminated comment"))?;
             scan.pos += end + 3;
         } else if scan.rest().starts_with("<!") || scan.rest().starts_with("<?") {
             let end = scan
                 .rest()
                 .find('>')
-                .ok_or_else(|| format!("unterminated markup at byte {}", scan.pos))?;
+                .ok_or_else(|| HtmlError::new(scan.pos, "unterminated markup"))?;
             scan.pos += end + 1;
         } else if scan.eat("</") {
             let name = scan
@@ -155,22 +192,22 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
                 .to_ascii_lowercase();
             scan.skip_ws();
             if !scan.eat(">") {
-                return Err(format!(
-                    "malformed closing tag </{name}> at byte {}",
-                    scan.pos
+                return Err(HtmlError::new(
+                    scan.pos,
+                    format!("malformed closing tag </{name}>"),
                 ));
             }
             if stack.len() <= 1 {
-                return Err(format!(
-                    "closing </{name}> with no open element at byte {}",
-                    scan.pos
+                return Err(HtmlError::new(
+                    scan.pos,
+                    format!("closing </{name}> with no open element"),
                 ));
             }
             let open = stack.pop().unwrap();
             if open.tag != name {
-                return Err(format!(
-                    "mismatched closing </{name}> for <{}> at byte {}",
-                    open.tag, scan.pos
+                return Err(HtmlError::new(
+                    scan.pos,
+                    format!("mismatched closing </{name}> for <{}>", open.tag),
                 ));
             }
             stack
@@ -183,7 +220,7 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
                 .take_while(|c| c.is_ascii_alphanumeric() || c == '-')
                 .to_ascii_lowercase();
             if name.is_empty() {
-                return Err(format!("malformed tag at byte {}", scan.pos));
+                return Err(HtmlError::new(scan.pos, "malformed tag"));
             }
             let (mut attrs, mut self_closing) = (Vec::new(), false);
             loop {
@@ -196,15 +233,15 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
                     break;
                 }
                 if scan.peek().is_none() {
-                    return Err(format!("unterminated <{name}> at byte {}", scan.pos));
+                    return Err(HtmlError::new(scan.pos, format!("unterminated <{name}>")));
                 }
                 let key = scan
                     .take_while(|c| !c.is_whitespace() && !matches!(c, '=' | '>' | '/'))
                     .to_ascii_lowercase();
                 if key.is_empty() {
-                    return Err(format!(
-                        "malformed attribute in <{name}> at byte {}",
-                        scan.pos
+                    return Err(HtmlError::new(
+                        scan.pos,
+                        format!("malformed attribute in <{name}>"),
                     ));
                 }
                 scan.skip_ws();
@@ -214,10 +251,9 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
                         Some(q @ ('"' | '\'')) => {
                             scan.bump();
                             let start = scan.pos;
-                            let end = scan
-                                .rest()
-                                .find(q)
-                                .ok_or_else(|| format!("unterminated attribute in <{name}>"))?;
+                            let end = scan.rest().find(q).ok_or_else(|| {
+                                HtmlError::new(start, format!("unterminated attribute in <{name}>"))
+                            })?;
                             scan.pos += end + 1;
                             decode_entities(&scan.src[start..start + end])
                         }
@@ -251,7 +287,7 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
                                 .is_some_and(|t| t.eq_ignore_ascii_case("</style"))
                                 && c[7..].starts_with(|ch: char| ch == '>' || ch.is_whitespace())
                         })
-                        .ok_or("unclosed <style> at end of input")?;
+                        .ok_or_else(|| HtmlError::new(html.len(), "unclosed <style>"))?;
                     let css = rest[..end].trim();
                     if !css.is_empty() {
                         el.children.push(HtmlNode::Text(css.to_owned()));
@@ -273,10 +309,8 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, String> {
         }
     }
     if stack.len() > 1 {
-        return Err(format!(
-            "unclosed <{}> at end of input",
-            stack.last().unwrap().tag
-        ));
+        let tag = &stack.last().unwrap().tag;
+        return Err(HtmlError::new(html.len(), format!("unclosed <{tag}>")));
     }
     Ok(stack.pop().unwrap().children)
 }
@@ -994,6 +1028,19 @@ mod tests {
         for bad in ["<div><span></div>", "<div>", "</div>"] {
             assert!(parse(bad).is_err());
         }
+        let err = parse("<div><span></div>").unwrap_err();
+        assert_eq!(
+            (err.message(), err.offset()),
+            ("mismatched closing </div> for <span>", 17)
+        );
+        assert_eq!(
+            err.to_string(),
+            "mismatched closing </div> for <span> at byte 17"
+        );
+        assert_eq!(
+            parse("<div>").unwrap_err().to_string(),
+            "unclosed <div> at byte 5"
+        );
         assert!(parse("<div><input></div>").is_ok());
         for (html, attr, txt) in [
             (
