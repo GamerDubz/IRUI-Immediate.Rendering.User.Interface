@@ -2,6 +2,7 @@
 name = "irui"
 version = "0.1.1"
 edition = "2021"
+rust-version.workspace = true
 description = "Immediate-mode Rust UI that sleeps when nothing changes and renders on CPU or GPU from one scene, with damage-tracked repaint and a dependency-free core."
 license.workspace = true
 repository.workspace = true
@@ -24,6 +25,9 @@ members = [
 exclude = ["bench/glyph-atlas"]
 
 [workspace.package]
+# Minimum supported Rust version (MSRV). CI checks every workspace crate with
+# every feature on this toolchain; the floor comes from parley (`parley-text`).
+rust-version = "1.96"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface"
 

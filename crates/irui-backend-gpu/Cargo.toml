@@ -2,6 +2,7 @@
 name = "irui-backend-gpu"
 version = "0.1.1"
 edition = "2021"
+rust-version.workspace = true
 description = "IRUI Layer 4 GPU targets: wgpu instanced-quad renderer + winit runner, and the vello scene backend, over irui-core's batched scene."
 license.workspace = true
 repository.workspace = true

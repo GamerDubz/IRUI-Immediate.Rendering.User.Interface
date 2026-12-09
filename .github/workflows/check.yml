@@ -47,6 +47,20 @@ jobs:
       - run: cargo +stable check --locked -p irui --no-default-features --features window,shaped-text,clipboard --all-targets
       - run: cargo +stable test --locked -p irui --no-default-features --features png-output,svg-icons
 
+  msrv:
+    name: Minimum supported Rust version (1.96)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # --all-features pulls in fontconfig (cosmic-text) and Wayland (winit) system libraries.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig1-dev libwayland-dev
+      # Keep in step with `rust-version` in the workspace Cargo.toml.
+      - run: rustup toolchain install 1.96 --profile minimal
+      - run: cargo +1.96 check --locked --workspace --all-targets --all-features
+
   appkit-runtime:
     name: AppKit host tests (macOS)
     runs-on: macos-26-intel
