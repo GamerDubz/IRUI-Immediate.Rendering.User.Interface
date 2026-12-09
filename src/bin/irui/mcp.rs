@@ -4,6 +4,7 @@
 use super::demo::{
     demo_app, features, features_json, inspect_json, scene_texts, version, version_json,
 };
+use super::replay;
 use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
 
@@ -22,7 +23,13 @@ enum Phase {
 struct Server {
     phase: Phase,
     protocol: &'static str,
-    demo: Option<(String, Value)>,
+    demo: Option<Snapshot>,
+}
+
+struct Snapshot {
+    scene_text: String,
+    inspect_text: String,
+    summary: Value,
 }
 
 impl Server {
@@ -124,7 +131,9 @@ impl Server {
             },
             _ => return Some(rpc_error(id, -32601, "Method not found")),
         };
-        Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        let mut response = json!({"jsonrpc": "2.0", "id": id});
+        response["result"] = result;
+        Some(response)
     }
 
     fn call(&mut self, params: Option<&Map<String, Value>>) -> Result<Value, &'static str> {
@@ -133,6 +142,7 @@ impl Server {
             .get("name")
             .and_then(Value::as_str)
             .ok_or("Expected tool name")?;
+        let structured = self.protocol >= "2025-06-18";
         let args = match params.get("arguments") {
             None => None,
             Some(Value::Object(args)) => Some(args),
@@ -141,34 +151,61 @@ impl Server {
         if name == "irui_render" {
             return Err("MCP is read-only; use irui render PATH for an explicit local export");
         }
+        if name == "irui_replay" {
+            let Some(events) = args
+                .filter(|args| args.len() == 1)
+                .and_then(|args| args.get("events"))
+            else {
+                return Ok(tool_error(
+                    "Provide only an events array, e.g. {\"events\":[{\"key\":\"Tab\"}]}",
+                ));
+            };
+            return Ok(match replay::inspect_events(events) {
+                Ok(summary) => tool_result(summary.to_string(), structured.then_some(summary)),
+                Err((_, message)) => tool_error(&message),
+            });
+        }
         if args.is_some_and(|args| !args.is_empty()) {
             return Err("This tool takes no arguments");
         }
-        let (text, structured) = match name {
-            "irui_version" => (version(), version_json()),
-            "irui_features" => (features(), features_json()),
+        let result = match name {
+            "irui_version" => tool_result(version(), structured.then(version_json)),
+            "irui_features" => tool_result(features(), structured.then(features_json)),
             "irui_scene_texts" | "irui_inspect" => {
-                // The demo has no inputs or external state. Build it once
-                // and serve snapshots without rerunning layout or paint.
-                let (scene_text, summary) = self.demo.get_or_insert_with(|| {
+                // Build the static snapshot once without allocating a framebuffer.
+                let snapshot = self.demo.get_or_insert_with(|| {
                     let app = demo_app();
-                    (scene_texts(&app), inspect_json(&app))
+                    let summary = inspect_json(&app);
+                    Snapshot {
+                        scene_text: scene_texts(&app),
+                        inspect_text: summary.to_string(),
+                        summary,
+                    }
                 });
                 let text = if name == "irui_scene_texts" {
-                    scene_text.clone()
+                    &snapshot.scene_text
                 } else {
-                    summary.to_string()
+                    &snapshot.inspect_text
                 };
-                (text, summary.clone())
+                tool_result(text, structured.then(|| snapshot.summary.clone()))
             }
             _ => return Err("Unknown tool"),
         };
-        let mut result = json!({"content": [{"type": "text", "text": text}], "isError": false});
-        if self.protocol >= "2025-06-18" {
-            result["structuredContent"] = structured;
-        }
         Ok(result)
     }
+}
+
+fn tool_result(text: impl AsRef<str>, structured: Option<Value>) -> Value {
+    let mut result =
+        json!({"content": [{"type": "text", "text": text.as_ref()}], "isError": false});
+    if let Some(value) = structured {
+        result["structuredContent"] = value;
+    }
+    result
+}
+
+fn tool_error(message: &str) -> Value {
+    json!({"content": [{"type": "text", "text": message}], "isError": true})
 }
 
 fn valid_id(id: &Value) -> bool {
@@ -192,14 +229,29 @@ fn tools() -> Value {
             "Inspect the built-in counter demo: viewport, texts and frame counts.",
         ),
     ];
-    let tools = TOOLS.map(|(name, description)| {
+    let tools = TOOLS.into_iter().map(|(name, description)| {
         json!({
             "name": name,
             "description": description,
             "inputSchema": {"type": "object", "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         })
-    });
+    }).chain(std::iter::once(json!({
+        "name": "irui_replay",
+        "description": "Replay inline events on a fresh built-in 400×300 counter. Returns the final accessibility tree; no files, pixels or host input.",
+        "inputSchema": {
+            "type": "object", "required": ["events"], "additionalProperties": false,
+            "properties": {"events": {"type": "array", "maxItems": 256, "items": {"oneOf": [
+                {"type": "object", "required": ["click"], "additionalProperties": false,
+                 "properties": {"click": {"type": "array", "minItems": 2, "maxItems": 2,
+                    "prefixItems": [{"type": "number", "minimum": 0, "exclusiveMaximum": 400},
+                                    {"type": "number", "minimum": 0, "exclusiveMaximum": 300}]}}},
+                {"type": "object", "required": ["key"], "additionalProperties": false,
+                 "properties": {"key": {"enum": ["Tab", "BackTab", "Enter", "Space"]}}}
+            ]}}}
+        },
+        "annotations": {"readOnlyHint": true, "openWorldHint": false}
+    }))).collect::<Vec<_>>();
     json!({"tools": tools})
 }
 
@@ -232,7 +284,7 @@ fn read_frame(input: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<Optio
 pub(crate) fn serve() -> io::Result<()> {
     let mut server = Server::new();
     let mut stdin = io::stdin().lock();
-    let mut stdout = io::stdout().lock();
+    let mut stdout = io::BufWriter::new(io::stdout().lock());
     let mut frame = Vec::new();
     while let Some(oversized) = read_frame(&mut stdin, &mut frame)? {
         let response = if oversized {

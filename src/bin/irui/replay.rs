@@ -1,12 +1,18 @@
-//! Replay only the built-in, headless demo, with no host input or MCP changes.
+//! Replay only the built-in, headless demo, with no host input.
 
 use super::image_output;
 use irui::{AccessRole, App, FrameInput, KeyAction, Point, Program, Size, Style, Ui};
 use serde_json::{json, Value};
-use std::{ffi::OsString, fs::File, io::Read, path::Path};
+use std::{
+    ffi::{OsStr, OsString},
+    fs::File,
+    io::Read,
+    path::Path,
+};
 
 const MAX_BYTES: u64 = 64 * 1024;
 const MAX_EVENTS: usize = 256;
+const VIEWPORT: Size = Size { w: 400.0, h: 300.0 };
 
 struct ReplayCounter;
 
@@ -98,10 +104,7 @@ fn tree(app: &App<ReplayCounter>) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn run(args: &[OsString]) -> Result<Value, (u8, String)> {
-    let [input, image] = args else {
-        return Err((2, "expected replay <trace.json> <new-image>".into()));
-    };
+fn read_events(input: &OsStr) -> Result<Vec<Value>, (u8, String)> {
     let read_error = |e| (1, format!("reading trace {input:?}: {e}"));
     let mut bytes = Vec::new();
     File::open(input)
@@ -112,30 +115,85 @@ pub(super) fn run(args: &[OsString]) -> Result<Value, (u8, String)> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err((2, "replay trace exceeds 64 KiB".into()));
     }
-    let events: Vec<Value> =
-        serde_json::from_slice(&bytes).map_err(|e| (2, format!("invalid replay trace: {e}")))?;
+    serde_json::from_slice(&bytes).map_err(|e| (2, format!("invalid replay trace: {e}")))
+}
+
+fn replay(events: &[Value], render: bool) -> Result<App<ReplayCounter>, (u8, String)> {
     if events.len() > MAX_EVENTS {
         return Err((2, format!("replay trace exceeds {MAX_EVENTS} events")));
     }
-    let mut app = App::<ReplayCounter>::new(0, Size::new(400.0, 300.0));
+    let framebuffer = if render { VIEWPORT } else { Size::ZERO };
+    let mut app = App::<ReplayCounter>::new(0, framebuffer);
+    app.viewport = VIEWPORT;
     app.frame(&FrameInput::default());
-    let (width, height) = (app.renderer.w, app.renderer.h);
     for (index, input) in events.iter().enumerate() {
-        let input = event(input, width, height)
-            .ok_or_else(|| (2, format!("invalid replay event {}", index + 1)))?;
+        let input = event(input, VIEWPORT.w as u32, VIEWPORT.h as u32).ok_or_else(|| {
+            (
+                2,
+                format!(
+                    "invalid replay event {}: expected one click [x,y] inside the 400×300 viewport or one key (Tab, BackTab, Enter, Space)",
+                    index + 1
+                ),
+            )
+        })?;
         app.frame(&input);
     }
     if !events.is_empty() {
-        // The counter label is built before handling its button; paint the final count.
+        // The counter label is built before handling its button; show the final count.
         app.frame(&FrameInput::default());
     }
+    Ok(app)
+}
+
+fn report(app: &App<ReplayCounter>, events: usize) -> Value {
+    json!({
+        "scene": "counter",
+        "width": app.viewport.w as u32,
+        "height": app.viewport.h as u32,
+        "events": events,
+        "nodes": tree(app),
+    })
+}
+
+pub(super) fn run(args: &[OsString]) -> Result<Value, (u8, String)> {
+    let [input, image] = args else {
+        return Err((2, "expected replay <trace.json> <new-image>".into()));
+    };
+    let events = read_events(input)?;
+    let app = replay(&events, true)?;
     image_output::write(&app, Path::new(image), true)
         .map_err(|e| (1, format!("writing replay image {image:?}: {e}")))?;
-    Ok(json!({
-        "scene": "counter",
-        "width": width,
-        "height": height,
-        "events": events.len(),
-        "nodes": tree(&app),
-    }))
+    Ok(report(&app, events.len()))
+}
+
+pub(super) fn inspect_file(input: &OsStr) -> Result<Value, (u8, String)> {
+    let events = read_events(input)?;
+    Ok(report(&replay(&events, false)?, events.len()))
+}
+
+/// Inspect inline events from a request already bounded by MCP's byte limit.
+pub(super) fn inspect_events(events: &Value) -> Result<Value, (u8, String)> {
+    let events = events
+        .as_array()
+        .ok_or_else(|| (2, "expected replay events as a JSON array".into()))?;
+    Ok(report(&replay(events, false)?, events.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_inspection_never_allocates_or_writes_pixels() {
+        let events = [json!({"key": "Tab"}), json!({"key": "Enter"})];
+        let inspection = replay(&events, false).unwrap();
+        let rendered = replay(&events, true).unwrap();
+        assert_eq!(inspection.renderer.fb.capacity(), 0);
+        assert_eq!(inspection.renderer.pixels_written, 0);
+        assert!(!rendered.renderer.fb.is_empty());
+        assert_eq!(
+            report(&inspection, events.len()),
+            report(&rendered, events.len())
+        );
+    }
 }
