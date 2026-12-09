@@ -7,6 +7,12 @@ description = "IRUI Layer 4 native OS projector: diff arena snapshots onto live 
 license.workspace = true
 repository.workspace = true
 
+[package.metadata.docs.rs]
+# Document every feature-gated API; rustdoc labels each with the features it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "aarch64-apple-ios"]
+
 [features]
 # Win32 native host (windows-rs). Only builds on Windows targets.
 windows = ["dep:windows", "dep:irui-frontends"]

@@ -7,6 +7,11 @@ description = "IRUI Layer 2 core: geometry, arena/style/signals, flex layout + s
 license.workspace = true
 repository.workspace = true
 
+[package.metadata.docs.rs]
+# Document every feature-gated API; rustdoc labels each with the features it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 default = ["std"]
 # Std-only surface (signal thread-locals, FileDialog/PathBuf, PPM/terminal

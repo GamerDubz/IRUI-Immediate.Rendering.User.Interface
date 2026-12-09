@@ -220,11 +220,20 @@ checks the whole workspace on 1.96 so the floor stays accurate. Raising it
 is a minor-version change and is noted in the [changelog](CHANGELOG.md).
 The `parley-text` feature's dependencies set this floor today.
 
+## Stability
+
+IRUI is pre-1.0. Patch releases (0.x.y) never break your build; minor
+releases (0.x.0) may, and the changelog says how to upgrade. Every crate in
+the workspace shares one version. [Stability and versioning](docs/STABILITY.md)
+lists what counts as public API and how CI checks each release with
+cargo-semver-checks.
+
 ## Documentation
 
 - [Guide](GUIDE.md): state, signals, virtual lists and custom widgets
 - [Architecture](ARCHITECTURE.md) and [design records](docs/adr): why IRUI works the way it does
 - [Testing](TESTING.md): headless input, pixel checks and GPU smoke runs
+- [Stability and versioning](docs/STABILITY.md): semver policy and what counts as public API
 - [CLI and MCP server](docs/cli.md): render, inspect and replay from the command line
 - [Prior art](PROJECT_INDEX.md): the projects that informed IRUI's design
 - [Comparison benchmarks](https://github.com/QromaDigital/IRUI-compare-bench): IRUI against egui, Iced, Slint, GPUI and Fastframe

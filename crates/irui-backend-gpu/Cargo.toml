@@ -7,6 +7,11 @@ description = "IRUI Layer 4 GPU targets: wgpu instanced-quad renderer + winit ru
 license.workspace = true
 repository.workspace = true
 
+[package.metadata.docs.rs]
+# Document every feature-gated API; rustdoc labels each with the features it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # wgpu renderer only (offscreen/windowless-capable): no winit.
 renderer = ["dep:wgpu", "dep:pollster"]

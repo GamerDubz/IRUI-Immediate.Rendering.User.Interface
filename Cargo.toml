@@ -9,6 +9,11 @@ repository.workspace = true
 keywords = ["gui", "ui", "immediate-mode", "gpu", "reactive"]
 categories = ["gui"]
 
+[package.metadata.docs.rs]
+# Document every feature-gated API; rustdoc labels each with the features it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [workspace]
 members = [
     "crates/irui-core",
