@@ -193,7 +193,16 @@ fn replays_pointer_and_keyboard_into_byte_identical_exports() {
     )
     .unwrap();
 
+    let inspection = irui()
+        .current_dir(&dir.0)
+        .args(["inspect", "--trace", "trace.json"])
+        .output()
+        .unwrap();
+    assert!(inspection.status.success(), "{inspection:?}");
+    assert!(inspection.stderr.is_empty());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
     let output = replay("first.ppm");
+    assert_eq!(inspection.stdout, output);
     assert_eq!(output, replay("second.ppm"));
     let report: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(report["scene"], "counter");
@@ -255,6 +264,15 @@ fn replay_bounds_input_and_never_overwrites_a_file() {
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains(message));
         assert!(!image.exists());
+        let inspected = irui()
+            .current_dir(&dir.0)
+            .args(["inspect", "--trace", "trace.json"])
+            .output()
+            .unwrap();
+        assert_eq!(inspected.status, out.status);
+        assert_eq!(inspected.stdout, out.stdout);
+        assert_eq!(inspected.stderr, out.stderr);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
     fs::write(&trace, b"[]").unwrap();
     fs::write(&image, b"previous image").unwrap();
