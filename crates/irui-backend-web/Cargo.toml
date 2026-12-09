@@ -1,6 +1,6 @@
 [package]
 name = "irui-backend-web"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "IRUI Layer 4 web target: binary arena-patch protocol plus LiveView DOM projection (consumer session projecting patches to HTML), no_std+alloc."
 license.workspace = true
@@ -9,4 +9,4 @@ repository.workspace = true
 [dependencies]
 # Pure no_std+alloc: the protocol layer must compile for
 # wasm32-unknown-unknown with no std surface.
-irui-core = { path = "../irui-core", version = "0.1.0", default-features = false }
+irui-core = { path = "../irui-core", version = "0.1.1", default-features = false }
