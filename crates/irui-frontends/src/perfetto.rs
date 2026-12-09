@@ -1,19 +1,15 @@
-//! Opt-in CPU frame spans in the Chrome Trace JSON format that Perfetto reads.
+//! Opt-in CPU frame spans in Chrome Trace JSON format for Perfetto.
 
 use crate::ui::FlightRecord;
-use std::{
-    collections::VecDeque,
-    io::{self, Write},
-    time::Instant,
-};
+use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::time::Instant;
 
 pub(crate) type Marks = [Option<u64>; 4];
-
 pub(crate) struct Trace {
     start: Instant,
     frames: VecDeque<Span>,
 }
-
 struct Span {
     start_us: u64,
     frame: FlightRecord,
@@ -27,7 +23,6 @@ impl Trace {
             frames: VecDeque::with_capacity(capacity),
         }
     }
-
     pub(crate) fn push(
         &mut self,
         started: Instant,
@@ -44,15 +39,11 @@ impl Trace {
             marks,
         });
     }
-
     pub(crate) fn write(&self, mut out: impl Write) -> io::Result<()> {
         out.write_all(b"{\"traceEvents\":[")?;
-        let pid = std::process::id();
-        let mut separator = "";
+        let (pid, mut sep) = (std::process::id(), "");
         for span in &self.frames {
-            let f = span.frame;
-            let [layout, scene, draw, drawn] = span.marks;
-            // All names are fixed literals; the remaining fields are integers or booleans.
+            let (f, [layout, scene, draw, drawn]) = (span.frame, span.marks);
             for (name, start, end) in [
                 ("Frame", Some(0), f.duration_us),
                 ("Layout + damage", layout, scene.unwrap_or(f.duration_us)),
@@ -62,7 +53,7 @@ impl Trace {
                 if let Some(start) = start {
                     write!(
                         out,
-                        r#"{separator}{{"name":"{name}","cat":"IRUI","ph":"X","pid":{pid},"tid":1,"ts":{},"dur":{},"args":{{"frame":{},"skipped":{},"nodes":{},"damage_rects":{}}}}}"#,
+                        r#"{sep}{{"name":"{name}","cat":"IRUI","ph":"X","pid":{pid},"tid":1,"ts":{},"dur":{},"args":{{"frame":{},"skipped":{},"nodes":{},"damage_rects":{}}}}}"#,
                         span.start_us + start,
                         end - start,
                         f.frame,
@@ -70,7 +61,7 @@ impl Trace {
                         f.nodes,
                         f.damage_rects
                     )?;
-                    separator = ",";
+                    sep = ",";
                 }
             }
         }

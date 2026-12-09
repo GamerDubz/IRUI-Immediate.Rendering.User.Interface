@@ -1,7 +1,4 @@
-//! Inspect a saved IRUI Perfetto capture (inspired by Argus's history view).
-//! Record: IRUI_TRACE_FILE=trace.json cargo run --features window --example windowed
-//! View: cargo run --features mcp,window --example frame_history -- trace.json
-//! Without `window` the same command validates the capture and prints a summary.
+//! Inspect a saved IRUI Perfetto capture. Run: cargo run --features mcp,window --example frame_history -- trace.json
 use irui::*;
 use serde_json::Value;
 use std::{cell::Cell, fs::File, io::Read, rc::Rc};
@@ -26,23 +23,25 @@ fn parse(bytes: &[u8]) -> Result<Vec<Frame>, &'static str> {
         .as_array()
         .ok_or("missing traceEvents")?;
     let mut frames: Vec<Frame> = Vec::new();
-    for event in events {
-        if event["cat"] != "IRUI" || event["ph"] != "X" {
-            continue;
-        }
-        let name = event["name"].as_str().ok_or("missing IRUI event name")?;
-        let phase = PHASES.iter().position(|&label| label == name);
+    for ev in events
+        .iter()
+        .filter(|e| e["cat"] == "IRUI" && e["ph"] == "X")
+    {
+        let name = ev["name"].as_str().ok_or("missing IRUI event name")?;
+        let phase = PHASES.iter().position(|&l| l == name);
         if name != "Frame" && phase.is_none() {
             continue;
         }
-        let id = event["args"]["frame"].as_u64().ok_or("invalid frame ID")?;
-        let duration = event["dur"].as_u64().ok_or("invalid duration")?;
-        if let Some(phase) = phase {
-            let frame = frames
+        let (id, dur) = (
+            ev["args"]["frame"].as_u64().ok_or("invalid frame ID")?,
+            ev["dur"].as_u64().ok_or("invalid duration")?,
+        );
+        if let Some(p) = phase {
+            let f = frames
                 .last_mut()
                 .filter(|f| f.id == id)
                 .ok_or("orphan phase")?;
-            if duration > frame.total || frame.phases[phase].replace(duration).is_some() {
+            if dur > f.total || f.phases[p].replace(dur).is_some() {
                 return Err("invalid or duplicate phase");
             }
         } else {
@@ -51,8 +50,8 @@ fn parse(bytes: &[u8]) -> Result<Vec<Frame>, &'static str> {
             }
             frames.push(Frame {
                 id,
-                total: duration,
-                skipped: event["args"]["skipped"]
+                total: dur,
+                skipped: ev["args"]["skipped"]
                     .as_bool()
                     .ok_or("missing skip status")?,
                 phases: [None; 3],
@@ -60,9 +59,10 @@ fn parse(bytes: &[u8]) -> Result<Vec<Frame>, &'static str> {
         }
     }
     if frames.is_empty() {
-        return Err("no captured IRUI frames");
+        Err("no captured IRUI frames")
+    } else {
+        Ok(frames)
     }
-    Ok(frames)
 }
 
 #[derive(Clone)]
@@ -76,15 +76,12 @@ impl CustomWidget for Chart {
     fn measure(&self, avail: Size) -> Size {
         Size::new(avail.w, 144.0)
     }
-
-    fn paint(&self, rect: Rect, out: &mut Vec<DisplayItem>) {
-        let step = rect.w / self.frames.len() as f32;
-        for (i, frame) in self.frames.iter().enumerate() {
-            let h = ((frame.total as f64 / self.peak.max(1) as f64) as f32 * rect.h)
-                .max(1.0)
-                .min(rect.h);
+    fn paint(&self, r: Rect, out: &mut Vec<DisplayItem>) {
+        let step = r.w / self.frames.len() as f32;
+        for (i, f) in self.frames.iter().enumerate() {
+            let h = ((f.total as f64 / self.peak.max(1) as f64) as f32 * r.h).clamp(1.0, r.h);
             out.push(DisplayItem::Rect {
-                rect: Rect::new(rect.x + i as f32 * step, rect.bottom() - h, step * 0.9, h),
+                rect: Rect::new(r.x + i as f32 * step, r.bottom() - h, step * 0.9, h),
                 color: Color::from_hex(if i == self.selected.get() {
                     0xffc66d
                 } else {
@@ -95,20 +92,19 @@ impl CustomWidget for Chart {
             });
         }
     }
-
-    fn on_event(&self, rect: Rect, event: &WidgetEvent) -> bool {
-        if let Some(pointer) = event.mouse.filter(|_| event.clicked && rect.w > 0.0) {
-            let i = ((pointer.x - rect.x) / rect.w * self.frames.len() as f32) as usize;
-            self.selected.set(i.min(self.frames.len() - 1));
+    fn on_event(&self, r: Rect, ev: &WidgetEvent) -> bool {
+        if let Some(p) = ev.mouse.filter(|_| ev.clicked && r.w > 0.0) {
+            self.selected.set(
+                (((p.x - r.x) / r.w * self.frames.len() as f32) as usize)
+                    .min(self.frames.len() - 1),
+            );
             return true;
         }
         false
     }
-
     fn damage_key(&self) -> u64 {
         self.selected.get() as u64
     }
-
     fn accessibility(&self) -> Option<AccessInfo> {
         Some(AccessInfo {
             role: AccessRole::Generic,
@@ -121,10 +117,8 @@ enum History {}
 impl Program for History {
     type Model = Chart;
     type Msg = ();
-
     fn update(_: &mut Chart, _: ()) {}
-
-    fn view(chart: &mut Chart, ui: &mut Ui<'_, ()>) {
+    fn view(c: &mut Chart, ui: &mut Ui<'_, ()>) {
         ui.root_style(
             Style::default()
                 .bg(Color::from_hex(0x151e29))
@@ -134,28 +128,28 @@ impl Program for History {
         ui.label("Frame History - CPU timings");
         ui.label_fmt(format_args!(
             "{} frames | peak {} us",
-            chart.frames.len(),
-            chart.peak
+            c.frames.len(),
+            c.peak
         ));
         ui.row(Style::default().gap(8.0), |ui| {
-            let i = chart.selected.get();
-            let navigation = Style::default().height(44.0);
-            if ui.button_enabled_styled("Previous frame", i > 0, navigation.clone()) {
-                chart.selected.set(i - 1);
+            let (i, nav) = (c.selected.get(), Style::default().height(44.0));
+            if ui.button_enabled_styled("Previous frame", i > 0, nav.clone()) {
+                c.selected.set(i - 1);
             }
-            if ui.button_enabled_styled("Next frame", i + 1 < chart.frames.len(), navigation) {
-                chart.selected.set(i + 1);
+            if ui.button_enabled_styled("Next frame", i + 1 < c.frames.len(), nav) {
+                c.selected.set(i + 1);
             }
         });
-        ui.custom(Box::new(chart.clone()), Style::default().height(144.0));
-        let frame = &chart.frames[chart.selected.get()];
-        let state = if frame.skipped { " (skipped)" } else { "" };
+        ui.custom(Box::new(c.clone()), Style::default().height(144.0));
+        let f = &c.frames[c.selected.get()];
         ui.label_fmt(format_args!(
-            "Frame {}: {} us{state}",
-            frame.id, frame.total
+            "Frame {}: {} us{}",
+            f.id,
+            f.total,
+            if f.skipped { " (skipped)" } else { "" }
         ));
-        for (name, duration) in PHASES.into_iter().zip(frame.phases) {
-            if let Some(us) = duration {
+        for (name, dur) in PHASES.into_iter().zip(f.phases) {
+            if let Some(us) = dur {
                 ui.label_fmt(format_args!("{name}: {us} us"));
             } else {
                 ui.label_fmt(format_args!("{name}: not recorded"));
@@ -165,9 +159,9 @@ impl Program for History {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let Some(path) = std::env::args_os().nth(1) else {
-        return Err("usage: frame_history TRACE.json".into());
-    };
+    let path = std::env::args_os()
+        .nth(1)
+        .ok_or("usage: frame_history TRACE.json")?;
     let mut bytes = Vec::new();
     File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
     let frames = parse(&bytes)?;
@@ -192,7 +186,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     const TRACE: &[u8] = br#"{"traceEvents":[
         {"name":"Frame","cat":"IRUI","ph":"X","dur":51,"args":{"frame":14,"skipped":false}},
         {"name":"Layout + damage","cat":"IRUI","ph":"X","dur":12,"args":{"frame":14}},
@@ -200,7 +193,7 @@ mod tests {
     ]}"#;
 
     #[test]
-    fn rejects_bad_captures() {
+    fn parse_export_and_interaction() {
         for bad in [b"{".as_slice(), b"{\"traceEvents\":[]}", b"{}"] {
             assert!(parse(bad).is_err());
         }
@@ -209,51 +202,57 @@ mod tests {
             .unwrap()
             .replace("\"frame\":14}}", "\"frame\":12}}");
         assert_eq!(parse(orphan.as_bytes()).unwrap_err(), "orphan phase");
-    }
 
-    #[test]
-    fn reads_the_real_exporter_output() {
-        let source = Chart {
-            frames: parse(TRACE).unwrap().into(),
-            selected: Rc::new(Cell::new(0)),
-            peak: 51,
-        };
-        let mut app = App::<History>::new(source, Size::new(860.0, 400.0));
+        let mut app = App::<History>::new(
+            Chart {
+                frames: parse(TRACE).unwrap().into(),
+                selected: Rc::new(Cell::new(0)),
+                peak: 51,
+            },
+            Size::new(860.0, 400.0),
+        );
         app.enable_perfetto_trace();
         app.frame(&FrameInput::default());
         assert!(app.frame(&FrameInput::default()).skipped);
         let mut json = Vec::new();
         app.write_perfetto_trace(&mut json).unwrap();
         let frames = parse(&json).unwrap();
-        assert_eq!(frames.len(), 2);
-        assert!(frames[0].phases.iter().all(Option::is_some));
-        assert!(frames[1].skipped);
-        assert_eq!(frames[1].phases, [None; 3]);
-    }
+        assert!(
+            frames.len() == 2
+                && frames[0].phases.iter().all(Option::is_some)
+                && frames[1].skipped
+                && frames[1].phases == [None; 3]
+        );
 
-    #[test]
-    fn click_and_keyboard_show_the_selected_frame() {
-        let frames = parse(TRACE).unwrap();
-        let chart = Chart {
-            frames: frames.into(),
-            selected: Rc::new(Cell::new(1)),
-            peak: 51,
-        };
-        let mut app = TestHarness::<History>::new(chart, Size::new(860.0, 400.0));
-        assert!(app.app.find_rect("Frame 15: 3 us (skipped)").is_some());
-        let rect = app
+        let mut host = TestHarness::<History>::new(
+            Chart {
+                frames: parse(TRACE).unwrap().into(),
+                selected: Rc::new(Cell::new(1)),
+                peak: 51,
+            },
+            Size::new(860.0, 400.0),
+        );
+        assert!(host.app.find_rect("Frame 15: 3 us (skipped)").is_some());
+        let r = host
             .find_access(AccessRole::Generic, "Frame duration chart")
             .unwrap()
             .rect;
-        app.click_at(Point::new(rect.x + rect.w / 4.0, rect.y + rect.h / 2.0));
-        assert!(app.app.find_rect("Frame 14: 51 us").is_some());
-        assert!(app.app.find_rect("Layout + damage: 12 us").is_some());
-        app.frame(&FrameInput::default()); // Release the chart click.
-        let next = app.find_access(AccessRole::Button, "Next frame").unwrap();
+        host.click_at(Point::new(r.x + r.w / 4.0, r.y + r.h / 2.0));
+        assert!(
+            host.app.find_rect("Frame 14: 51 us").is_some()
+                && host.app.find_rect("Layout + damage: 12 us").is_some()
+        );
+        host.frame(&FrameInput::default());
+        let next = host.find_access(AccessRole::Button, "Next frame").unwrap();
         assert!(next.rect.w >= 44.0 && next.rect.h >= 44.0);
-        app.app.set_focus_by_id(Some(next.id));
-        app.press(KeyAction::Enter);
-        assert!(app.app.find_rect("Frame 15: 3 us (skipped)").is_some());
-        assert!(app.app.find_rect("Layout + damage: not recorded").is_some());
+        host.app.set_focus_by_id(Some(next.id));
+        host.press(KeyAction::Enter);
+        assert!(
+            host.app.find_rect("Frame 15: 3 us (skipped)").is_some()
+                && host
+                    .app
+                    .find_rect("Layout + damage: not recorded")
+                    .is_some()
+        );
     }
 }

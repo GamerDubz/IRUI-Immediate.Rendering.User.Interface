@@ -1,15 +1,9 @@
-//! ANSI terminal device (Ratatui-style): renders the scene as ANSI
-//! escapes — rects become background-coloured cell runs, text is
-//! written as real terminal text at cell coordinates (cell ≈ 8×16px
-//! by default), wrapped with UAX#14 line-break opportunities.
+//! ANSI terminal device: renders rects and UAX#14-wrapped text with cell-diff presenting.
 
 use irui_core::core::*;
 use irui_core::render::{Batch, DisplayItem, GpuDevice};
 use std::fmt::Write as _;
 
-/// Terminal backend (Ratatui-style): renders the scene as ANSI escapes —
-/// rects become background-coloured cell runs, text is written as real
-/// terminal text at cell coordinates (cell ≈ 8×16px by default).
 #[derive(Clone, PartialEq)]
 struct TermCell {
     ch: char,
@@ -43,6 +37,7 @@ pub struct TerminalDevice<W: std::io::Write> {
     prev: Vec<TermCell>,
     drawn_once: bool,
 }
+
 impl<W: std::io::Write> TerminalDevice<W> {
     pub fn new(out: W, cols: u16, rows: u16) -> Self {
         Self {
@@ -55,105 +50,88 @@ impl<W: std::io::Write> TerminalDevice<W> {
             drawn_once: false,
         }
     }
-    /// Resize the cell grid (next draw repaints everything).
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        self.cols = cols;
-        self.rows = rows;
+        (self.cols, self.rows, self.drawn_once) = (cols, rows, false);
         self.prev = vec![TermCell::default(); cols as usize * rows as usize];
-        self.drawn_once = false;
     }
-    fn cell_range(&self, rect: Rect) -> (u16, u16, u16, u16) {
-        let x0 = (rect.x / self.cell_w).floor().clamp(0.0, self.cols as f32) as u16;
-        let y0 = (rect.y / self.cell_h).floor().clamp(0.0, self.rows as f32) as u16;
-        let x1 = (rect.right() / self.cell_w)
-            .ceil()
-            .clamp(0.0, self.cols as f32) as u16;
-        let y1 = (rect.bottom() / self.cell_h)
-            .ceil()
-            .clamp(0.0, self.rows as f32) as u16;
+    fn cell_range(&self, r: Rect) -> (u16, u16, u16, u16) {
+        let cl = |v: f32, max: u16| (v.clamp(0.0, max as f32) as u16).min(max);
         (
-            x0.min(self.cols),
-            y0.min(self.rows),
-            x1.min(self.cols),
-            y1.min(self.rows),
+            cl((r.x / self.cell_w).floor(), self.cols),
+            cl((r.y / self.cell_h).floor(), self.rows),
+            cl((r.right() / self.cell_w).ceil(), self.cols),
+            cl((r.bottom() / self.cell_h).ceil(), self.rows),
         )
     }
 }
+
 impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
-    fn draw(&mut self, _batches: &[Batch], items: &[DisplayItem], interner: &Interner) {
-        let mut grid = vec![TermCell::default(); self.cols as usize * self.rows as usize];
-        let idx = |x: u16, y: u16, cols: u16| y as usize * cols as usize + x as usize;
+    fn draw(&mut self, _: &[Batch], items: &[DisplayItem], inr: &Interner) {
+        let cols = self.cols;
+        let mut grid = vec![TermCell::default(); cols as usize * self.rows as usize];
+        let idx = |x: u16, y: u16| y as usize * cols as usize + x as usize;
         for item in items {
             match item {
                 DisplayItem::Rect { rect, color, .. } => {
                     let (x0, y0, x1, y1) = self.cell_range(*rect);
+                    if x0 >= x1 {
+                        continue;
+                    }
+                    let cell = TermCell {
+                        ch: ' ',
+                        fg: (255, 255, 255),
+                        bg: Some((color.r, color.g, color.b)),
+                    };
                     for y in y0..y1 {
-                        for x in x0..x1 {
-                            grid[idx(x, y, self.cols)] = TermCell {
-                                ch: ' ',
-                                fg: (255, 255, 255),
-                                bg: Some((color.r, color.g, color.b)),
-                            };
-                        }
+                        grid[idx(x0, y)..idx(x1, y)].fill(cell.clone());
                     }
                 }
                 DisplayItem::Text(t) => {
                     let (x0, y0, _, _) =
                         self.cell_range(Rect::new(t.origin.x, t.origin.y, 0.0, 0.0));
-                    if x0 < self.cols && y0 < self.rows {
-                        // UAX#14-aware wrapping: pack break-opportunity
-                        // segments into rows (whole segment to the next
-                        // row when it fits there); hard-split segments
-                        // longer than a full row. (Was: clip at edge.)
-                        let visual = visual_order(interner.resolve(t.text));
-                        let text = visual.as_ref();
-                        let mut prev = 0usize;
-                        let mut breaks = unicode_linebreak::linebreaks(text);
-                        let segments = std::iter::from_fn(|| {
-                            let end = breaks
-                                .next()
-                                .map(|(i, _)| i)
-                                .or_else(|| (prev < text.len()).then_some(text.len()))?;
-                            let segment = &text[prev..end];
-                            prev = end;
-                            Some(segment)
-                        });
-                        let width = (self.cols - x0) as usize;
-                        let mut row = y0;
-                        let mut col = x0;
-                        'outer: for seg in segments {
-                            if col > x0 {
-                                let len = seg.chars().take(width + 1).count();
-                                if len > (self.cols - col) as usize && len <= width {
-                                    row += 1;
-                                    col = x0;
-                                    if row >= self.rows {
-                                        break 'outer;
-                                    }
+                    if x0 >= cols || y0 >= self.rows {
+                        continue;
+                    }
+                    let vis = visual_order(inr.resolve(t.text));
+                    let text = vis.as_ref();
+                    let (mut prev, mut breaks) = (0usize, unicode_linebreak::linebreaks(text));
+                    let (width, mut row, mut col) = ((cols - x0) as usize, y0, x0);
+                    'outer: while let Some(end) = breaks
+                        .next()
+                        .map(|(i, _)| i)
+                        .or_else(|| (prev < text.len()).then_some(text.len()))
+                    {
+                        let seg = &text[prev..end];
+                        prev = end;
+                        if col > x0 {
+                            let len = seg.chars().take(width + 1).count();
+                            if len > (cols - col) as usize && len <= width {
+                                (row, col) = (row + 1, x0);
+                                if row >= self.rows {
+                                    break 'outer;
                                 }
                             }
-                            for ch in seg.chars() {
-                                if col == self.cols {
-                                    row += 1;
-                                    col = x0;
-                                    if row >= self.rows {
-                                        break 'outer;
-                                    }
+                        }
+                        for ch in seg.chars() {
+                            if col == cols {
+                                (row, col) = (row + 1, x0);
+                                if row >= self.rows {
+                                    break 'outer;
                                 }
-                                grid[idx(col, row, self.cols)] = TermCell {
-                                    ch: terminal_char(ch),
-                                    fg: (t.color.r, t.color.g, t.color.b),
-                                    bg: None,
-                                };
-                                col += 1;
                             }
+                            grid[idx(col, row)] = TermCell {
+                                ch: terminal_char(ch),
+                                fg: (t.color.r, t.color.g, t.color.b),
+                                bg: None,
+                            };
+                            col += 1;
                         }
                     }
                 }
                 DisplayItem::Image { rect, .. } => {
                     let (x0, y0, _, _) = self.cell_range(*rect);
-                    if x0 < self.cols && y0 < self.rows {
-                        grid[idx(x0, y0, self.cols)] = TermCell {
+                    if x0 < cols && y0 < self.rows {
+                        grid[idx(x0, y0)] = TermCell {
                             ch: '[',
                             fg: (255, 255, 255),
                             bg: Some((80, 80, 120)),
@@ -162,15 +140,14 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                 }
             }
         }
-        // Emit only changed cells (blit TUI-style present diffing).
         let mut s = String::new();
         if !self.drawn_once {
             s.push_str("\x1b[2J\x1b[H");
             self.drawn_once = true;
         }
         for y in 0..self.rows {
-            for x in 0..self.cols {
-                let i = idx(x, y, self.cols);
+            for x in 0..cols {
+                let i = idx(x, y);
                 if grid[i] != self.prev[i] {
                     let c = &grid[i];
                     let _ = write!(s, "\x1b[{};{}H", y + 1, x + 1);
@@ -189,123 +166,94 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
     }
 }
 
-/// Layer-4 contract: delegates to `GpuDevice::draw`; damage
-/// rects accepted, cell-diff present makes unchanged cells free.
-impl<W: std::io::Write> irui_core::backend::IRUIBackend for TerminalDevice<W> {
-    type Error = core::convert::Infallible;
-    type Input = irui_frontends::ui::FrameInput;
-    fn render_frame(&mut self, frame: &irui_core::backend::Frame<'_>) -> Result<(), Self::Error> {
-        GpuDevice::draw(self, frame.batches, frame.items, frame.interner);
-        Ok(())
-    }
-    fn poll_events(&mut self, _out: &mut Vec<Self::Input>) -> Result<(), Self::Error> {
-        // Events arrive via the crossterm runner (see `runner`).
-        Ok(())
-    }
-}
+irui_core::impl_gpu_backend!(TerminalDevice<W>, core::convert::Infallible, irui_frontends::ui::FrameInput; where W: std::io::Write);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use irui_core::backend::{Frame, IRUIBackend};
     use irui_core::render::TextItem;
-    #[test]
-    fn terminal_cells_preserve_printable_ascii_and_other_scalars_fall_back() {
-        for byte in 0..=255_u8 {
-            let ch = char::from(byte);
-            assert_eq!(
-                terminal_char(ch),
-                if (32..=126).contains(&byte) { ch } else { '?' }
-            );
-        }
-        assert_eq!(terminal_char('世'), '?');
+
+    fn text_item(inr: &mut Interner, s: &str, x: f32) -> DisplayItem {
+        DisplayItem::Text(TextItem {
+            origin: Point::new(x, 0.0),
+            text: inr.get_or_intern(s),
+            size: 14.0,
+            color: Color::WHITE,
+        })
     }
 
     #[test]
-    fn terminal_device_emits_ansi_with_text() {
+    fn inverted_rect_does_not_change_terminal_output() {
+        let interner = Interner::new();
+        let rect = DisplayItem::Rect {
+            rect: Rect::new(24.0, 0.0, -16.0, 16.0),
+            color: Color::WHITE,
+            radius: 0.0,
+            border: None,
+        };
+        let mut empty = TerminalDevice::new(Vec::new(), 12, 4);
+        empty.draw(&[], &[], &interner);
+
+        let mut terminal = TerminalDevice::new(Vec::new(), 12, 4);
+        terminal.draw(&[], &[rect], &interner);
+
+        assert_eq!(terminal.out, empty.out);
+    }
+
+    #[test]
+    fn terminal_rendering_wrapping_and_backend_contract() {
+        for b in 0..=255_u8 {
+            let ch = char::from(b);
+            assert_eq!(
+                terminal_char(ch),
+                if (32..=126).contains(&b) { ch } else { '?' }
+            );
+        }
+        assert_eq!(terminal_char('世'), '?');
+
         let mut inr = Interner::new();
-        let tid = inr.get_or_intern("hello terminal");
-        let items = vec![
+        let items = [
             DisplayItem::Rect {
                 rect: Rect::new(0.0, 0.0, 80.0, 16.0),
                 color: Color::rgb(10, 20, 30),
                 radius: 0.0,
                 border: None,
             },
-            DisplayItem::Text(TextItem {
-                origin: Point::new(8.0, 0.0),
-                text: tid,
-                size: 14.0,
-                color: Color::WHITE,
-            }),
+            text_item(&mut inr, "hello terminal", 8.0),
         ];
         let mut dev = TerminalDevice::new(Vec::<u8>::new(), 80, 24);
         dev.draw(&[], &items, &inr);
         let out1 = String::from_utf8(dev.out.clone()).unwrap();
         assert!(
-            out1.contains("\x1b[48;2;10;20;30m"),
-            "bg escape missing: {out1:?}"
-        );
-        assert!(out1.contains("\x1b[2J"), "first draw clears: {out1:?}");
-        assert!(
-            out1.contains('h') && out1.contains('o'),
-            "text cells: {out1:?}"
+            out1.contains("\x1b[48;2;10;20;30m")
+                && out1.contains("\x1b[2J")
+                && out1.contains('h')
+                && out1.contains('o')
         );
         dev.draw(&[], &items, &inr);
         let out2 = String::from_utf8(dev.out[out1.len()..].to_vec()).unwrap();
-        assert!(
-            !out2.contains("\x1b[2J"),
-            "identical frame must not clear: {out2:?}"
-        );
-        assert!(
-            out2.len() < 32,
-            "identical frame emits ~nothing, got {out2:?}"
-        );
-    }
+        assert!(!out2.contains("\x1b[2J") && out2.len() < 32);
 
-    #[test]
-    fn long_text_wraps_at_linebreak_opportunities() {
-        let mut inr = Interner::new();
-        let tid = inr.get_or_intern("aaa bbb ccc ddd eee");
-        let items = vec![DisplayItem::Text(TextItem {
-            origin: Point::new(0.0, 0.0),
-            text: tid,
-            size: 14.0,
-            color: Color::WHITE,
-        })];
-        // 10 cols: "aaa bbb " fits row 1; "ccc ddd " wraps to row 2.
         let mut dev = TerminalDevice::new(Vec::<u8>::new(), 10, 4);
-        dev.draw(&[], &items, &inr);
-        let out = String::from_utf8(dev.out.clone()).unwrap();
-        assert!(
-            out.contains("\x1b[2;1H"),
-            "wrapped segment addressed row 2: {out:?}"
+        dev.draw(
+            &[],
+            &[text_item(&mut inr, "aaa bbb ccc ddd eee", 0.0)],
+            &inr,
         );
-        assert!(out.contains('c'), "wrapped text present: {out:?}");
-    }
+        let out = String::from_utf8(dev.out).unwrap();
+        assert!(out.contains("\x1b[2;1H") && out.contains('c'));
 
-    #[test]
-    fn irui_backend_renders_frame() {
-        use irui_core::backend::{Frame, IRUIBackend};
-        let mut inr = Interner::new();
-        let tid = inr.get_or_intern("hi");
-        let items = [DisplayItem::Text(TextItem {
-            origin: Point::new(0.0, 0.0),
-            text: tid,
-            size: 14.0,
-            color: Color::WHITE,
-        })];
         let mut dev = TerminalDevice::new(Vec::<u8>::new(), 20, 4);
-        let frame = Frame {
-            items: &items,
+        let hi = [text_item(&mut inr, "hi", 0.0)];
+        dev.render_frame(&Frame {
+            items: &hi,
             batches: &[],
             interner: &inr,
             damage_rects: &[],
-        };
-        dev.render_frame(&frame).unwrap();
-        let out = String::from_utf8(dev.out.clone()).unwrap();
-        assert!(
-            out.contains('h') && out.contains('i'),
-            "trait render: {out:?}"
-        );
+        })
+        .unwrap();
+        let out = String::from_utf8(dev.out).unwrap();
+        assert!(out.contains('h') && out.contains('i'));
     }
 }

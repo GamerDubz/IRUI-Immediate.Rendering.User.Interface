@@ -1,24 +1,23 @@
-//! Taffy whole-tree solver plugin (feature `taffy-layout`): builds a
-//! TaffyTree mirroring the arena, solves once, writes absolute rects.
+//! Taffy whole-tree solver plugin (feature `taffy-layout`).
 
 use irui_core::core::*;
 use irui_core::tree::{children, measure_ex, LayoutCache, Node, WidgetRegistry};
 
-#[cfg(feature = "taffy-layout")]
-fn to_taffy_style(style: &Style, leaf: Option<Size>) -> taffy::Style {
+fn to_taffy_style(style: &Style) -> taffy::Style {
     use taffy::prelude::*;
-    let mut ts = taffy::Style::default();
-    let dim = |v: Option<f32>| v.map(Dimension::length);
-    ts.display = if style.grid_cols.is_some() {
-        Display::Grid
-    } else {
-        Display::Flex
+    let mut ts = taffy::Style {
+        display: if style.grid_cols.is_some() {
+            Display::Grid
+        } else {
+            Display::Flex
+        },
+        ..Default::default()
     };
     if let Some(cols) = style.grid_cols {
         ts.grid_template_columns = vec![
             GridTemplateComponent::Single(TrackSizingFunction {
                 min: MinTrackSizingFunction::AUTO,
-                max: MaxTrackSizingFunction::fr(1.0),
+                max: MaxTrackSizingFunction::fr(1.0)
             });
             cols.max(1)
         ];
@@ -43,38 +42,26 @@ fn to_taffy_style(style: &Style, leaf: Option<Size>) -> taffy::Style {
         width: length(style.gap),
         height: length(style.gap),
     };
-    ts.padding = Rect {
-        left: length(style.padding.left),
-        right: length(style.padding.right),
-        top: length(style.padding.top),
-        bottom: length(style.padding.bottom),
-    };
-    ts.margin = Rect {
-        left: length(style.margin.left),
-        right: length(style.margin.right),
-        top: length(style.margin.top),
-        bottom: length(style.margin.bottom),
-    };
+    fn edges<T: FromLength>(e: Edges) -> taffy::Rect<T> {
+        taffy::Rect {
+            left: length(e.left),
+            right: length(e.right),
+            top: length(e.top),
+            bottom: length(e.bottom),
+        }
+    }
+    ts.padding = edges(style.padding);
+    ts.margin = edges(style.margin);
     ts.flex_grow = style.grow;
-    if let Some(s) = leaf {
-        ts.size = Size {
-            width: length(s.w),
-            height: length(s.h),
-        };
+    if let Some(w) = style.width {
+        ts.size.width = Dimension::length(w);
     }
-    if let Some(w) = dim(style.width) {
-        ts.size.width = w;
-    }
-    if let Some(h) = dim(style.height) {
-        ts.size.height = h;
+    if let Some(h) = style.height {
+        ts.size.height = Dimension::length(h);
     }
     ts
 }
 
-/// Whole-tree arrangement via taffy (feature `taffy-layout`): builds a
-/// TaffyTree mirroring the arena (leaf sizes from our cached measure),
-/// solves once, and writes absolute rects in DFS order.
-#[cfg(feature = "taffy-layout")]
 #[allow(clippy::too_many_arguments)]
 pub fn arrange_taffy(
     arena: &Arena<Node>,
@@ -90,129 +77,97 @@ pub fn arrange_taffy(
     use taffy::TaffyTree;
     fn build(
         tree: &mut TaffyTree<()>,
-        map: &mut Vec<(taffy::NodeId, NodeId)>,
+        map: &mut Vec<(taffy::NodeId, NodeId, usize)>,
         arena: &Arena<Node>,
         idx: usize,
-        map_root: (usize, Size),
+        root: (usize, Size),
+        order: &mut Vec<NodeId>,
     ) -> taffy::NodeId {
-        let node = arena.get(idx).clone();
-        let kids = children(arena, idx);
-        // Leaf intrinsic sizes come from the measure callback at solve time
-        // (not baked into the style), so stretch alignment still applies.
-        let mut style = to_taffy_style(&node.style, None);
-        if idx == map_root.0 {
-            // Taffy sizes an auto root to fit-content; our root is the
-            // viewport rect by definition.
+        let node = arena.get(idx);
+        order.push(node.id);
+        let mut style = to_taffy_style(&node.style);
+        if idx == root.0 {
             style.size = taffy::Size {
-                width: taffy::Dimension::length(map_root.1.w),
-                height: taffy::Dimension::length(map_root.1.h),
+                width: taffy::Dimension::length(root.1.w),
+                height: taffy::Dimension::length(root.1.h),
             };
         }
+        let kids = children(arena, idx);
         let tid = if kids.is_empty() {
             tree.new_leaf(style).expect("taffy leaf")
         } else {
-            let child_tids: Vec<taffy::NodeId> = kids
+            let ctids: Vec<_> = kids
                 .iter()
-                .map(|&c| build(tree, map, arena, c, map_root))
+                .map(|&c| build(tree, map, arena, c, root, order))
                 .collect();
-            tree.new_with_children(style, &child_tids)
+            tree.new_with_children(style, &ctids)
                 .expect("taffy container")
         };
-        map.push((tid, node.id));
+        map.push((tid, node.id, idx));
         tid
     }
     fn walk(
         tree: &TaffyTree<()>,
         map: &FastMap<taffy::NodeId, NodeId>,
         tid: taffy::NodeId,
-        parent_abs: Point,
+        parent: Point,
         rects: &mut FastMap<NodeId, Rect>,
     ) {
-        let layout = tree.layout(tid).expect("taffy layout");
-        let abs = Point::new(
-            parent_abs.x + layout.location.x,
-            parent_abs.y + layout.location.y,
-        );
-        if let Some(id) = map.get(&tid) {
-            rects.insert(
-                *id,
-                Rect::new(abs.x, abs.y, layout.size.width, layout.size.height),
-            );
+        let l = tree.layout(tid).expect("taffy layout");
+        let abs = Point::new(parent.x + l.location.x, parent.y + l.location.y);
+        if let Some(&id) = map.get(&tid) {
+            rects.insert(id, Rect::new(abs.x, abs.y, l.size.width, l.size.height));
         }
-        for child in tree.children(tid).unwrap_or_default() {
-            walk(tree, map, child, abs, rects);
+        for c in tree.children(tid).unwrap_or_default() {
+            walk(tree, map, c, abs, rects);
         }
     }
-    // DFS order from the arena itself (paint order).
-    fn dfs(arena: &Arena<Node>, idx: usize, order: &mut Vec<NodeId>) {
-        order.push(arena.get(idx).id);
-        for c in children(arena, idx) {
-            dfs(arena, c, order);
-        }
-    }
-    dfs(arena, idx, order);
-    let mut tree: TaffyTree<()> = TaffyTree::new();
-    let mut pairs: Vec<(taffy::NodeId, NodeId)> = Vec::new();
+
+    let (mut tree, mut entries) = (TaffyTree::<()>::new(), Vec::new());
     let root_tid = build(
         &mut tree,
-        &mut pairs,
+        &mut entries,
         arena,
         idx,
         (idx, Size::new(rect.w, rect.h)),
+        order,
     );
-    let map: FastMap<taffy::NodeId, NodeId> = pairs.iter().copied().collect();
-    let arena_idx: FastMap<taffy::NodeId, usize> = pairs
-        .iter()
-        .map(|(tid, id)| {
-            let aidx = arena
-                .iter_alive()
-                .find(|(_, n)| n.id == *id)
-                .map(|(i, _)| i)
-                .unwrap_or(0);
-            (*tid, aidx)
-        })
-        .collect();
+    let map: FastMap<_, _> = entries.iter().map(|&(t, id, _)| (t, id)).collect();
+    let arena_idx: FastMap<_, _> = entries.iter().map(|&(t, _, ai)| (t, ai)).collect();
     let _ = tree.compute_layout_with_measure(
         root_tid,
         taffy::Size {
             width: taffy::AvailableSpace::Definite(rect.w),
             height: taffy::AvailableSpace::Definite(rect.h),
         },
-        |input, tid, _ctx, _style| {
-            let known = input.known_dimensions;
-            let available = input.available_space;
-            let fallback = Size::new(rect.w, rect.h);
-            let mut meas = |aidx: usize| {
-                measure_ex(
-                    arena,
-                    interner,
-                    text,
-                    cache,
-                    aidx,
-                    Size::new(
-                        match available.width {
-                            taffy::AvailableSpace::Definite(v) => v,
-                            _ => known.width.unwrap_or(fallback.w),
-                        },
-                        match available.height {
-                            taffy::AvailableSpace::Definite(v) => v,
-                            _ => known.height.unwrap_or(fallback.h),
-                        },
-                    ),
-                    customs,
-                )
+        |input, tid, _, _| {
+            let (known, avail) = (input.known_dimensions, input.available_space);
+            let dim = |a, k: Option<f32>, fb| match a {
+                taffy::AvailableSpace::Definite(v) => v,
+                _ => k.unwrap_or(fb),
             };
             let size = match arena_idx.get(&tid) {
-                Some(&aidx) => {
-                    let s = meas(aidx);
+                Some(&ai) => {
+                    let s = measure_ex(
+                        arena,
+                        interner,
+                        text,
+                        cache,
+                        ai,
+                        Size::new(
+                            dim(avail.width, known.width, rect.w),
+                            dim(avail.height, known.height, rect.h),
+                        ),
+                        customs,
+                    );
                     taffy::Size {
                         width: known.width.unwrap_or(s.w),
                         height: known.height.unwrap_or(s.h),
                     }
                 }
                 None => taffy::Size {
-                    width: known.width.unwrap_or(fallback.w),
-                    height: known.height.unwrap_or(fallback.h),
+                    width: known.width.unwrap_or(rect.w),
+                    height: known.height.unwrap_or(rect.h),
                 },
             };
             let mut out = taffy::tree::LayoutOutput::HIDDEN;

@@ -40,21 +40,16 @@ impl Tracer {
                     max_buffers_and_acceleration_structures_per_shader_stage: 3,
                     ..wgpu::Limits::default()
                 },
-                // SAFETY: This isolated example opts into wgpu's experimental
-                // driver path only after checking the adapter's advertised feature.
                 experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
                 ..Default::default()
             })
             .await?;
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut bounds = Vec::new();
-        for (V(x, y, z), r, _) in SPHERES {
-            bounds.extend(
-                [x - r, y - r, z - r, x + r, y + r, z + r]
-                    .into_iter()
-                    .flat_map(f32::to_le_bytes),
-            );
-        }
+        let bounds: Vec<u8> = SPHERES
+            .iter()
+            .flat_map(|&(V(x, y, z), r, _)| [x - r, y - r, z - r, x + r, y + r, z + r])
+            .flat_map(f32::to_le_bytes)
+            .collect();
         let aabbs = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: &bounds,
@@ -86,8 +81,8 @@ impl Tracer {
             0,
             255,
         ));
-        let mut commands = device.create_command_encoder(&Default::default());
-        commands.build_acceleration_structures(
+        let mut cmd = device.create_command_encoder(&Default::default());
+        cmd.build_acceleration_structures(
             [&wgpu::BlasBuildEntry {
                 blas: &blas,
                 geometry: wgpu::BlasGeometries::AabbGeometries(vec![wgpu::BlasAabbGeometry {
@@ -99,7 +94,7 @@ impl Tracer {
             }],
             [&tlas],
         );
-        queue.submit([commands.finish()]);
+        queue.submit([cmd.finish()]);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ray viewport query"),
             source: wgpu::ShaderSource::Wgsl(
@@ -119,7 +114,7 @@ impl Tracer {
             compilation_options: Default::default(),
             cache: None,
         });
-        let buffer = |size, usage| {
+        let buf = |size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size,
@@ -128,9 +123,11 @@ impl Tracer {
             })
         };
         use wgpu::BufferUsages as U;
-        let params = buffer(PARAM_BYTES, U::UNIFORM | U::COPY_DST);
-        let output = buffer(BYTES, U::STORAGE | U::COPY_SRC);
-        let readback = buffer(BYTES, U::MAP_READ | U::COPY_DST);
+        let (params, output, readback) = (
+            buf(PARAM_BYTES, U::UNIFORM | U::COPY_DST),
+            buf(BYTES, U::STORAGE | U::COPY_SRC),
+            buf(BYTES, U::MAP_READ | U::COPY_DST),
+        );
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
@@ -149,8 +146,8 @@ impl Tracer {
                 },
             ],
         });
-        if let Some(error) = validation.pop().await {
-            return Err(error.into());
+        if let Some(err) = validation.pop().await {
+            return Err(err.into());
         }
         Ok((
             Self {
@@ -168,32 +165,34 @@ impl Tracer {
 
     pub(super) fn trace(&self, camera: bool) -> Result<Vec<Color>, Box<dyn Error>> {
         let V(x, y, z) = camera_origin(camera);
-        let mut uniform = Vec::with_capacity(PARAM_BYTES as usize);
-        uniform.extend([x, y, z, 0.0].into_iter().flat_map(f32::to_le_bytes));
-        for (V(x, y, z), radius, V(r, g, b)) in SPHERES {
-            uniform.extend(
-                [x, y, z, radius, r, g, b, 0.0]
+        let mut u: Vec<u8> = [x, y, z, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        for (V(x, y, z), rad, V(r, g, b)) in SPHERES {
+            u.extend(
+                [x, y, z, rad, r, g, b, 0.0]
                     .into_iter()
                     .flat_map(f32::to_le_bytes),
             );
         }
-        self.queue.write_buffer(&self.params, 0, &uniform);
-        let mut commands = self.device.create_command_encoder(&Default::default());
+        self.queue.write_buffer(&self.params, 0, &u);
+        let mut cmd = self.device.create_command_encoder(&Default::default());
         {
-            let mut pass = commands.begin_compute_pass(&Default::default());
+            let mut pass = cmd.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.dispatch_workgroups(W.div_ceil(8) as u32, H.div_ceil(8) as u32, 1);
         }
-        commands.copy_buffer_to_buffer(&self.output, 0, &self.readback, 0, BYTES);
-        let submission = self.queue.submit([commands.finish()]);
+        cmd.copy_buffer_to_buffer(&self.output, 0, &self.readback, 0, BYTES);
+        let sub = self.queue.submit([cmd.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
         let slice = self.readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = tx.send(result);
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
         });
         self.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: Some(sub),
             timeout: Some(Duration::from_secs(5)),
         })?;
         rx.recv_timeout(Duration::from_secs(1))??;

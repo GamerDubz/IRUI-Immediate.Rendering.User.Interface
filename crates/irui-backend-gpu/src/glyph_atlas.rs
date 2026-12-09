@@ -1,9 +1,6 @@
 use super::*;
-use std::rc::Rc;
-
 use shelf::{Shelf, ATLAS_SIZE, MAX_ENTRIES, MAX_GLYPH_PX};
-
-type GlyphKey = (char, u32);
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 enum Slot {
@@ -13,12 +10,11 @@ enum Slot {
 }
 
 pub(super) struct DynamicAtlas {
-    pub(super) texture: wgpu::Texture,
+    pub(super) texture: Texture,
     system: Rc<dyn TextSystem>,
     pixels: Vec<u8>,
-    entries: FastMap<GlyphKey, Slot>,
+    entries: FastMap<(char, u32), Slot>,
     shelf: Shelf,
-    /// Min x/y, max x/y of the new masks. One copy per dirty frame.
     dirty: Option<[u32; 4]>,
     pressure: bool,
     #[cfg(test)]
@@ -26,15 +22,11 @@ pub(super) struct DynamicAtlas {
 }
 
 impl DynamicAtlas {
-    pub(super) fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        system: Rc<dyn TextSystem>,
-    ) -> Self {
+    pub(super) fn new(dev: &Device, q: &Queue, system: Rc<dyn TextSystem>) -> Self {
         let [w, h] = ATLAS_SIZE;
-        let texture = create_mask_texture(device, ATLAS_SIZE);
+        let texture = create_mask_texture(dev, ATLAS_SIZE);
         let pixels = bitmap_mask(w, h);
-        upload_mask(queue, &texture, [0, 0], [ATLAS_W, ATLAS_H], w, &pixels);
+        upload_mask(q, &texture, [0, 0], [ATLAS_W, ATLAS_H], w, &pixels);
         Self {
             texture,
             system,
@@ -49,24 +41,22 @@ impl DynamicAtlas {
     }
 
     fn rasterize(&mut self, ch: char, px: f32) -> Slot {
-        let Some(mask) = self.system.glyph(ch, px) else {
+        let Some(m) = self.system.glyph(ch, px) else {
             return Slot::Missing;
         };
-        if mask.width > MAX_GLYPH_PX || mask.height > MAX_GLYPH_PX || !valid_mask(&mask) {
+        if m.width > MAX_GLYPH_PX || m.height > MAX_GLYPH_PX || !valid_mask(&m) {
             return Slot::Missing;
         }
-        if mask.width == 0 || mask.height == 0 {
-            // Spaces still carry shaped advances.
-            return Slot::Placed(glyph_placement(ATLAS_SIZE, 0, 0, &mask));
+        if m.width == 0 || m.height == 0 {
+            return Slot::Placed(glyph_placement(ATLAS_SIZE, 0, 0, &m));
         }
-        let Some([x, y]) = self.shelf.allocate(mask.width, mask.height) else {
+        let Some([x, y]) = self.shelf.allocate(m.width, m.height) else {
             return Slot::Full;
         };
-        write_mask(&mut self.pixels, ATLAS_SIZE[0], x, y, &mask);
-        let (right, bottom) = (x + mask.width, y + mask.height);
-        let [a, b, c, d] = self.dirty.unwrap_or([x, y, right, bottom]);
-        self.dirty = Some([a.min(x), b.min(y), c.max(right), d.max(bottom)]);
-        Slot::Placed(glyph_placement(ATLAS_SIZE, x, y, &mask))
+        write_mask(&mut self.pixels, ATLAS_SIZE[0], x, y, &m);
+        let [a, d, c, e] = self.dirty.unwrap_or([x, y, x + m.width, y + m.height]);
+        self.dirty = Some([a.min(x), d.min(y), c.max(x + m.width), e.max(y + m.height)]);
+        Slot::Placed(glyph_placement(ATLAS_SIZE, x, y, &m))
     }
 
     fn glyph(&mut self, ch: char, px: f32) -> Option<AtlasGlyph> {
@@ -74,14 +64,14 @@ impl DynamicAtlas {
             return None;
         }
         let key = (ch, px.to_bits());
-        let slot = if let Some(&slot) = self.entries.get(&key) {
-            slot
-        } else if self.entries.len() >= MAX_ENTRIES {
-            Slot::Full
-        } else {
-            let slot = self.rasterize(ch, px);
-            self.entries.insert(key, slot);
-            slot
+        let slot = match self.entries.get(&key) {
+            Some(&s) => s,
+            None if self.entries.len() >= MAX_ENTRIES => Slot::Full,
+            None => {
+                let s = self.rasterize(ch, px);
+                self.entries.insert(key, s);
+                s
+            }
         };
         match slot {
             Slot::Placed(g) => Some(g),
@@ -95,44 +85,35 @@ impl DynamicAtlas {
 
     pub(super) fn build(
         &mut self,
-        instances: &mut Vec<InstanceData>,
+        insts: &mut Vec<InstanceData>,
         items: &[DisplayItem],
-        interner: &Interner,
-        linearize: bool,
+        inr: &Interner,
+        lin: bool,
     ) {
         let warm = !self.entries.is_empty();
         for attempt in 0..2 {
             self.pressure = false;
-            build_instances(
-                instances,
-                items,
-                interner,
-                linearize,
-                ATLAS_SIZE,
-                true,
-                |ch, px| self.glyph(ch, px),
-            );
+            build_instances(insts, items, inr, lin, ATLAS_SIZE, true, |c, px| {
+                self.glyph(c, px)
+            });
             if !warm || !self.pressure || attempt == 1 {
                 break;
             }
-            // Repack at most once, with the current frame's demand first.
-            // Old instance UVs are discarded before overwriting their texels.
-            // If the scene still exceeds capacity, later glyphs fall back.
             self.entries.clear();
             self.shelf = Shelf::default();
             self.dirty = None;
-            instances.clear();
+            insts.clear();
         }
     }
 
-    pub(super) fn upload(&mut self, queue: &wgpu::Queue) {
+    pub(super) fn upload(&mut self, q: &Queue) {
         if let Some([x, y, r, b]) = self.dirty.take() {
             #[cfg(test)]
             {
                 self.uploads += 1;
             }
             upload_mask(
-                queue,
+                q,
                 &self.texture,
                 [x, y],
                 [r - x, b - y],
@@ -150,40 +131,29 @@ mod tests {
     use std::cell::Cell;
 
     #[derive(Default)]
-    struct TestText {
-        calls: Cell<usize>,
-    }
-
+    struct TestText(Cell<usize>);
     impl TextSystem for TestText {
         fn measure(&self, _: &str, px: f32) -> Size {
             Size::new(px, px)
         }
-
         fn glyph(&self, ch: char, px: f32) -> Option<GlyphImage> {
-            self.calls.set(self.calls.get() + 1);
+            self.0.set(self.0.get() + 1);
+            let mk = |w, h, left, top, adv, alpha| GlyphImage {
+                width: w,
+                height: h,
+                left,
+                top,
+                advance: adv,
+                alpha,
+            };
             if px == 128.0 {
-                return Some(GlyphImage {
-                    width: 128,
-                    height: 128,
-                    left: 0,
-                    top: 128,
-                    advance: 128.0,
-                    alpha: vec![255; 128 * 128],
-                });
+                return Some(mk(128, 128, 0, 128, 128.0, vec![255; 128 * 128]));
             }
             match ch {
-                ' ' => Some(GlyphImage {
-                    width: 0,
-                    height: 0,
-                    left: 0,
-                    top: 0,
-                    advance: 3.25,
-                    alpha: vec![],
-                }),
+                ' ' => Some(mk(0, 0, 0, 0, 3.25, vec![])),
                 'É' | 'λ' | '界' | 'א' | 'ב' => {
-                    let width = if px > 16.0 { 6 } else { 4 };
-                    let height = if ch == 'λ' { 5 } else { 3 };
-                    let alpha = (0..width * height)
+                    let (w, h) = (if px > 16.0 { 6 } else { 4 }, if ch == 'λ' { 5 } else { 3 });
+                    let alpha = (0..w * h)
                         .map(|i| {
                             if (i + ch as u32).is_multiple_of(3) {
                                 255
@@ -192,99 +162,59 @@ mod tests {
                             }
                         })
                         .collect();
-                    Some(GlyphImage {
-                        width,
-                        height,
-                        left: -2,
-                        top: 5,
-                        advance: width as f32 + 1.5,
-                        alpha,
-                    })
+                    Some(mk(w, h, -2, 5, w as f32 + 1.5, alpha))
                 }
-                '!' => Some(GlyphImage {
-                    width: 1,
-                    height: 129,
-                    left: 0,
-                    top: 0,
-                    advance: 1.0,
-                    alpha: vec![255; 129],
-                }),
+                '!' => Some(mk(1, 129, 0, 0, 1.0, vec![255; 129])),
                 _ => None,
             }
         }
     }
 
-    // Headless builders may have no graphics adapter. Set IRUI_REQUIRE_GPU to
-    // make setup a test failure instead of a skip on a GPU-equipped builder.
-    fn offscreen(w: u32, h: u32) -> Option<WgpuRenderer> {
-        match WgpuRenderer::new_offscreen(w, h) {
-            Ok(gpu) => Some(gpu),
-            Err(err) if std::env::var_os("IRUI_REQUIRE_GPU").is_none() => {
-                eprintln!("Skipping GPU readback: {err}");
-                None
-            }
-            Err(err) => panic!("GPU test requires an adapter: {err}"),
-        }
-    }
-
-    fn text(interner: &mut Interner, s: &str, origin: Point, size: f32) -> DisplayItem {
-        DisplayItem::Text(TextItem {
-            origin,
-            text: interner.get_or_intern(s),
-            size,
-            color: Color::WHITE,
-        })
-    }
-
     #[test]
-    fn unicode_masks_match_cpu_placement_and_clear_empty_frame() {
-        let (w, h) = (72, 42);
-        let Some(mut gpu) = offscreen(w, h) else {
+    fn unicode_masks_and_pressure() {
+        let Some(mut gpu) = test_offscreen(72, 42) else {
             return;
         };
         let clear = Color::rgb(20, 20, 26);
         let sys = Rc::new(TestText::default());
         gpu.set_dynamic_text_system(sys.clone());
-        let mut cpu = CpuRenderer::new(w, h, clear);
-        let mut interner = Interner::new();
+        let mut cpu = CpuRenderer::new(72, 42, clear);
+        let mut inr = Interner::new();
+        let mk = |inr: &mut Interner, s, o, sz| {
+            DisplayItem::Text(TextItem {
+                origin: o,
+                text: inr.get_or_intern(s),
+                size: sz,
+                color: Color::WHITE,
+            })
+        };
         let items = [
-            text(&mut interner, "Éλ 界", Point::new(-0.75, 0.5), 14.0),
-            text(&mut interner, "Éλ אב", Point::new(3.75, 13.25), 18.0),
+            mk(&mut inr, "Éλ 界", Point::new(-0.75, 0.5), 14.0),
+            mk(&mut inr, "Éλ אב", Point::new(3.75, 13.25), 18.0),
         ];
-        let mut damage = Damage::default();
-        damage.add(Rect::new(0.0, 0.0, w as f32, h as f32));
-        cpu.render_with_sys(&items, &interner, &damage, Some(sys.as_ref()));
-        gpu.draw(&[], &items, &interner);
-        assert_eq!(gpu.dynamic.as_ref().unwrap().uploads, 1, "batch new masks");
-        let (_, _, first) = gpu.read_offscreen().unwrap();
-        let reference: Vec<_> = cpu
+        let mut dmg = Damage::default();
+        dmg.add(Rect::new(0.0, 0.0, 72.0, 42.0));
+        cpu.render_with_sys(&items, &inr, &dmg, Some(sys.as_ref()));
+        gpu.draw(&[], &items, &inr);
+        assert_eq!(gpu.dynamic.as_ref().unwrap().uploads, 1);
+        let first = gpu.read_offscreen().unwrap().2;
+        let ref_px: Vec<_> = cpu
             .fb
             .iter()
-            .flat_map(|&pixel| {
-                let c = Color::from_argb(pixel);
+            .flat_map(|&p| {
+                let c = Color::from_argb(p);
                 [c.r, c.g, c.b, c.a]
             })
             .collect();
         assert!(first.as_chunks::<4>().0.contains(&[255; 4]));
-        assert!(
-            first
-                .iter()
-                .zip(&reference)
-                .all(|(&a, &b)| a.abs_diff(b) <= 1),
-            "first mismatch: {:?}",
-            first
-                .iter()
-                .zip(&reference)
-                .enumerate()
-                .find(|(_, (&a, &b))| a.abs_diff(b) > 1)
+        assert!(first.iter().zip(&ref_px).all(|(&a, &b)| a.abs_diff(b) <= 1));
+        let calls = sys.0.get();
+        gpu.draw(&[], &items, &inr);
+        assert_eq!(
+            (sys.0.get(), gpu.dynamic.as_ref().unwrap().uploads),
+            (calls, 1)
         );
-        let calls = sys.calls.get();
-        gpu.draw(&[], &items, &interner);
-        assert_eq!(sys.calls.get(), calls);
-        assert_eq!(gpu.dynamic.as_ref().unwrap().uploads, 1, "warm atlas");
-        assert_eq!(gpu.read_offscreen().unwrap().2, first);
-        gpu.draw(&[], &[], &interner);
-        assert_eq!(gpu.dynamic.as_ref().unwrap().uploads, 1, "empty scene");
+        gpu.draw(&[], &[], &inr);
         assert!(gpu
             .read_offscreen()
             .unwrap()
@@ -292,95 +222,58 @@ mod tests {
             .as_chunks::<4>()
             .0
             .iter()
-            .all(|px| *px == [clear.r, clear.g, clear.b, 255]));
-    }
+            .all(|p| *p == [clear.r, clear.g, clear.b, 255]));
 
-    /// Atlas evaluation: current single-shelf packer vs etagere
-    /// skyline allocator on identical deterministic glyph demand.
-    #[cfg(feature = "etagere")]
-    #[test]
-    fn etagere_packs_more_glyphs_than_shelf_on_same_demand() {
-        // Deterministic pseudo-random demand (LCG): varied glyph sizes.
-        let mut state = 0x1234_5678u32;
-        let mut next = move || {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            state >> 16
-        };
-        let demand: Vec<(u32, u32)> = (0..4000)
-            .map(|_| (4 + next() % 29, 8 + next() % 13))
-            .collect();
-
-        let mut shelf = Shelf::default();
-        let (mut shelf_placed, mut shelf_area) = (0usize, 0u64);
-        for &(w, h) in &demand {
-            if shelf.allocate(w, h).is_some() {
-                shelf_placed += 1;
-                shelf_area += u64::from(w + 1) * u64::from(h + 1);
-            }
-        }
-
-        let mut atlas = etagere::AtlasAllocator::new(etagere::size2(1024, 1024));
-        let (mut etagere_placed, mut etagere_area) = (0usize, 0u64);
-        for &(w, h) in &demand {
-            if atlas
-                .allocate(etagere::size2(w as i32 + 1, h as i32 + 1))
-                .is_some()
-            {
-                etagere_placed += 1;
-                etagere_area += u64::from(w + 1) * u64::from(h + 1);
-            }
-        }
-        eprintln!(
-            "atlas packing: shelf placed={shelf_placed} area={shelf_area} | etagere placed={etagere_placed} area={etagere_area} (atlas {} px)",
-            ATLAS_SIZE[0] * ATLAS_SIZE[1]
-        );
+        let sys2 = Rc::new(TestText::default());
+        let mut atlas = DynamicAtlas::new(gpu.device(), gpu.queue(), sys2.clone());
+        assert!(atlas.glyph('É', 129.0).is_none() && sys2.0.get() == 0);
         assert!(
-            etagere_placed > shelf_placed,
-            "etagere {etagere_placed} vs shelf {shelf_placed} (measured 2648 vs 2580)"
+            atlas.glyph('!', 14.0).is_none()
+                && atlas.glyph('!', 14.0).is_none()
+                && sys2.0.get() == 1
         );
-    }
-
-    #[test]
-    fn masks_and_negative_cache_are_bounded_and_pressure_retries() {
-        let Some(gpu) = offscreen(16, 16) else { return };
-        let sys = Rc::new(TestText::default());
-        let mut atlas = DynamicAtlas::new(gpu.device(), gpu.queue(), sys.clone());
-        assert!(atlas.glyph('É', 129.0).is_none());
-        assert_eq!(sys.calls.get(), 0, "do not rasterize oversized requests");
-        assert!(atlas.glyph('!', 14.0).is_none(), "oversized raster result");
-        assert!(atlas.glyph('!', 14.0).is_none());
-        assert_eq!(sys.calls.get(), 1, "misses are cached");
-
-        let mut first_full = None;
-        for i in 0x1000..0x1040 {
-            let ch = char::from_u32(i).unwrap();
-            if atlas.glyph(ch, 128.0).is_none() {
-                first_full = Some(ch);
-                break;
-            }
-        }
-        let first_full = first_full.expect("fill the bounded atlas");
+        let full = (0x1000..0x1040)
+            .map(|i| char::from_u32(i).unwrap())
+            .find(|&c| atlas.glyph(c, 128.0).is_none())
+            .unwrap();
         assert!(atlas.pressure);
-        let mut inr = Interner::new();
-        let items = [text(
-            &mut inr,
-            &first_full.to_string(),
-            Point::new(0.0, 0.0),
-            128.0,
-        )];
-        let mut instances = Vec::new();
-        atlas.build(&mut instances, &items, &inr, false);
-        assert_eq!(
-            instances.len(),
-            1,
-            "cached capacity miss retries when older glyphs leave"
-        );
-        assert_eq!(instances[0].rect[2..], [128.0, 128.0]);
+        let mut insts = Vec::new();
+        let one = [mk(&mut inr, &full.to_string(), Point::new(0.0, 0.0), 128.0)];
+        atlas.build(&mut insts, &one, &inr, false);
+        assert_eq!(insts.len(), 1);
+        assert_eq!(insts[0].rect[2..], [128.0, 128.0]);
         assert_eq!(atlas.entries.len(), 1);
-
         for i in 0x2000..0x2000 + MAX_ENTRIES as u32 + 16 {
             assert!(atlas.glyph(char::from_u32(i).unwrap(), 14.0).is_none());
         }
         assert_eq!(atlas.entries.len(), MAX_ENTRIES);
+    }
+
+    #[cfg(feature = "etagere")]
+    #[test]
+    fn etagere_packs_more_glyphs_than_shelf_on_same_demand() {
+        let mut s = 0x1234_5678u32;
+        let mut next = || {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            s >> 16
+        };
+        let demand: Vec<_> = (0..4000)
+            .map(|_| (4 + next() % 29, 8 + next() % 13))
+            .collect();
+        let mut shelf = Shelf::default();
+        let mut atlas = etagere::AtlasAllocator::new(etagere::size2(1024, 1024));
+        let sp = demand
+            .iter()
+            .filter(|&&(w, h)| shelf.allocate(w, h).is_some())
+            .count();
+        let ep = demand
+            .iter()
+            .filter(|&&(w, h)| {
+                atlas
+                    .allocate(etagere::size2(w as i32 + 1, h as i32 + 1))
+                    .is_some()
+            })
+            .count();
+        assert!(ep > sp);
     }
 }

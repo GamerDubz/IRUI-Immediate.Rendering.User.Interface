@@ -1,10 +1,7 @@
-//! Real window: winit events -> FrameInput, wgpu presents the batched scene.
-//! Run: cargo run --release --features window --example windowed
-//! (Esc closes. Not run headlessly in CI; gpu_smoke covers the GPU path.)
+//! Real window (winit + wgpu). Run: cargo run --release --features window --example windowed
 #[cfg(feature = "window")]
 fn main() {
     use irui::*;
-
     struct Model {
         count: i32,
         name: String,
@@ -57,7 +54,6 @@ fn main() {
             );
         }
     }
-
     run_windowed::<CounterApp>(
         Model {
             count: 0,
@@ -67,11 +63,11 @@ fn main() {
         "IRUI — windowed (wgpu)",
         Size::new(520.0, 320.0),
     )
-    .expect("windowed run");
+    .expect("windowed");
 }
 
 #[cfg(not(feature = "window"))]
 fn main() {
-    eprintln!("windowed needs the window feature: cargo run --features window --example windowed");
+    eprintln!("windowed needs --features window");
     std::process::exit(2);
 }

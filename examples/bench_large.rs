@@ -1,20 +1,14 @@
-//! Large-tree ceiling measurement (Blit persistent-arena question):
-//! a flat column of 10,000 labels (no virtualization) — what do idle
-//! (hash-only) and tick (full layout + damage paint) frames cost?
-//! Run: cargo run --release --example bench_large
+//! Large-tree ceiling measurement (10,000 flat labels). Run: cargo run --release --example bench_large
 use irui::*;
 use std::time::Instant;
 
-struct Model {
-    tick: Signal<u64>,
-}
 struct LargeApp;
 impl Program for LargeApp {
-    type Model = Model;
+    type Model = Signal<u64>;
     type Msg = ();
-    fn update(_m: &mut Model, _msg: ()) {}
-    fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
-        let t = m.tick.get();
+    fn update(_: &mut Signal<u64>, _: ()) {}
+    fn view(tick: &mut Signal<u64>, ui: &mut Ui<'_, ()>) {
+        let t = tick.get();
         ui.column(Style::default().grow(1.0), |ui| {
             ui.label(&format!("tick {t}"));
             for i in 0..10_000 {
@@ -32,33 +26,23 @@ fn timeit(name: &str, iters: u32, mut f: impl FnMut()) {
     for _ in 0..iters {
         f();
     }
-    let el = t0.elapsed();
     println!(
-        "{name:<28} {:>10.1} us/frame ({} frames)",
-        el.as_secs_f64() * 1e6 / iters as f64,
-        iters
+        "{name:<28} {:>10.1} us/frame ({iters} frames)",
+        t0.elapsed().as_secs_f64() * 1e6 / iters as f64
     );
 }
 
 fn main() {
-    let mut app = App::<LargeApp>::new(
-        Model {
-            tick: Signal::new(0),
-        },
-        Size::new(600.0, 4000.0),
-    );
+    let mut app = App::<LargeApp>::new(Signal::new(0), Size::new(600.0, 4000.0));
     let s = app.frame(&FrameInput::default());
-    println!(
-        "tree: {} nodes (10k labels), first frame damage_area={:.0}",
-        s.nodes, s.damage_area
-    );
+    println!("tree: {} nodes, damage_area={:.0}", s.nodes, s.damage_area);
     timeit("idle (skipped view+hash)", 200, || {
         app.frame(&FrameInput::default());
     });
     let mut tick = 0u64;
     timeit("tick (full layout+paint)", 50, || {
         tick += 1;
-        app.model.tick.set(tick);
+        app.model.set(tick);
         app.frame(&FrameInput::default());
     });
     println!(

@@ -1,29 +1,18 @@
-//! Grapheme-aware cursor movement (feature `grapheme`): Left/Right/
-//! Backspace/Delete step by grapheme cluster (UAX #29 extended grapheme
-//! clusters via `unicode-segmentation`) instead of by char, for BOTH
-//! editors. Segmentation lives here in Layer 3 — `irui-core` stays
-//! dependency-free; frontends opt in via their `grapheme` feature.
+//! Grapheme-aware cursor movement (feature `grapheme`, UAX #29).
 
 use core::ops::Range;
 use irui_core::core::TextEditor;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Byte index of the grapheme boundary strictly before `byte`
-/// (0 when `byte` is at or before the first boundary).
 pub fn prev_grapheme_boundary(text: &str, byte: usize) -> usize {
     let byte = text.floor_char_boundary(byte.min(text.len()));
-    let mut prev = 0;
-    for (i, _) in text.grapheme_indices(true) {
-        if i >= byte {
-            break;
-        }
-        prev = i;
-    }
-    prev
+    text.grapheme_indices(true)
+        .map(|(i, _)| i)
+        .take_while(|&i| i < byte)
+        .last()
+        .unwrap_or(0)
 }
 
-/// Byte index of the grapheme boundary strictly after `byte`
-/// (`text.len()` when already at the last boundary).
 pub fn next_grapheme_boundary(text: &str, byte: usize) -> usize {
     let byte = text.floor_char_boundary(byte.min(text.len()));
     text.grapheme_indices(true)
@@ -33,20 +22,19 @@ pub fn next_grapheme_boundary(text: &str, byte: usize) -> usize {
 }
 
 fn removal_range(text: &str, cursor: usize, backspace: bool) -> Range<usize> {
-    let cursor = text.floor_char_boundary(cursor);
+    let c = text.floor_char_boundary(cursor);
     text.grapheme_indices(true)
-        .map(|(start, cluster)| start..start + cluster.len())
-        .find(|range| {
+        .map(|(s, g)| s..s + g.len())
+        .find(|r| {
             if backspace {
-                range.start < cursor && cursor <= range.end
+                r.start < c && c <= r.end
             } else {
-                range.contains(&cursor)
+                r.contains(&c)
             }
         })
-        .unwrap_or(cursor..cursor)
+        .unwrap_or(c..c)
 }
 
-/// Grapheme-stepping edits for both editor buffers.
 pub trait GraphemeEdit {
     fn move_left_grapheme(&mut self);
     fn move_right_grapheme(&mut self);
@@ -62,14 +50,14 @@ impl GraphemeEdit for TextEditor {
         self.cursor = next_grapheme_boundary(&self.text, self.cursor);
     }
     fn backspace_grapheme(&mut self) {
-        let range = removal_range(&self.text, self.cursor, true);
-        self.cursor = range.start;
-        self.text.drain(range);
+        let r = removal_range(&self.text, self.cursor, true);
+        self.cursor = r.start;
+        self.text.drain(r);
     }
     fn delete_grapheme(&mut self) {
-        let range = removal_range(&self.text, self.cursor, false);
-        self.cursor = range.start;
-        self.text.drain(range);
+        let r = removal_range(&self.text, self.cursor, false);
+        self.cursor = r.start;
+        self.text.drain(r);
     }
 }
 
@@ -93,97 +81,70 @@ impl GraphemeEdit for crate::rope_editor::RopeEditor {
 mod tests {
     use super::*;
 
-    #[test]
-    fn removes_the_whole_cluster_when_the_cursor_is_inside_it() {
-        for edit in [TextEditor::backspace_grapheme, TextEditor::delete_grapheme] {
-            let mut editor = TextEditor::new("ae\u{301}b".into());
-            editor.cursor = 2;
-            edit(&mut editor);
-            assert_eq!((editor.text.as_str(), editor.cursor), ("ab", 1));
-        }
-    }
-
-    #[cfg(feature = "rope")]
-    #[test]
-    fn rope_removes_the_whole_cluster_when_the_cursor_is_inside_it() {
-        use crate::rope_editor::RopeEditor;
-
-        for edit in [RopeEditor::backspace_grapheme, RopeEditor::delete_grapheme] {
-            let mut editor = RopeEditor::new("ae\u{301}b".into());
-            editor.cursor = 2;
-            edit(&mut editor);
-            assert_eq!((editor.text(), editor.cursor), ("ab".into(), 1));
-        }
-    }
-
-    // "a" + decomposed é (e + combining acute) + flag (regional-indicator
-    // pair) + ZWJ family + CRLF + "b": 6 graphemes, 10 chars.
     const SAMPLE: &str =
         "ae\u{301}\u{1f1fa}\u{1f1f8}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\r\nb";
 
     #[test]
-    fn boundaries_skip_combining_flags_zwj_and_crlf() {
-        let graphemes: Vec<&str> = SAMPLE.graphemes(true).collect();
-        assert_eq!(graphemes.len(), 6, "{graphemes:?}");
+    fn grapheme_boundaries_and_editing() {
+        for edit in [TextEditor::backspace_grapheme, TextEditor::delete_grapheme] {
+            let mut ed = TextEditor::new("ae\u{301}b".into());
+            ed.cursor = 2;
+            edit(&mut ed);
+            assert_eq!((ed.text.as_str(), ed.cursor), ("ab", 1));
+        }
         assert_eq!(
-            prev_grapheme_boundary(SAMPLE, SAMPLE.len()),
-            SAMPLE.len() - 1
+            (
+                SAMPLE.graphemes(true).count(),
+                prev_grapheme_boundary(SAMPLE, SAMPLE.len())
+            ),
+            (6, SAMPLE.len() - 1)
         );
-        // Backspace from the end removes "b", then CRLF as one cluster.
         let mut ed = TextEditor::new(SAMPLE.into());
         ed.backspace_grapheme();
         assert!(ed.text.ends_with("\r\n"));
         ed.backspace_grapheme();
-        assert!(
-            !ed.text.contains('\r'),
-            "CRLF removed as one grapheme: {:?}",
-            ed.text
-        );
-        // One move_left from the end of "ae\u{301}": whole é cluster.
+        assert!(!ed.text.contains('\r'));
+
         let mut ed = TextEditor::new("ae\u{301}".into());
         ed.move_left_grapheme();
-        assert_eq!(ed.cursor, "a".len());
+        assert_eq!(ed.cursor, 1);
         ed.backspace_grapheme();
-        assert_eq!(
-            ed.text, "e\u{301}",
-            "backspace removed only the 'a' before the cursor"
-        );
-    }
+        assert_eq!(ed.text, "e\u{301}");
 
-    #[test]
-    fn movement_and_delete_step_by_cluster() {
         let mut ed = TextEditor::new(SAMPLE.into());
         ed.cursor = 0;
         let mut steps = 0;
         while ed.cursor < ed.text.len() {
-            let before = ed.cursor;
+            let b = ed.cursor;
             ed.move_right_grapheme();
-            assert!(ed.cursor > before, "must progress");
+            assert!(ed.cursor > b);
             steps += 1;
         }
         assert_eq!(steps, 6);
-        ed.delete_grapheme(); // at end: no-op
+        ed.delete_grapheme();
         ed.cursor = 0;
-        ed.delete_grapheme(); // removes "a"
-        assert!(ed.text.starts_with('e'));
-        assert_eq!(ed.cursor, 0);
-    }
+        ed.delete_grapheme();
+        assert!(ed.text.starts_with('e') && ed.cursor == 0);
 
-    #[cfg(feature = "rope")]
-    #[test]
-    fn rope_editor_steps_by_grapheme_too() {
-        use crate::rope_editor::RopeEditor;
-        let mut ed = RopeEditor::new(SAMPLE.into());
-        ed.backspace_grapheme();
-        assert!(ed.text().ends_with("\r\n"));
-        ed.backspace_grapheme();
-        assert!(!ed.text().contains('\r'));
-        ed.cursor = SAMPLE.len();
-        // cursor beyond new text end clamps through boundary helpers.
-        ed.move_left_grapheme();
-        let mut text = RopeEditor::new("ae\u{301}".into());
-        text.move_left_grapheme();
-        assert_eq!(text.cursor, "a".len());
-        assert_eq!(text.text(), "ae\u{301}");
+        #[cfg(feature = "rope")]
+        {
+            use crate::rope_editor::RopeEditor;
+            for edit in [RopeEditor::backspace_grapheme, RopeEditor::delete_grapheme] {
+                let mut ed = RopeEditor::new("ae\u{301}b".into());
+                ed.cursor = 2;
+                edit(&mut ed);
+                assert_eq!((ed.text(), ed.cursor), ("ab".into(), 1));
+            }
+            let mut ed = RopeEditor::new(SAMPLE.into());
+            ed.backspace_grapheme();
+            assert!(ed.text().ends_with("\r\n"));
+            ed.backspace_grapheme();
+            assert!(!ed.text().contains('\r'));
+            ed.cursor = SAMPLE.len();
+            ed.move_left_grapheme();
+            let mut t = RopeEditor::new("ae\u{301}".into());
+            t.move_left_grapheme();
+            assert_eq!((t.cursor, t.text().as_str()), (1, "ae\u{301}"));
+        }
     }
 }

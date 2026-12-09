@@ -1,46 +1,38 @@
-//! Happy path: the minimal windowed app — `irui::run` only.
-//! Run: cargo run --release --features window,softbuffer --example happy_path
-
+//! Happy path: minimal windowed app via `irui::run`.
 #[cfg(feature = "window")]
 fn main() {
     use irui::*;
-
     #[derive(Clone)]
     enum Msg {
         Inc,
         Dec,
     }
-    struct Model {
-        count: i32,
-    }
     struct Counter;
-
     impl Program for Counter {
-        type Model = Model;
+        type Model = i32;
         type Msg = Msg;
-        fn update(m: &mut Model, msg: Msg) {
+        fn update(m: &mut i32, msg: Msg) {
             match msg {
-                Msg::Inc => m.count += 1,
-                Msg::Dec => m.count -= 1,
+                Msg::Inc => *m += 1,
+                Msg::Dec => *m -= 1,
             }
         }
-        fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
+        fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
             ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
-                ui.label(&format!("count: {}", m.count));
+                ui.label(&format!("count: {m}"));
                 ui.row(Style::default().gap(8.0), |ui| {
                     ui.button_msg("-", Msg::Dec);
                     ui.button_msg("+", Msg::Inc);
                 });
-                ui.progress(m.count as f64 / 10.0, Style::default().width(200.0));
+                ui.progress(*m as f64 / 10.0, Style::default().width(200.0));
             });
         }
     }
-
-    irui::run::<Counter>(Model { count: 0 }, "Counter", Size::new(320.0, 180.0)).unwrap();
+    irui::run::<Counter>(0, "Counter", Size::new(320.0, 180.0)).unwrap();
 }
 
 #[cfg(not(feature = "window"))]
 fn main() {
-    eprintln!("happy_path needs the window feature: cargo run --features window,softbuffer --example happy_path");
+    eprintln!("happy_path needs --features window,softbuffer");
     std::process::exit(2);
 }
