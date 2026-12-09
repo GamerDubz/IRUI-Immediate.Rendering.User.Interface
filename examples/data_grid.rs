@@ -79,7 +79,11 @@ impl Grid {
                 }
             }
             let cmp = a.cmp(&b);
-            if self.sort[0].1 { cmp.reverse() } else { cmp }
+            if self.sort[0].1 {
+                cmp.reverse()
+            } else {
+                cmp
+            }
         });
         let idx = self
             .order
@@ -320,25 +324,23 @@ mod tests {
                 .unwrap()
                 .focused
         );
-        assert!(
-            g.app
-                .model
-                .order
-                .windows(2)
-                .all(|p| (stock(p[0]), sku(p[0])) <= (stock(p[1]), sku(p[1])))
-        );
+        assert!(g
+            .app
+            .model
+            .order
+            .windows(2)
+            .all(|p| (stock(p[0]), sku(p[0])) <= (stock(p[1]), sku(p[1]))));
 
         g.press_with(KeyAction::Enter, shift);
         g.frame(&FrameInput::default());
         assert_eq!(g.app.model.sort, [(2, false), (1, true)]);
         g.find_access(AccessRole::Button, "Item [2 desc]").unwrap();
-        assert!(
-            g.app
-                .model
-                .order
-                .windows(2)
-                .all(|p| (stock(p[0]), Reverse(sku(p[0]))) <= (stock(p[1]), Reverse(sku(p[1]))))
-        );
+        assert!(g
+            .app
+            .model
+            .order
+            .windows(2)
+            .all(|p| (stock(p[0]), Reverse(sku(p[0]))) <= (stock(p[1]), Reverse(sku(p[1])))));
         assert_eq!(g.app.model.selected, (2, 1));
         assert_eq!(item(&g, 2).id, selected);
         let inside = item(&g, 2).rect;
@@ -409,21 +411,19 @@ mod tests {
         assert!(
             g.click_text("Stock") && item(&g, 2).id == before.id && g.app.model.first() > VISIBLE
         );
-        assert!(
-            g.app
-                .model
-                .order
-                .windows(2)
-                .all(|p| (stock(p[0]), p[0]) <= (stock(p[1]), p[1]))
-        );
+        assert!(g
+            .app
+            .model
+            .order
+            .windows(2)
+            .all(|p| (stock(p[0]), p[0]) <= (stock(p[1]), p[1])));
         assert!(g.click_text("Stock [1 asc]") && item(&g, 2).id == before.id);
-        assert!(
-            g.app
-                .model
-                .order
-                .windows(2)
-                .all(|p| (stock(p[0]), p[0]) >= (stock(p[1]), p[1]))
-        );
+        assert!(g
+            .app
+            .model
+            .order
+            .windows(2)
+            .all(|p| (stock(p[0]), p[0]) >= (stock(p[1]), p[1])));
         assert!(
             g.click_text("Copy row as TSV") && &*clip.0.lock().unwrap() == "2\tSKU 000035\t165"
         );
