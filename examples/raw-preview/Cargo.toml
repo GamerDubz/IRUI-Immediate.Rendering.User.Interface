@@ -1,0 +1,16 @@
+[package]
+name = "irui-raw-preview"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+publish = false
+
+[[bin]]
+name = "irui-raw-preview"
+path = "main.rs"
+
+[dependencies]
+flashraw = { version = "=0.7.0", default-features = false }
+irui-core = { path = "../../crates/irui-core" }
+
+[workspace]
