@@ -65,7 +65,7 @@ fn mcp_stdio_negotiates_and_inspects_without_writing_by_default() {
     assert_eq!(handshake["serverInfo"]["version"], irui::VERSION);
     assert_eq!(handshake["serverInfo"]["name"], "irui");
     let tools = responses[2]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 5);
     assert_eq!(
         tools
             .iter()
@@ -75,7 +75,8 @@ fn mcp_stdio_negotiates_and_inspects_without_writing_by_default() {
             "irui_version",
             "irui_features",
             "irui_scene_texts",
-            "irui_inspect"
+            "irui_inspect",
+            "irui_replay"
         ]
     );
     assert!(tools
@@ -176,4 +177,79 @@ fn mcp_2025_03_26_handles_batch_requests() {
     assert_eq!(batch[0]["id"], 2);
     assert_eq!(batch[1]["id"], "second");
     assert!(batch[1]["result"]["structuredContent"].is_null());
+}
+
+#[test]
+fn mcp_inline_replay_matches_cli_and_reports_fixable_errors() {
+    let replay = |id: u32, arguments: Value| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "irui_replay", "arguments": arguments}})
+        .to_string()
+    };
+    let trace = json!([{"key": "Tab"}, {"key": "Enter"}]);
+    let good = replay(4, json!({"events": trace}));
+    let bad = replay(5, json!({"events": [{"key": "Tab"}, {"key": "Escape"}]}));
+    let extra = replay(6, json!({"events": [], "path": "never.ppm"}));
+    let fresh = replay(7, json!({"events": []}));
+    let too_many = replay(8, json!({"events": vec![json!({"key": "Tab"}); 257]}));
+    let result = mcp(
+        None,
+        &[
+            INITIALIZE,
+            INITIALIZED,
+            &good,
+            &bad,
+            &extra,
+            &fresh,
+            &too_many,
+        ],
+    );
+    let snapshot = &result[1]["result"]["structuredContent"];
+    assert_eq!(snapshot["events"], 2);
+    assert!(snapshot["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["label"] == "count: 1"));
+    assert_eq!(
+        serde_json::from_str::<Value>(result[1]["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap(),
+        *snapshot
+    );
+    for i in [2, 3, 5] {
+        assert_eq!(result[i]["result"]["isError"], true);
+    }
+    assert!(result[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("event 2"));
+    assert!(result[5]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("256"));
+    assert!(result[4]["result"]["structuredContent"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["label"] == "count: 0"));
+    let legacy_init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let legacy = mcp(None, &[legacy_init, INITIALIZED, &good]);
+    assert_eq!(
+        legacy[1]["result"]["content"],
+        result[1]["result"]["content"]
+    );
+    assert!(legacy[1]["result"].get("structuredContent").is_none());
+    let path = std::env::temp_dir().join(format!("irui-mcp-replay-{}.json", std::process::id()));
+    std::fs::write(&path, trace.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irui"))
+        .args(["inspect", "--trace"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        *snapshot
+    );
 }

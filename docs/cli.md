@@ -18,7 +18,8 @@ export an image locally. To build from source, run
 
 Run `irui replay trace.json new.ppm` to replay input on the built-in counter
 and write a PPM image to a new path. The command prints a stable accessibility
-snapshot as JSON. The trace is a JSON array of up to 256 events and 64 KiB,
+snapshot as JSON. Use `irui inspect --trace trace.json` for the same JSON
+without rendering pixels or writing an image. The trace is a JSON array of up to 256 events and 64 KiB,
 such as `[{"key":"Tab"},{"key":"Enter"}]`. Supported keys are `Tab`,
 `BackTab`, `Enter`, and `Space`. A pointer event uses `{"click":[x,y]}`
 with coordinates inside the 400 × 300 viewport.
@@ -41,6 +42,13 @@ irui mcp <<'JSONL'
 JSONL
 ```
 
-Expect three JSON responses: the negotiated protocol version, four read-only
+Expect three JSON responses: the negotiated protocol version, five read-only
 tools, and the built-in counter's 400 × 300 viewport with `count: 0`. No file is
 created. This smoke test inspects the demo, not another running IRUI app.
+
+Use the `irui_replay` tool to replay inline events instead of creating a trace
+file. For example, call it with `{"events":[{"key":"Tab"},{"key":"Enter"}]}`.
+It returns the same accessibility snapshot as `irui inspect --trace`. Each call
+starts a fresh built-in counter, never reads or writes files, and never sends
+input to the host. Invalid events report their position so clients can fix the
+trace.
