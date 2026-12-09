@@ -168,6 +168,7 @@ pub struct Button<'a, M> {
     text: Cow<'a, str>,
     style: Style,
     enabled: bool,
+    focusable: bool,
     on_press: Option<M>,
 }
 
@@ -178,6 +179,7 @@ impl<'a, M> Button<'a, M> {
             text: text.into(),
             style: Style::default(),
             enabled: true,
+            focusable: false,
             on_press: None,
         }
     }
@@ -204,6 +206,15 @@ impl<'a, M> Button<'a, M> {
         self
     }
 
+    /// Lets the button take keyboard focus (Tab) and activate with Enter or
+    /// Space, like [`Ui::button_enabled`]. Off by default, like [`Ui::button`]:
+    /// the first focusable widget in a view takes focus, so a focusable button
+    /// placed above a text field would take typing away from it.
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
     /// Sets the button's [`Style`] (background colour, padding, size...).
     pub fn style(mut self, style: Style) -> Self {
         self.style = style;
@@ -214,7 +225,11 @@ impl<'a, M> Button<'a, M> {
 impl<M: Clone> Widget<M> for Button<'_, M> {
     #[track_caller]
     fn ui(self, ui: &mut Ui<'_, M>) -> Response {
-        let clicked = ui.button_enabled_styled(&self.text, self.enabled, self.style);
+        let clicked = if self.focusable || !self.enabled {
+            ui.button_enabled_styled(&self.text, self.enabled, self.style)
+        } else {
+            ui.button_styled(&self.text, self.style)
+        };
         if clicked {
             if let Some(msg) = self.on_press {
                 ui.pending.push(msg);
