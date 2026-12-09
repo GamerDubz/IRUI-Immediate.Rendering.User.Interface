@@ -1,40 +1,5 @@
-//! # irui-backend-web — IRUI Layer 4, web target (first slice)
-//!
-//! In the binary arena-patch protocol, a remote shell
-//! (DOM, canvas, or a test double) receives `Patch`es instead of the
-//! retained tree and replays them onto its own node map. Producer
-//! side is `App::arena_snapshot()` (front-ends) over core-owned
-//! `NodeSnapshot`s; this crate diffs snapshots, encodes patches to a
-//! versioned binary wire format, and applies them. The consumer side
-//! ([`liveview::LiveView`]) decodes patches and projects the tree to
-//! HTML; real transport (WebSocket/event handling) belongs to the
-//! embedding app. The `no_std` build stays pure (`irui-core` with
-//! default features off).
-//!
-//! Wire format v2 (all integers little-endian, IEEE floats in little-endian order):
-//! ```text
-//! magic "IRUI" | version u8 = 2 | flags u8 (bit0: viewport present, bit1: sequence present)
-//! [sequence: u64 LE]
-//! [viewport: w f32, h f32]
-//! damage:  uvarint count, then count × (x, y, w, h) f32
-//! removes: uvarint count, then count × u64 id
-//! upserts: uvarint count, then per node:
-//!   id u64 | parent u64 (u64::MAX = none) | sibling index uvarint | kind u8 (stable map below)
-//!   text: uvarint byte len + utf8 bytes
-//!   rect: 4 × f32 | value f64 | checked u8
-//!   style: direction u8 | align u8 | justify u8
-//!          font_size f32 | gap f32 | grow f32 | radius f32
-//!          padding 4×f32 (t,r,b,l) | margin 4×f32
-//!          width: tag u8 + f32? | height: tag u8 + f32?
-//!          fg: 4×u8 | bg: tag + 4×u8 | border: tag + 4×u8
-//!          grid_cols: tag u8 + uvarint?
-//! ```
-//! Kind map: 0 Container, 1 Label, 2 Button, 3 TextInput, 4 Checkbox,
-//! 5 Slider, 6 Progress, 7 Image, 8 Custom. Unknown bytes are a
-//! decode error, never a guess.
-
+//! # irui-backend-web — IRUI Layer 4, web target (arena-patch wire v2 & LiveView)
 #![no_std]
-
 extern crate alloc;
 
 pub mod liveview;
@@ -46,11 +11,8 @@ use core::fmt;
 use irui_core::core::{Align, Color, Direction, Edges, Justify, Rect, Style};
 use irui_core::tree::{Kind, NodeSnapshot};
 
-/// One frame's worth of arena changes plus repaint damage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Patch {
-    /// Monotonic sequence number for gap/replay detection (wire v2);
-    /// `None` on unsequenced (v1) patches.
     pub seq: Option<u64>,
     pub viewport: Option<(f32, f32)>,
     pub damage: Vec<Rect>,
@@ -62,48 +24,38 @@ impl Patch {
     pub fn is_empty(&self) -> bool {
         self.removes.is_empty() && self.upserts.is_empty()
     }
-
-    /// Attach a sequence number (see `liveview::LiveView` gap detection).
     pub fn with_seq(mut self, seq: u64) -> Self {
         self.seq = Some(seq);
         self
     }
 }
 
-/// Diff two snapshots (DFS order from `App::arena_snapshot`).
-/// Damage is the uncoalesced old∪new rects of touched nodes;
-/// consumers clip/coalesce as their surface requires.
 pub fn diff(old: &[NodeSnapshot], new: &[NodeSnapshot], viewport: (f32, f32)) -> Patch {
     let old_by_id: BTreeMap<u64, &NodeSnapshot> = old.iter().map(|n| (n.id, n)).collect();
     let new_ids: BTreeSet<u64> = new.iter().map(|n| n.id).collect();
-    let mut damage = Vec::new();
-    let mut upserts = Vec::new();
+    let (mut damage, mut upserts, mut removes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut push_rect = |r: Rect| {
+        if !r.is_empty() {
+            damage.push(r);
+        }
+    };
     for n in new {
         match old_by_id.get(&n.id) {
             Some(o) if *o == n => {}
             Some(o) => {
-                if !o.rect.is_empty() {
-                    damage.push(o.rect);
-                }
-                if !n.rect.is_empty() {
-                    damage.push(n.rect);
-                }
+                push_rect(o.rect);
+                push_rect(n.rect);
                 upserts.push(n.clone());
             }
             None => {
-                if !n.rect.is_empty() {
-                    damage.push(n.rect);
-                }
+                push_rect(n.rect);
                 upserts.push(n.clone());
             }
         }
     }
-    let mut removes = Vec::new();
     for o in old {
         if !new_ids.contains(&o.id) {
-            if !o.rect.is_empty() {
-                damage.push(o.rect);
-            }
+            push_rect(o.rect);
             removes.push(o.id);
         }
     }
@@ -116,7 +68,6 @@ pub fn diff(old: &[NodeSnapshot], new: &[NodeSnapshot], viewport: (f32, f32)) ->
     }
 }
 
-/// Apply a patch onto a consumer-side node map.
 pub fn apply(state: &mut BTreeMap<u64, NodeSnapshot>, patch: &Patch) {
     for id in &patch.removes {
         state.remove(id);
@@ -126,19 +77,34 @@ pub fn apply(state: &mut BTreeMap<u64, NodeSnapshot>, patch: &Patch) {
     }
 }
 
-/// Snapshot list → node map (the state a consumer starts from).
 pub fn to_state(snapshot: &[NodeSnapshot]) -> BTreeMap<u64, NodeSnapshot> {
     snapshot.iter().map(|n| (n.id, n.clone())).collect()
 }
 
-// ---------------------------------------------------------------- wire format
-
-/// Wire version emitted by [`Patch::encode`]. Version 1 (no sequence field)
-/// still decodes, yielding `seq: None`.
 pub const WIRE_VERSION: u8 = 2;
 const MAGIC: &[u8; 4] = b"IRUI";
 const FLAG_VIEWPORT: u8 = 1 << 0;
 const FLAG_SEQUENCE: u8 = 1 << 1;
+
+const KINDS: [Kind; 9] = [
+    Kind::Container,
+    Kind::Label,
+    Kind::Button,
+    Kind::TextInput,
+    Kind::Checkbox,
+    Kind::Slider,
+    Kind::Progress,
+    Kind::Image,
+    Kind::Custom,
+];
+const DIRS: [Direction; 2] = [Direction::Row, Direction::Column];
+const ALIGNS: [Align; 4] = [Align::Start, Align::Center, Align::End, Align::Stretch];
+const JUSTIFIES: [Justify; 4] = [
+    Justify::Start,
+    Justify::Center,
+    Justify::End,
+    Justify::SpaceBetween,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -152,11 +118,11 @@ pub enum DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DecodeError::BadMagic => write!(f, "bad patch magic"),
-            DecodeError::UnsupportedVersion(v) => write!(f, "unsupported patch version {v}"),
-            DecodeError::Truncated => write!(f, "patch truncated"),
-            DecodeError::InvalidUtf8 => write!(f, "patch text is not utf8"),
-            DecodeError::InvalidData(what) => write!(f, "invalid patch data: {what}"),
+            Self::BadMagic => write!(f, "bad patch magic"),
+            Self::UnsupportedVersion(v) => write!(f, "unsupported patch version {v}"),
+            Self::Truncated => write!(f, "patch truncated"),
+            Self::InvalidUtf8 => write!(f, "patch text is not utf8"),
+            Self::InvalidData(what) => write!(f, "invalid patch data: {what}"),
         }
     }
 }
@@ -166,23 +132,18 @@ impl Patch {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.push(WIRE_VERSION);
-        out.push(
-            (if self.viewport.is_some() {
-                FLAG_VIEWPORT
-            } else {
-                0
-            }) | (if self.seq.is_some() { FLAG_SEQUENCE } else { 0 }),
-        );
+        let flags = (u8::from(self.viewport.is_some()) * FLAG_VIEWPORT)
+            | (u8::from(self.seq.is_some()) * FLAG_SEQUENCE);
+        out.push(flags);
         if let Some(seq) = self.seq {
             out.extend_from_slice(&seq.to_le_bytes());
         }
         if let Some((w, h)) = self.viewport {
-            put_f32(&mut out, w);
-            put_f32(&mut out, h);
+            put_f32s(&mut out, &[w, h]);
         }
         put_uvarint(&mut out, self.damage.len() as u64);
         for r in &self.damage {
-            put_rect(&mut out, r);
+            put_f32s(&mut out, &[r.x, r.y, r.w, r.h]);
         }
         put_uvarint(&mut out, self.removes.len() as u64);
         for id in &self.removes {
@@ -205,39 +166,28 @@ impl Patch {
             return Err(DecodeError::UnsupportedVersion(version));
         }
         let flags = c.byte()?;
-        let allowed_flags = if version == 1 {
+        let allowed = if version == 1 {
             FLAG_VIEWPORT
         } else {
             FLAG_VIEWPORT | FLAG_SEQUENCE
         };
-        if flags & !allowed_flags != 0 {
+        if flags & !allowed != 0 {
             return Err(DecodeError::InvalidData("unknown patch header flags"));
         }
-        let seq = if flags & FLAG_SEQUENCE != 0 {
-            Some(c.u64()?)
-        } else {
-            None
-        };
-        let viewport = if flags & FLAG_VIEWPORT != 0 {
-            Some((c.f32()?, c.f32()?))
-        } else {
-            None
-        };
-        let mut damage = Vec::new();
-        for _ in 0..c.uvarint()? {
-            damage.push(c.rect()?);
-        }
-        let mut removes = Vec::new();
-        for _ in 0..c.uvarint()? {
-            removes.push(c.u64()?);
-        }
-        let mut upserts = Vec::new();
-        for _ in 0..c.uvarint()? {
-            upserts.push(c.node()?);
-        }
-        if c.pos != bytes.len() {
-            return Err(DecodeError::InvalidData("trailing bytes"));
-        }
+        let seq = (flags & FLAG_SEQUENCE != 0).then(|| c.u64()).transpose()?;
+        let viewport = (flags & FLAG_VIEWPORT != 0)
+            .then(|| Ok((c.f32()?, c.f32()?)))
+            .transpose()?;
+        let damage = (0..c.uvarint()?)
+            .map(|_| c.rect())
+            .collect::<Result<_, _>>()?;
+        let removes = (0..c.uvarint()?)
+            .map(|_| c.u64())
+            .collect::<Result<_, _>>()?;
+        let upserts = (0..c.uvarint()?)
+            .map(|_| c.node())
+            .collect::<Result<_, _>>()?;
+        c.eof()?;
         Ok(Self {
             seq,
             viewport,
@@ -248,119 +198,37 @@ impl Patch {
     }
 }
 
-fn kind_to_wire(kind: Kind) -> u8 {
-    match kind {
-        Kind::Container => 0,
-        Kind::Label => 1,
-        Kind::Button => 2,
-        Kind::TextInput => 3,
-        Kind::Checkbox => 4,
-        Kind::Slider => 5,
-        Kind::Progress => 6,
-        Kind::Image => 7,
-        Kind::Custom => 8,
-    }
-}
-
-fn kind_from_wire(b: u8) -> Result<Kind, DecodeError> {
-    Ok(match b {
-        0 => Kind::Container,
-        1 => Kind::Label,
-        2 => Kind::Button,
-        3 => Kind::TextInput,
-        4 => Kind::Checkbox,
-        5 => Kind::Slider,
-        6 => Kind::Progress,
-        7 => Kind::Image,
-        8 => Kind::Custom,
-        _ => return Err(DecodeError::InvalidData("unknown kind")),
-    })
+fn tag_of<T: PartialEq>(table: &[T], val: T) -> u8 {
+    table.iter().position(|x| *x == val).unwrap() as u8
 }
 
 pub(crate) fn put_uvarint(out: &mut Vec<u8>, mut v: u64) {
     loop {
-        let mut b = (v & 0x7f) as u8;
+        let b = (v & 0x7f) as u8;
         v >>= 7;
-        if v != 0 {
-            b |= 0x80;
-        }
-        out.push(b);
+        out.push(if v != 0 { b | 0x80 } else { b });
         if v == 0 {
             break;
         }
     }
 }
 
-fn put_f32(out: &mut Vec<u8>, v: f32) {
-    out.extend_from_slice(&v.to_le_bytes());
+pub(crate) fn put_str(out: &mut Vec<u8>, s: &str) {
+    put_uvarint(out, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
 }
 
-fn put_rect(out: &mut Vec<u8>, r: &Rect) {
-    put_f32(out, r.x);
-    put_f32(out, r.y);
-    put_f32(out, r.w);
-    put_f32(out, r.h);
+fn put_f32s(out: &mut Vec<u8>, vals: &[f32]) {
+    for v in vals {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
 }
 
-fn put_opt_f32(out: &mut Vec<u8>, v: Option<f32>) {
+fn put_opt<T>(out: &mut Vec<u8>, v: Option<T>, f: impl FnOnce(&mut Vec<u8>, T)) {
     match v {
         Some(x) => {
             out.push(1);
-            put_f32(out, x);
-        }
-        None => out.push(0),
-    }
-}
-
-fn put_opt_color(out: &mut Vec<u8>, v: Option<Color>) {
-    match v {
-        Some(c) => {
-            out.push(1);
-            out.extend_from_slice(&[c.r, c.g, c.b, c.a]);
-        }
-        None => out.push(0),
-    }
-}
-
-fn put_edges(out: &mut Vec<u8>, e: &Edges) {
-    put_f32(out, e.top);
-    put_f32(out, e.right);
-    put_f32(out, e.bottom);
-    put_f32(out, e.left);
-}
-
-fn put_style(out: &mut Vec<u8>, s: &Style) {
-    out.push(match s.direction {
-        Direction::Row => 0,
-        Direction::Column => 1,
-    });
-    out.push(match s.align {
-        Align::Start => 0,
-        Align::Center => 1,
-        Align::End => 2,
-        Align::Stretch => 3,
-    });
-    out.push(match s.justify {
-        Justify::Start => 0,
-        Justify::Center => 1,
-        Justify::End => 2,
-        Justify::SpaceBetween => 3,
-    });
-    put_f32(out, s.font_size);
-    put_f32(out, s.gap);
-    put_f32(out, s.grow);
-    put_f32(out, s.radius);
-    put_edges(out, &s.padding);
-    put_edges(out, &s.margin);
-    put_opt_f32(out, s.width);
-    put_opt_f32(out, s.height);
-    out.extend_from_slice(&[s.fg.r, s.fg.g, s.fg.b, s.fg.a]);
-    put_opt_color(out, s.bg);
-    put_opt_color(out, s.border);
-    match s.grid_cols {
-        Some(cols) => {
-            out.push(1);
-            put_uvarint(out, cols as u64);
+            f(out, x);
         }
         None => out.push(0),
     }
@@ -370,21 +238,55 @@ fn put_node(out: &mut Vec<u8>, n: &NodeSnapshot) {
     out.extend_from_slice(&n.id.to_le_bytes());
     out.extend_from_slice(&n.parent.unwrap_or(u64::MAX).to_le_bytes());
     put_uvarint(out, n.sibling_index as u64);
-    out.push(kind_to_wire(n.kind));
-    put_uvarint(out, n.text.len() as u64);
-    out.extend_from_slice(n.text.as_bytes());
-    put_rect(out, &n.rect);
+    out.push(tag_of(&KINDS, n.kind));
+    put_str(out, &n.text);
+    put_f32s(out, &[n.rect.x, n.rect.y, n.rect.w, n.rect.h]);
     out.extend_from_slice(&n.value.to_le_bytes());
-    out.push(if n.checked { 1 } else { 0 });
-    put_style(out, &n.style);
+    out.push(u8::from(n.checked));
+    let s = &n.style;
+    out.extend_from_slice(&[
+        tag_of(&DIRS, s.direction),
+        tag_of(&ALIGNS, s.align),
+        tag_of(&JUSTIFIES, s.justify),
+    ]);
+    put_f32s(
+        out,
+        &[
+            s.font_size,
+            s.gap,
+            s.grow,
+            s.radius,
+            s.padding.top,
+            s.padding.right,
+            s.padding.bottom,
+            s.padding.left,
+            s.margin.top,
+            s.margin.right,
+            s.margin.bottom,
+            s.margin.left,
+        ],
+    );
+    put_opt(out, s.width, |o, v| put_f32s(o, &[v]));
+    put_opt(out, s.height, |o, v| put_f32s(o, &[v]));
+    out.extend_from_slice(&[s.fg.r, s.fg.g, s.fg.b, s.fg.a]);
+    put_opt(out, s.bg, |o, c| o.extend_from_slice(&[c.r, c.g, c.b, c.a]));
+    put_opt(out, s.border, |o, c| {
+        o.extend_from_slice(&[c.r, c.g, c.b, c.a])
+    });
+    put_opt(out, s.grid_cols, |o, cols| put_uvarint(o, cols as u64));
 }
 
 pub(crate) struct Cursor<'a> {
-    bytes: &'a [u8],
+    pub(crate) bytes: &'a [u8],
     pub(crate) pos: usize,
 }
 
 impl Cursor<'_> {
+    pub(crate) fn eof(&self) -> Result<(), DecodeError> {
+        (self.pos == self.bytes.len())
+            .then_some(())
+            .ok_or(DecodeError::InvalidData("trailing bytes"))
+    }
     pub(crate) fn byte(&mut self) -> Result<u8, DecodeError> {
         let b = *self.bytes.get(self.pos).ok_or(DecodeError::Truncated)?;
         self.pos += 1;
@@ -406,8 +308,7 @@ impl Cursor<'_> {
         Ok(f32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
     pub(crate) fn uvarint(&mut self) -> Result<u64, DecodeError> {
-        let mut v: u64 = 0;
-        let mut shift = 0u32;
+        let (mut v, mut shift) = (0u64, 0u32);
         loop {
             let b = self.byte()?;
             if shift == 63 && b > 1 {
@@ -423,6 +324,43 @@ impl Cursor<'_> {
             }
         }
     }
+    pub(crate) fn bool(&mut self, err: &'static str) -> Result<bool, DecodeError> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(DecodeError::InvalidData(err)),
+        }
+    }
+    pub(crate) fn string(&mut self) -> Result<String, DecodeError> {
+        let len = usize::try_from(self.uvarint()?).map_err(|_| DecodeError::Truncated)?;
+        String::from_utf8(self.bytes(len)?.to_vec()).map_err(|_| DecodeError::InvalidUtf8)
+    }
+    pub(crate) fn opt<T>(
+        &mut self,
+        err: &'static str,
+        f: impl FnOnce(&mut Self) -> Result<T, DecodeError>,
+    ) -> Result<Option<T>, DecodeError> {
+        if self.bool(err)? {
+            Ok(Some(f(self)?))
+        } else {
+            Ok(None)
+        }
+    }
+    fn tag<T: Copy>(&mut self, table: &[T], err: &'static str) -> Result<T, DecodeError> {
+        table
+            .get(self.byte()? as usize)
+            .copied()
+            .ok_or(DecodeError::InvalidData(err))
+    }
+    fn color(&mut self) -> Result<Color, DecodeError> {
+        let b = self.bytes(4)?;
+        Ok(Color {
+            r: b[0],
+            g: b[1],
+            b: b[2],
+            a: b[3],
+        })
+    }
     fn rect(&mut self) -> Result<Rect, DecodeError> {
         Ok(Rect::new(
             self.f32()?,
@@ -430,28 +368,6 @@ impl Cursor<'_> {
             self.f32()?,
             self.f32()?,
         ))
-    }
-    fn opt_f32(&mut self) -> Result<Option<f32>, DecodeError> {
-        match self.byte()? {
-            0 => Ok(None),
-            1 => Ok(Some(self.f32()?)),
-            _ => Err(DecodeError::InvalidData("bad option tag")),
-        }
-    }
-    fn opt_color(&mut self) -> Result<Option<Color>, DecodeError> {
-        match self.byte()? {
-            0 => Ok(None),
-            1 => {
-                let b = self.bytes(4)?;
-                Ok(Some(Color {
-                    r: b[0],
-                    g: b[1],
-                    b: b[2],
-                    a: b[3],
-                }))
-            }
-            _ => Err(DecodeError::InvalidData("bad option tag")),
-        }
     }
     fn edges(&mut self) -> Result<Edges, DecodeError> {
         Ok(Edges {
@@ -461,81 +377,42 @@ impl Cursor<'_> {
             left: self.f32()?,
         })
     }
-    fn style(&mut self) -> Result<Style, DecodeError> {
-        let direction = match self.byte()? {
-            0 => Direction::Row,
-            1 => Direction::Column,
-            _ => return Err(DecodeError::InvalidData("bad direction")),
-        };
-        let align = match self.byte()? {
-            0 => Align::Start,
-            1 => Align::Center,
-            2 => Align::End,
-            3 => Align::Stretch,
-            _ => return Err(DecodeError::InvalidData("bad align")),
-        };
-        let justify = match self.byte()? {
-            0 => Justify::Start,
-            1 => Justify::Center,
-            2 => Justify::End,
-            3 => Justify::SpaceBetween,
-            _ => return Err(DecodeError::InvalidData("bad justify")),
-        };
-        Ok(Style {
+    fn node(&mut self) -> Result<NodeSnapshot, DecodeError> {
+        let id = self.u64()?;
+        let parent_raw = self.u64()?;
+        let parent = (parent_raw != u64::MAX).then_some(parent_raw);
+        let sibling_index = usize::try_from(self.uvarint()?)
+            .map_err(|_| DecodeError::InvalidData("sibling index out of range"))?;
+        let kind = self.tag(&KINDS, "unknown kind")?;
+        let text = self.string()?;
+        let rect = self.rect()?;
+        let value = f64::from_bits(self.u64()?);
+        let checked = self.bool("bad checked tag")?;
+        let (direction, align, justify) = (
+            self.tag(&DIRS, "bad direction")?,
+            self.tag(&ALIGNS, "bad align")?,
+            self.tag(&JUSTIFIES, "bad justify")?,
+        );
+        let style = Style {
             font_size: self.f32()?,
             gap: self.f32()?,
             grow: self.f32()?,
             radius: self.f32()?,
             padding: self.edges()?,
             margin: self.edges()?,
-            width: self.opt_f32()?,
-            height: self.opt_f32()?,
-            fg: {
-                let b = self.bytes(4)?;
-                Color {
-                    r: b[0],
-                    g: b[1],
-                    b: b[2],
-                    a: b[3],
-                }
-            },
-            bg: self.opt_color()?,
-            border: self.opt_color()?,
-            grid_cols: match self.byte()? {
-                0 => None,
-                1 => Some(
-                    usize::try_from(self.uvarint()?)
-                        .map_err(|_| DecodeError::InvalidData("grid column count out of range"))?,
-                ),
-                _ => return Err(DecodeError::InvalidData("bad option tag")),
-            },
+            width: self.opt("bad option tag", Self::f32)?,
+            height: self.opt("bad option tag", Self::f32)?,
+            fg: self.color()?,
+            bg: self.opt("bad option tag", Self::color)?,
+            border: self.opt("bad option tag", Self::color)?,
+            grid_cols: self.opt("bad option tag", |c| {
+                usize::try_from(c.uvarint()?)
+                    .map_err(|_| DecodeError::InvalidData("grid column count out of range"))
+            })?,
             direction,
             align,
             justify,
-        })
-    }
-    fn node(&mut self) -> Result<NodeSnapshot, DecodeError> {
-        let id = self.u64()?;
-        let parent_raw = self.u64()?;
-        let parent = if parent_raw == u64::MAX {
-            None
-        } else {
-            Some(parent_raw)
         };
-        let sibling_index = usize::try_from(self.uvarint()?)
-            .map_err(|_| DecodeError::InvalidData("sibling index out of range"))?;
-        let kind = kind_from_wire(self.byte()?)?;
-        let len = usize::try_from(self.uvarint()?).map_err(|_| DecodeError::Truncated)?;
-        let text_bytes = self.bytes(len)?.to_vec();
-        let text = String::from_utf8(text_bytes).map_err(|_| DecodeError::InvalidUtf8)?;
-        let rect = self.rect()?;
-        let value = f64::from_bits(self.u64()?);
-        let checked = match self.byte()? {
-            0 => false,
-            1 => true,
-            _ => return Err(DecodeError::InvalidData("bad checked tag")),
-        };
-        let style = self.style()?;
         Ok(NodeSnapshot {
             id,
             parent,
@@ -553,17 +430,22 @@ impl Cursor<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::borrow::ToOwned;
-    use alloc::boxed::Box;
+    use alloc::{borrow::ToOwned, boxed::Box, vec};
 
-    fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str, rect: Rect) -> NodeSnapshot {
+    fn snap(
+        id: u64,
+        parent: Option<u64>,
+        kind: Kind,
+        text: &str,
+        r: (f32, f32, f32, f32),
+    ) -> NodeSnapshot {
         NodeSnapshot {
             id,
             parent,
             sibling_index: 0,
             kind,
             text: text.to_owned(),
-            rect,
+            rect: Rect::new(r.0, r.1, r.2, r.3),
             style: Style::default(),
             value: 0.0,
             checked: false,
@@ -571,146 +453,82 @@ mod tests {
     }
 
     fn sample() -> (Vec<NodeSnapshot>, Vec<NodeSnapshot>) {
-        let mut styled = snap(
-            3,
-            Some(1),
-            Kind::Label,
-            "hello",
-            Rect::new(8.0, 8.0, 50.0, 16.0),
-        );
-        styled.value = 0.1;
-        styled.sibling_index = 1;
+        let mut styled = snap(3, Some(1), Kind::Label, "hello", (8.0, 8.0, 50.0, 16.0));
+        (styled.value, styled.sibling_index) = (0.1, 1);
         styled.style = Style::default().width(120.0).gap(4.0).padding_all(6.0);
         styled.style.bg = Some(Color::rgb(10, 20, 30));
         styled.style.grid_cols = Some(2);
-        let old = alloc::vec![
-            snap(
-                1,
-                None,
-                Kind::Container,
-                "",
-                Rect::new(0.0, 0.0, 300.0, 100.0)
-            ),
-            snap(
-                2,
-                Some(1),
-                Kind::Button,
-                "old",
-                Rect::new(8.0, 8.0, 60.0, 24.0)
-            ),
-            snap(
-                9,
-                Some(1),
-                Kind::Label,
-                "gone",
-                Rect::new(8.0, 40.0, 60.0, 16.0)
-            ),
+        let old = vec![
+            snap(1, None, Kind::Container, "", (0.0, 0.0, 300.0, 100.0)),
+            snap(2, Some(1), Kind::Button, "old", (8.0, 8.0, 60.0, 24.0)),
+            snap(9, Some(1), Kind::Label, "gone", (8.0, 40.0, 60.0, 16.0)),
         ];
-        let new = alloc::vec![
+        let new = vec![
             old[0].clone(),
-            snap(
-                2,
-                Some(1),
-                Kind::Button,
-                "new",
-                Rect::new(8.0, 8.0, 60.0, 24.0)
-            ),
+            snap(2, Some(1), Kind::Button, "new", (8.0, 8.0, 60.0, 24.0)),
             styled,
         ];
         (old, new)
     }
 
     #[test]
-    fn apply_reaches_new_state() {
+    fn diff_apply_reorder_and_empty_transitions() {
         let (old, new) = sample();
         let mut state = to_state(&old);
         let p = diff(&old, &new, (300.0, 100.0));
-        assert_eq!(p.removes, alloc::vec![9]);
-        assert_eq!(p.upserts.len(), 2, "changed button + new styled label");
+        assert_eq!(p.removes, vec![9]);
+        assert_eq!(p.upserts.len(), 2);
         apply(&mut state, &p);
         assert_eq!(state, to_state(&new));
-    }
 
-    #[test]
-    fn keyed_reorder_survives_patch_replay_without_geometry_changes() {
-        let (_, old) = sample();
-        let mut new = old.clone();
-        new[1].sibling_index = 1;
-        new[2].sibling_index = 0;
-        new.swap(1, 2);
-        let mut state = to_state(&old);
-        let wire = diff(&old, &new, (300.0, 100.0)).encode();
-        apply(&mut state, &Patch::decode(&wire).unwrap());
-        let mut children: Vec<_> = state.values().filter(|n| n.parent == Some(1)).collect();
-        children.sort_by_key(|n| n.sibling_index);
-        assert_eq!(
-            children.into_iter().map(|n| n.id).collect::<Vec<_>>(),
-            alloc::vec![3, 2]
+        let mut reordered = new.clone();
+        (reordered[1].sibling_index, reordered[2].sibling_index) = (1, 0);
+        reordered.swap(1, 2);
+        apply(
+            &mut state,
+            &Patch::decode(&diff(&new, &reordered, (300.0, 100.0)).encode()).unwrap(),
         );
+        let mut kids: Vec<_> = state.values().filter(|n| n.parent == Some(1)).collect();
+        kids.sort_by_key(|n| n.sibling_index);
+        assert_eq!(
+            kids.into_iter().map(|n| n.id).collect::<Vec<_>>(),
+            vec![3, 2]
+        );
+
+        let mut s = to_state(&[]);
+        apply(&mut s, &diff(&[], &old, (300.0, 100.0)));
+        assert_eq!(s, to_state(&old));
+        apply(&mut s, &diff(&old, &[], (300.0, 100.0)));
+        assert!(s.is_empty());
     }
 
     #[test]
-    fn empty_to_full_and_back() {
-        let (old, _) = sample();
-        let mut state = to_state(&[]);
-        apply(&mut state, &diff(&[], &old, (300.0, 100.0)));
-        assert_eq!(state, to_state(&old));
-        let mut state2 = to_state(&old);
-        apply(&mut state2, &diff(&old, &[], (300.0, 100.0)));
-        assert!(state2.is_empty());
-    }
-
-    #[test]
-    fn wire_round_trip_is_exact() {
-        let (old, new) = sample();
-        let p = diff(&old, &new, (300.0, 100.0));
-        let bytes = p.encode();
-        let back = Patch::decode(&bytes).expect("decode own encoding");
-        assert_eq!(back, p);
-        // Style fidelity: optionals survive (bg, width, grid_cols).
-        let styled = back
-            .upserts
-            .iter()
-            .find(|n| n.id == 3)
-            .expect("styled node");
-        assert_eq!(styled.style.bg, Some(Color::rgb(10, 20, 30)));
-        assert_eq!(styled.style.width, Some(120.0));
-        assert_eq!(styled.style.grid_cols, Some(2));
-        assert_eq!(styled.style.padding.top, 6.0);
-        let _ = Box::new(());
-    }
-
-    #[test]
-    fn wire_v2_sequence_round_trips_and_v1_still_decodes() {
+    fn wire_v1_v2_round_trip_and_rejection() {
         let (old, new) = sample();
         let p = diff(&old, &new, (300.0, 100.0)).with_seq(42);
-        let back = Patch::decode(&p.encode()).expect("decode own encoding");
+        let back = Patch::decode(&p.encode()).unwrap();
         assert_eq!(back, p);
-        assert_eq!(back.seq, Some(42));
+        let styled = back.upserts.iter().find(|n| n.id == 3).unwrap();
+        assert_eq!(
+            (
+                styled.style.bg,
+                styled.style.width,
+                styled.style.grid_cols,
+                styled.style.padding.top
+            ),
+            (Some(Color::rgb(10, 20, 30)), Some(120.0), Some(2), 6.0)
+        );
+        let _ = Box::new(());
 
-        // Hand-built v1 frame (no sequence field): empty patch.
-        let mut v1 = alloc::vec![];
-        v1.extend_from_slice(b"IRUI");
-        v1.push(1); // version 1
-        v1.push(0); // flags: no viewport, no sequence concept
-        v1.extend_from_slice(&[0, 0, 0]); // damage/removes/upserts counts
-        let decoded = Patch::decode(&v1).expect("v1 decodes");
-        assert_eq!(decoded.seq, None);
-        assert!(decoded.is_empty());
-    }
+        let v1 = Patch::decode(b"IRUI\x01\x00\0\0\0").unwrap();
+        assert_eq!(v1.seq, None);
+        assert!(v1.is_empty());
 
-    #[test]
-    fn decode_rejects_garbage() {
         assert!(Patch::decode(b"nope").is_err());
-        assert!(Patch::decode(b"IRUI\x63\x00").is_err(), "future version");
-        let (old, new) = sample();
-        let mut bytes = diff(&old, &new, (300.0, 100.0)).encode();
+        assert!(Patch::decode(b"IRUI\x63\x00").is_err());
+        let mut bytes = p.encode();
         bytes.truncate(bytes.len() - 3);
-        assert!(Patch::decode(&bytes).is_err(), "truncated patch");
-    }
-
-    #[test]
-    fn patch_versions_reject_undefined_header_flags() {
+        assert!(Patch::decode(&bytes).is_err());
         assert!(matches!(
             Patch::decode(b"IRUI\x01\x02\0\0\0"),
             Err(DecodeError::InvalidData(_))

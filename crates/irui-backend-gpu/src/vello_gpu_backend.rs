@@ -1,11 +1,8 @@
-//! GPU vello backend (feature `vello`): encodes the same `DisplayItem`
-//! scene into a `vello::Scene` (rects as kurbo shapes, rounded rects via
-//! `RoundedRect`, text as vector outlines from `TextSystem::glyph_outline`
-//! when a shaping system is installed) and renders it to an offscreen
-//! wgpu texture. Images use the same deterministic tint as the other
-//! backends (placeholder parity — there is no texture upload path yet).
+//! GPU vello backend (feature `vello`).
 
-use irui_core::backend::{Frame, IRUIBackend};
+use crate::gpu::{
+    border_rects, present_surface, request_offscreen, request_surface, tex2d, tex_view,
+};
 use irui_core::core::*;
 use irui_core::render::*;
 use kurbo::{
@@ -29,70 +26,54 @@ pub struct VelloDevice {
     text: Option<Rc<dyn TextSystem>>,
 }
 
-fn target_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("irui-vello-target"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+fn target_texture(dev: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
+    tex2d(
+        dev,
+        Some("irui-vello-target"),
+        [w, h],
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::STORAGE_BINDING
             | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    })
+    )
 }
 
 fn paint(c: Color) -> VkColor {
     VkColor::from_rgba8(c.r, c.g, c.b, c.a)
 }
-
 fn fill_shape(scene: &mut Scene, color: Color, shape: &impl Shape) {
     scene.fill(Fill::NonZero, Affine::IDENTITY, paint(color), None, shape);
 }
-
-fn fill_rect(scene: &mut Scene, rect: Rect, radius: f32, color: Color) {
-    let kr = KRect::new(
-        rect.x as f64,
-        rect.y as f64,
-        rect.right() as f64,
-        rect.bottom() as f64,
-    );
+fn fill_rect(scene: &mut Scene, r: Rect, radius: f32, color: Color) {
+    let kr = KRect::new(r.x as f64, r.y as f64, r.right() as f64, r.bottom() as f64);
     if radius > 0.0 {
-        let r = radius as f64;
-        let rr = RoundedRect::new(
-            kr.x0,
-            kr.y0,
-            kr.x1,
-            kr.y1,
-            RoundedRectRadii::new(r, r, r, r),
+        let rad = radius as f64;
+        fill_shape(
+            scene,
+            color,
+            &RoundedRect::new(
+                kr.x0,
+                kr.y0,
+                kr.x1,
+                kr.y1,
+                RoundedRectRadii::from_single_radius(rad),
+            ),
         );
-        fill_shape(scene, color, &rr);
     } else {
         fill_shape(scene, color, &kr);
     }
 }
 
-/// Backend-neutral glyph outline -> kurbo path at `(x, baseline)`.
 fn outline_path(cmds: &[OutlineCmd], x: f32, baseline: f32) -> BezPath {
     let p = |cx: f32, cy: f32| KPoint::new((x + cx) as f64, (baseline + cy) as f64);
     let mut path = BezPath::new();
-    for c in cmds {
-        match *c {
-            OutlineCmd::MoveTo(cx, cy) => path.move_to(p(cx, cy)),
-            OutlineCmd::LineTo(cx, cy) => path.line_to(p(cx, cy)),
-            OutlineCmd::QuadTo(cx1, cy1, cx2, cy2) => {
-                path.quad_to(p(cx1, cy1), p(cx2, cy2));
-            }
-            OutlineCmd::CubicTo(cx1, cy1, cx2, cy2, cx3, cy3) => {
-                path.curve_to(p(cx1, cy1), p(cx2, cy2), p(cx3, cy3));
-            }
+    for &c in cmds {
+        match c {
+            OutlineCmd::MoveTo(a, b) => path.move_to(p(a, b)),
+            OutlineCmd::LineTo(a, b) => path.line_to(p(a, b)),
+            OutlineCmd::QuadTo(a, b, c, d) => path.quad_to(p(a, b), p(c, d)),
+            OutlineCmd::CubicTo(a, b, c, d, e, f) => path.curve_to(p(a, b), p(c, d), p(e, f)),
             OutlineCmd::Close => path.close_path(),
         }
     }
@@ -100,20 +81,11 @@ fn outline_path(cmds: &[OutlineCmd], x: f32, baseline: f32) -> BezPath {
 }
 
 impl VelloDevice {
-    /// Offscreen vello renderer on its own wgpu device.
-    pub fn new_offscreen(width: u32, height: u32) -> Result<Self, String> {
-        let instance = crate::gpu::offscreen_instance();
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .map_err(|e| format!("request_adapter failed: {e:?}"))?;
-        let desc = crate::gpu::device_desc("irui-vello", wgpu::Features::empty());
-        let (device, queue) = pollster::block_on(adapter.request_device(&desc))
-            .map_err(|e| format!("request_device failed: {e:?}"))?;
-        Self::new_with(device, queue, width, height)
+    pub fn new_offscreen(w: u32, h: u32) -> Result<Self, String> {
+        let (dev, q, _) = request_offscreen("irui-vello", false)?;
+        Self::new_with(dev, q, w, h)
     }
 
-    /// Offscreen vello renderer on a caller-shared wgpu device/queue (e.g.
-    /// the quad pipeline's — same wgpu major since the wgpu-30 unification).
     pub fn new_with(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -146,94 +118,42 @@ impl VelloDevice {
         })
     }
 
-    /// Surface renderer for a winit window: vello renders into an
-    /// intermediate texture (its compute fine stage needs a storage
-    /// binding, which surface textures can't provide), then blits to the
-    /// surface — the same pattern as vello's own `util::RenderSurface`.
     pub fn for_surface(
-        instance: &wgpu::Instance,
+        inst: &wgpu::Instance,
         surface: wgpu::Surface<'static>,
-        width: u32,
-        height: u32,
+        w: u32,
+        h: u32,
     ) -> Result<Self, String> {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::default(),
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| format!("request_adapter (surface) failed: {e:?}"))?;
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| {
-                matches!(
-                    f,
-                    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
-                )
-            })
-            .ok_or("no non-srgb surface format for vello blit")?;
-        let desc = crate::gpu::device_desc("irui-vello", wgpu::Features::empty());
-        let (device, queue) = pollster::block_on(adapter.request_device(&desc))
-            .map_err(|e| format!("request_device failed: {e:?}"))?;
-        let config = crate::gpu::surface_config(&caps, format, width, height);
-        surface.configure(&device, &config);
-        let blitter = wgpu::util::TextureBlitter::new(&device, format);
-        let mut dev = Self::new_with(device, queue, width, height)?;
-        dev.surface = Some(surface);
-        dev.config = Some(config);
-        dev.blitter = Some(blitter);
-        Ok(dev)
+        let (dev, q, cfg, _) = request_surface(inst, &surface, "irui-vello", false, w, h, |fs| {
+            fs.iter()
+                .copied()
+                .find(|f| {
+                    matches!(
+                        f,
+                        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+                    )
+                })
+                .ok_or_else(|| "no non-srgb surface format for vello blit".into())
+        })?;
+        let blitter = wgpu::util::TextureBlitter::new(&dev, cfg.format);
+        let mut v = Self::new_with(dev, q, w, h)?;
+        (v.surface, v.config, v.blitter) = (Some(surface), Some(cfg), Some(blitter));
+        Ok(v)
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
-        self.width = width.max(1);
-        self.height = height.max(1);
+    pub fn resize(&mut self, w: u32, h: u32) {
+        (self.width, self.height) = (w.max(1), h.max(1));
         self.texture = target_texture(&self.device, self.width, self.height);
         if let (Some(s), Some(cfg)) = (&self.surface, &mut self.config) {
-            cfg.width = self.width;
-            cfg.height = self.height;
+            (cfg.width, cfg.height) = (self.width, self.height);
             s.configure(&self.device, cfg);
         }
     }
 
-    fn present(&self, src: &wgpu::TextureView) {
-        let (Some(surface), Some(blitter)) = (&self.surface, &self.blitter) else {
-            return;
-        };
-        match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                let view = frame
-                    .texture
-                    .create_view(&wgpu::TextureViewDescriptor::default());
-                let mut enc = self
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("irui-vello-blit"),
-                    });
-                blitter.copy(&self.device, &mut enc, src, &view);
-                self.queue.submit(Some(enc.finish()));
-                drop(view);
-                self.queue.present(frame);
-            }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                if let Some(cfg) = &self.config {
-                    surface.configure(&self.device, cfg);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Install a text system; glyphs with vector outlines render as paths.
     pub fn set_text_system(&mut self, sys: Rc<dyn TextSystem>) {
         self.text = Some(sys);
     }
 
-    /// Read back the offscreen target as RGBA8 rows (tightly packed).
     pub fn read_rgba8(&self) -> Result<Vec<u8>, String> {
         crate::readback::rgba8(
             &self.device,
@@ -247,7 +167,7 @@ impl VelloDevice {
 }
 
 impl GpuDevice for VelloDevice {
-    fn draw(&mut self, _batches: &[Batch], items: &[DisplayItem], interner: &Interner) {
+    fn draw(&mut self, _: &[Batch], items: &[DisplayItem], inr: &Interner) {
         let mut scene = Scene::new();
         for item in items {
             match item {
@@ -259,27 +179,13 @@ impl GpuDevice for VelloDevice {
                 } => {
                     fill_rect(&mut scene, *rect, *radius, *color);
                     if let Some(bc) = border {
-                        let t = 1.0;
-                        for br in [
-                            Rect::new(rect.x, rect.y, rect.w, t),
-                            Rect::new(rect.x, rect.bottom() - t, rect.w, t),
-                            Rect::new(rect.x, rect.y, t, rect.h),
-                            Rect::new(rect.right() - t, rect.y, t, rect.h),
-                        ] {
+                        for br in border_rects(*rect) {
                             fill_rect(&mut scene, br, 0.0, *bc);
                         }
                     }
                 }
                 DisplayItem::Image { rect, path, radius } => {
-                    // Same placeholder tint derivation as render.rs/gpu.rs.
-                    let s = interner.resolve(*path);
-                    let hs = fnv1a(0x811c_9dc5, s.as_bytes());
-                    let tint = Color::rgb(
-                        60 + (hs % 140) as u8,
-                        60 + ((hs >> 8) % 140) as u8,
-                        60 + ((hs >> 16) % 140) as u8,
-                    );
-                    fill_rect(&mut scene, *rect, *radius, tint);
+                    fill_rect(&mut scene, *rect, *radius, image_tint(inr.resolve(*path)));
                 }
                 DisplayItem::Text(t) => {
                     let Some(sys) = &self.text else {
@@ -288,30 +194,26 @@ impl GpuDevice for VelloDevice {
                         }
                         continue;
                     };
-                    let s = interner.resolve(t.text);
-                    let visual = visual_order(s);
-                    let baseline = t.origin.y + t.size * 0.9;
                     let mut x = t.origin.x;
-                    for ch in visual.chars() {
+                    for ch in visual_order(inr.resolve(t.text)).chars() {
                         match sys.glyph_outline(ch, t.size) {
                             Some((adv, cmds)) => {
                                 if !cmds.is_empty() {
-                                    let path = outline_path(&cmds, x, baseline);
-                                    fill_shape(&mut scene, t.color, &path);
+                                    fill_shape(
+                                        &mut scene,
+                                        t.color,
+                                        &outline_path(&cmds, x, t.origin.y + t.size * 0.9),
+                                    );
                                 }
                                 x += adv;
                             }
-                            None => {
-                                x += char_advance(ch, t.size);
-                            }
+                            None => x += char_advance(ch, t.size),
                         }
                     }
                 }
             }
         }
-        let view = self
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = tex_view(&self.texture);
         let params = RenderParams {
             base_color: paint(Color::from_hex(0x14141a)),
             width: self.width,
@@ -325,41 +227,40 @@ impl GpuDevice for VelloDevice {
             eprintln!("irui vello: render failed: {e:?}");
             return;
         }
-        if self.surface.is_some() {
-            self.present(&view);
+        if let (Some(surface), Some(blitter)) = (&self.surface, &self.blitter) {
+            present_surface(
+                surface,
+                &self.device,
+                &self.queue,
+                self.config.as_ref(),
+                |dst| {
+                    let mut enc =
+                        self.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("irui-vello-blit"),
+                            });
+                    blitter.copy(&self.device, &mut enc, &view, dst);
+                    self.queue.submit(Some(enc.finish()));
+                },
+            );
         }
         self.frames += 1;
     }
 }
 
-/// Layer-4 contract: delegates to `GpuDevice::draw`. Damage
-/// rects are accepted but currently ignored — vello re-renders the
-/// whole scene into its target texture per frame.
-impl IRUIBackend for VelloDevice {
-    type Error = String;
-    type Input = irui_frontends::ui::FrameInput;
-    fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), String> {
-        GpuDevice::draw(self, frame.batches, frame.items, frame.interner);
-        Ok(())
-    }
-    fn poll_events(&mut self, _out: &mut Vec<Self::Input>) -> Result<(), String> {
-        // Events arrive via the push-based winit runner (see `runner`
-        // in this crate); this device owns no event source.
-        Ok(())
-    }
-}
+irui_core::impl_gpu_backend!(VelloDevice, String, irui_frontends::ui::FrameInput);
 
 #[cfg(feature = "shaped-text")]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use irui_core::backend::{Frame, IRUIBackend};
     use irui_layout::shaping::CosmicTextSystem;
 
     #[test]
-    fn vello_gpu_renders_rect_and_vector_text() {
+    fn vello_gpu_renders_shared_readback_and_backend() {
         let mut inr = Interner::new();
-        let tid = inr.get_or_intern("A");
-        let items = vec![
+        let items = [
             DisplayItem::Rect {
                 rect: Rect::new(0.0, 0.0, 20.0, 20.0),
                 color: Color::rgb(200, 30, 30),
@@ -368,112 +269,54 @@ mod tests {
             },
             DisplayItem::Text(TextItem {
                 origin: Point::new(24.0, 2.0),
-                text: tid,
+                text: inr.get_or_intern("A"),
                 size: 14.0,
                 color: Color::WHITE,
             }),
         ];
-        let mut dev = VelloDevice::new_offscreen(48, 20).expect("vello offscreen device");
+        let mut dev = VelloDevice::new_offscreen(48, 20).unwrap();
         dev.set_text_system(Rc::new(CosmicTextSystem::new()));
-        dev.draw(&[], &items, &inr);
-        assert_eq!(dev.frames, 1);
-        let px = dev.read_rgba8().expect("readback");
-        let at = |x: u32, y: u32| -> [u8; 4] {
-            let i = ((y * 48 + x) * 4) as usize;
-            px[i..i + 4].try_into().unwrap()
-        };
-        assert_eq!(at(2, 2), [200, 30, 30, 255], "rounded-rect interior pixel");
-        assert_eq!(at(47, 19), [0x14, 0x14, 0x1a, 255], "clear pixel");
-        // 'A' outline path covers some pixels in the text cell (24..48, 0..20).
-        let ink = (0..20u32)
-            .flat_map(|y| (24..48u32).map(move |x| (x, y)))
-            .filter(|&(x, y)| {
-                let c = at(x, y);
-                c[0] > 200 && c[1] > 200 && c[2] > 200
-            })
-            .count();
-        assert!(ink > 10, "vector 'A' rendered ({ink} ink pixels)");
-    }
-
-    #[cfg(feature = "window")]
-    #[test]
-    fn vello_gpu_shares_quad_pipeline_device() {
-        let inr = Interner::new();
-        let items = vec![DisplayItem::Rect {
-            rect: Rect::new(0.0, 0.0, 20.0, 20.0),
-            color: Color::rgb(30, 30, 200),
-            radius: 0.0,
-            border: None,
-        }];
-        let quad = crate::gpu::WgpuRenderer::new_offscreen(40, 20).expect("quad renderer");
-        let mut dev = VelloDevice::new_with(quad.device().clone(), quad.queue().clone(), 40, 20)
-            .expect("vello on shared device");
-        dev.draw(&[], &items, &inr);
-        let px = dev.read_rgba8().expect("readback");
-        assert_eq!(
-            &px[0..4],
-            &[30, 30, 200, 255],
-            "rect pixel on shared device"
-        );
-    }
-
-    #[test]
-    fn offscreen_readbacks_strip_row_padding() {
-        const WIDTH: u32 = 65;
-        const HEIGHT: u32 = 3;
-        let mut quad =
-            crate::gpu::WgpuRenderer::new_offscreen(WIDTH, HEIGHT).expect("quad renderer");
-        let mut vello =
-            VelloDevice::new_with(quad.device().clone(), quad.queue().clone(), WIDTH, HEIGHT)
-                .expect("vello on shared device");
-        let rows = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
-        let items = std::array::from_fn::<_, 3, _>(|y| {
-            let [r, g, b, _] = rows[y];
-            DisplayItem::Rect {
-                rect: Rect::new(0.0, y as f32, WIDTH as f32, 1.0),
-                color: Color::rgb(r, g, b),
-                radius: 0.0,
-                border: None,
-            }
-        });
-        let interner = Interner::new();
-        quad.draw(&[], &items, &interner);
-        vello.draw(&[], &items, &interner);
-        assert_eq!(vello.frames, 1);
-        let (width, height, quad_pixels) = quad.read_offscreen().expect("quad readback");
-        assert_eq!((width, height), (WIDTH, HEIGHT));
-        let vello_pixels = vello.read_rgba8().expect("vello readback");
-        let expected: Vec<_> = rows
-            .into_iter()
-            .flat_map(|rgba| rgba.repeat(WIDTH as usize))
-            .collect();
-        assert_eq!(quad_pixels, expected);
-        assert_eq!(vello_pixels, expected);
-        eprintln!("adapter: {}", quad.adapter_name);
-    }
-
-    #[test]
-    fn irui_backend_renders_offscreen_frame() {
-        let inr = Interner::new();
-        let items = vec![DisplayItem::Rect {
-            rect: Rect::new(0.0, 0.0, 20.0, 20.0),
-            color: Color::rgb(200, 30, 30),
-            radius: 4.0,
-            border: None,
-        }];
-        let mut dev = VelloDevice::new_offscreen(48, 20).expect("vello offscreen device");
-        let frame = Frame {
+        dev.render_frame(&Frame {
             items: &items,
             batches: &batch(&items),
             interner: &inr,
             damage_rects: &[],
+        })
+        .unwrap();
+        let mut ev = Vec::new();
+        dev.poll_events(&mut ev).unwrap();
+        assert!(ev.is_empty() && dev.frames == 1);
+        let px = dev.read_rgba8().unwrap();
+        let at = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * 48 + x) * 4) as usize;
+            px[i..i + 4].try_into().unwrap()
         };
-        dev.render_frame(&frame).expect("render_frame");
-        let mut events = Vec::new();
-        dev.poll_events(&mut events).expect("poll_events");
-        assert!(events.is_empty());
-        let px = dev.read_rgba8().expect("readback");
-        let i = ((2 * 48 + 2) * 4) as usize;
-        assert_eq!(&px[i..i + 4], &[200, 30, 30, 255], "rect pixel via trait");
+        assert_eq!(
+            (at(2, 2), at(47, 19)),
+            ([200, 30, 30, 255], [0x14, 0x14, 0x1a, 255])
+        );
+        assert!(
+            (0..20u32)
+                .flat_map(|y| (24..48u32).map(move |x| (x, y)))
+                .filter(|&(x, y)| at(x, y)[0] > 200)
+                .count()
+                > 10
+        );
+
+        let mut quad = crate::gpu::WgpuRenderer::new_offscreen(65, 3).unwrap();
+        let mut vello =
+            VelloDevice::new_with(quad.device().clone(), quad.queue().clone(), 65, 3).unwrap();
+        let rows = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+        let strip = std::array::from_fn::<_, 3, _>(|y| DisplayItem::Rect {
+            rect: Rect::new(0.0, y as f32, 65.0, 1.0),
+            color: Color::rgb(rows[y][0], rows[y][1], rows[y][2]),
+            radius: 0.0,
+            border: None,
+        });
+        quad.draw(&[], &strip, &inr);
+        vello.draw(&[], &strip, &inr);
+        let exp: Vec<_> = rows.into_iter().flat_map(|r| r.repeat(65)).collect();
+        assert_eq!(quad.read_offscreen().unwrap().2, exp);
+        assert_eq!(vello.read_rgba8().unwrap(), exp);
     }
 }

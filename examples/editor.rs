@@ -1,20 +1,12 @@
-//! A small but real text-editor app on IRUI: cursor-based multi-line
-//! editing, gutter line numbers, wrapping long lines, shaped text when the
-//! `shaped-text` feature is on. Headless main() simulates an editing session,
-//! writes the resulting document to target/editor.txt and a screenshot to
-//! target/editor.ppm.
-//! Run: cargo run --release --example editor [--features shaped-text]
+//! Text-editor app on IRUI. Run: cargo run --release --example editor [--features shaped-text]
 use irui::*;
 
-struct Model {
-    ed: TextEditor,
-}
 struct EditorApp;
 impl Program for EditorApp {
-    type Model = Model;
+    type Model = TextEditor;
     type Msg = ();
-    fn update(_m: &mut Model, _msg: ()) {}
-    fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
+    fn update(_: &mut TextEditor, _: ()) {}
+    fn view(ed: &mut TextEditor, ui: &mut Ui<'_, ()>) {
         ui.column(
             Style::default()
                 .bg(Color::from_hex(0x14141a))
@@ -27,10 +19,8 @@ impl Program for EditorApp {
                     Style::default().font_size(16.0).fg(Color::WHITE),
                 );
                 ui.row(Style::default().gap(8.0).grow(1.0), |ui| {
-                    // Gutter: line numbers (rebuilt from the document each frame;
-                    // a large document would virtualise this column).
                     ui.column(Style::default().gap(0.0), |ui| {
-                        for i in 1..=m.ed.line_count() {
+                        for i in 1..=ed.line_count() {
                             ui.label_styled(
                                 &format!("{i:>2}"),
                                 Style::default().fg(Color::from_hex(0x6a6a75)),
@@ -38,16 +28,16 @@ impl Program for EditorApp {
                         }
                     });
                     ui.text_editor(
-                        &mut m.ed,
+                        ed,
                         "start typing…",
                         Style::default().grow(1.0).height(180.0),
                     );
                 });
                 ui.label(&format!(
                     "lines {} · chars {} · cursor {}",
-                    m.ed.line_count(),
-                    m.ed.text.chars().count(),
-                    m.ed.cursor
+                    ed.line_count(),
+                    ed.text.chars().count(),
+                    ed.cursor
                 ));
             },
         );
@@ -55,19 +45,14 @@ impl Program for EditorApp {
 }
 
 fn main() {
-    let initial = "IRUI editor — a real vertical slice.\n\
-                   Type, paste, navigate with arrows/Home/End, and wrap long lines.\n\
-                   The quick brown fox jumps over the lazy dog repeatedly and repeatedly.";
-    let mut ed = TextEditor::new(initial.to_owned());
-    ed.cursor = 0; // start of document (Home alone goes to line start)
-    let mut app = App::<EditorApp>::new(Model { ed }, Size::new(640.0, 420.0));
+    let mut ed = TextEditor::new("IRUI editor — a real vertical slice.\nType, paste, navigate with arrows/Home/End, and wrap long lines.\nThe quick brown fox jumps over the lazy dog repeatedly and repeatedly.".into());
+    ed.cursor = 0;
+    let mut app = App::<EditorApp>::new(ed, Size::new(640.0, 420.0));
     #[cfg(feature = "shaped-text")]
     app.set_text_system(std::rc::Rc::new(CosmicTextSystem::new()));
-
     app.frame(&FrameInput::default());
-    // Simulate an editing session: type a heading, go to line end, paste a line.
     app.frame(&FrameInput {
-        text: "Note: ".to_owned(),
+        text: "Note: ".into(),
         ..Default::default()
     });
     app.frame(&FrameInput {
@@ -75,24 +60,20 @@ fn main() {
         ..Default::default()
     });
     app.frame(&FrameInput {
-        paste: Some("\nSaved from IRUI Editor.".to_owned()),
+        paste: Some("\nSaved from IRUI Editor.".into()),
         ..Default::default()
     });
     let s = app.frame(&FrameInput::default());
-
-    let doc = app.model.ed.text.clone();
-    std::fs::create_dir_all("target").expect("editor output directory");
+    let doc = app.model.text.clone();
+    std::fs::create_dir_all("target").expect("target dir");
     std::fs::write("target/editor.txt", &doc).expect("write editor.txt");
     app.write_ppm("target/editor.ppm")
         .expect("write editor.ppm");
     println!(
-        "editor: {} lines, {} chars, last frame nodes={} damage={} rects",
-        app.model.ed.line_count(),
+        "editor: {} lines, {} chars, nodes={}",
+        app.model.line_count(),
         doc.chars().count(),
-        s.nodes,
-        s.damage_rects
+        s.nodes
     );
-    println!("wrote target/editor.txt and target/editor.ppm");
-    assert!(doc.starts_with("Note: IRUI editor"));
-    assert!(doc.contains("Saved from IRUI Editor."));
+    assert!(doc.starts_with("Note: IRUI editor") && doc.contains("Saved from IRUI Editor."));
 }

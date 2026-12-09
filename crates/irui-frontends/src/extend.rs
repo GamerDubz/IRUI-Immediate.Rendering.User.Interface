@@ -1,132 +1,97 @@
-//! Adapter seams so applications written for other Rust UI toolkits — and
-//! future ones — run on IRUI without forking the core.
-//!
-//! Three shapes are supported natively because they are the shapes every
-//! Rust GUI framework converges to:
-//!
-//! | Source shape | Adapter |
-//! |--------------|---------|
-//! | Elm (Iced): `update(model, msg)` + `view(model, ui)` | `Program` (core, `ui.rs`) |
-//! | Immediate (egui/CPUI): `fn ui(&mut self, ui)` returning widget responses | `ImmediateApp` + `Immediate<T>` below |
-//! | Declarative view tree (Xilem): `fn view(state) -> tree`, events handled separately | `ViewProgram` + `ViewProgramApp<T>` below |
-//!
-//! Floem's reactive model maps onto the core types directly: its signals are
-//! IRUI `Signal<T>`s, its custom views are `CustomWidget`s hosted via
-//! `Ui::custom`, and its event handlers are widget-response checks in the view.
-//!
-//! New backends plug into the remaining seams: text shaping via `TextSystem`,
-//! rendering via `GpuDevice`, windowing via `run_windowed` (or any loop that
-//! produces `FrameInput` and calls `App::frame_with`).
+//! Adapter seams for immediate-mode, declarative view-program, and AccessKit integration.
 
 use crate::ui::{Program, Ui};
 
-/// Convert a custom widget's accessibility description to an AccessKit node
-/// (feature `accesskit`). The winit runner can build its platform tree from
-/// `App::accessibility()` + this mapping.
 #[cfg(feature = "accesskit")]
 pub fn to_accesskit_node(info: &irui_core::tree::AccessInfo) -> accesskit::Node {
-    use irui_core::tree::AccessRole;
+    use irui_core::tree::AccessRole as R;
     let mut node = accesskit::Node::default();
     node.set_role(match info.role {
-        AccessRole::Button => accesskit::Role::Button,
-        AccessRole::Slider => accesskit::Role::Slider,
-        AccessRole::ProgressBar => accesskit::Role::ProgressIndicator,
-        AccessRole::TextInput => accesskit::Role::TextInput,
-        AccessRole::Text => accesskit::Role::Label,
-        AccessRole::Generic => accesskit::Role::GenericContainer,
+        R::Button => accesskit::Role::Button,
+        R::Slider => accesskit::Role::Slider,
+        R::ProgressBar => accesskit::Role::ProgressIndicator,
+        R::TextInput => accesskit::Role::TextInput,
+        R::Text => accesskit::Role::Label,
+        R::Generic => accesskit::Role::GenericContainer,
     });
     node.set_label(info.label.clone());
     node
 }
 
 #[cfg(feature = "accesskit")]
-fn live_accesskit_node(info: &irui_core::tree::AccessNode) -> accesskit::Node {
+fn live_accesskit_node(n: &irui_core::tree::AccessNode) -> accesskit::Node {
     let mut node = to_accesskit_node(&irui_core::tree::AccessInfo {
-        role: info.role,
-        label: info.label.clone(),
+        role: n.role,
+        label: n.label.clone(),
     });
     node.set_bounds(accesskit::Rect {
-        x0: info.rect.x as f64,
-        y0: info.rect.y as f64,
-        x1: info.rect.right() as f64,
-        y1: info.rect.bottom() as f64,
+        x0: n.rect.x as f64,
+        y0: n.rect.y as f64,
+        x1: n.rect.right() as f64,
+        y1: n.rect.bottom() as f64,
     });
-    if info.disabled {
+    if n.disabled {
         node.set_disabled();
     } else {
-        if info.role == irui_core::tree::AccessRole::Button {
+        if n.role == irui_core::tree::AccessRole::Button {
             node.add_action(accesskit::Action::Click);
         }
-        if info.focusable {
+        if n.focusable {
             node.add_action(accesskit::Action::Focus);
         }
     }
     node
 }
 
-/// Build a complete AccessKit `TreeUpdate` from an app's live accessibility
-/// tree (feature `accesskit`): synthetic window root (id 0) + converted
-/// nodes with parent/child links + focus. This is the exact value platform
-/// adapters (`accesskit_winit`, tao, baseview) consume per frame.
 #[cfg(feature = "accesskit")]
 pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> accesskit::TreeUpdate {
-    let nodes = app.accessibility_tree();
-    let root_id = accesskit::NodeId(0);
-    let mut pairs: Vec<(accesskit::NodeId, accesskit::Node)> = Vec::with_capacity(nodes.len() + 1);
-    let mut node_by_id: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
-    let mut focused = root_id;
-    for n in &nodes {
-        let node = live_accesskit_node(n);
-        if n.focused {
-            focused = accesskit::NodeId(n.id);
-        }
-        node_by_id.insert(n.id, pairs.len());
-        pairs.push((accesskit::NodeId(n.id), node));
-    }
-    // Wire children onto parents (root synthetic window parents the rest).
-    let mut children: std::collections::HashMap<Option<u64>, Vec<accesskit::NodeId>> =
+    let (nodes, root_id) = (app.accessibility_tree(), accesskit::NodeId(0));
+    let (mut pairs, mut by_id) = (
+        Vec::with_capacity(nodes.len() + 1),
+        std::collections::HashMap::new(),
+    );
+    let mut kids: std::collections::HashMap<Option<u64>, Vec<accesskit::NodeId>> =
         std::collections::HashMap::new();
+    let mut focus = root_id;
     for n in &nodes {
-        children
-            .entry(n.parent)
-            .or_default()
-            .push(accesskit::NodeId(n.id));
+        let id = accesskit::NodeId(n.id);
+        if n.focused {
+            focus = id;
+        }
+        by_id.insert(n.id, pairs.len());
+        pairs.push((id, live_accesskit_node(n)));
+        kids.entry(n.parent).or_default().push(id);
     }
     for n in &nodes {
-        if let Some(&i) = node_by_id.get(&n.id) {
-            if let Some(kids) = children.get(&Some(n.id)) {
-                pairs[i].1.set_children(kids.clone());
-            }
+        if let (Some(&i), Some(ch)) = (by_id.get(&n.id), kids.get(&Some(n.id))) {
+            pairs[i].1.set_children(ch.clone());
         }
     }
-    let mut root_node = accesskit::Node::default();
-    root_node.set_role(accesskit::Role::Window);
-    root_node.set_label("IRUI".to_owned());
-    root_node.set_bounds(accesskit::Rect {
+    let mut root = accesskit::Node::default();
+    root.set_role(accesskit::Role::Window);
+    root.set_label("IRUI".to_owned());
+    root.set_bounds(accesskit::Rect {
         x0: 0.0,
         y0: 0.0,
         x1: app.viewport.w as f64,
         y1: app.viewport.h as f64,
     });
-    if let Some(kids) = children.get(&None) {
-        root_node.set_children(kids.clone());
+    if let Some(ch) = kids.get(&None) {
+        root.set_children(ch.clone());
     }
-    pairs.insert(0, (root_id, root_node));
+    pairs.insert(0, (root_id, root));
     accesskit::TreeUpdate {
         nodes: pairs,
+        focus,
+        tree_id: accesskit::TreeId::ROOT,
         tree: Some(accesskit::TreeInfo {
             root: root_id,
-            toolkit_name: Some("irui".to_owned()),
-            toolkit_version: Some(crate::VERSION.to_owned()),
+            toolkit_name: Some("irui".into()),
+            toolkit_version: Some(crate::VERSION.into()),
         }),
-        focus: focused,
-        tree_id: accesskit::TreeId::ROOT,
     }
 }
 
-/// Build an AccessKit node list (+ focused id) from an app's live
-/// accessibility tree (feature `accesskit`). Platform adapters consume
-/// this Vec; a full `accesskit::Tree` can be built from it by the runner.
 #[cfg(feature = "accesskit")]
 pub fn build_accesskit_tree<P: Program>(
     app: &crate::ui::App<P>,
@@ -134,58 +99,44 @@ pub fn build_accesskit_tree<P: Program>(
     Vec<(accesskit::NodeId, accesskit::Node)>,
     Option<accesskit::NodeId>,
 ) {
-    let nodes = app.accessibility_tree();
-    let mut focused = None;
-    let pairs = nodes
+    let mut focus = None;
+    let pairs = app
+        .accessibility_tree()
         .iter()
         .map(|n| {
-            let node = live_accesskit_node(n);
+            let id = accesskit::NodeId(n.id);
             if n.focused {
-                focused = Some(accesskit::NodeId(n.id));
+                focus = Some(id);
             }
-            (accesskit::NodeId(n.id), node)
+            (id, live_accesskit_node(n))
         })
         .collect();
-    (pairs, focused)
+    (pairs, focus)
 }
 
-/// Message type for apps that never queue messages (pure immediate mode).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoMsg {}
 
-/// egui/CPUI-style application: one `ui(&mut self, ui)` method, widget
-/// responses handled inline. CPUI's `App::ui(&mut self, ui: &mut Ui)` and
-/// egui's per-frame closure both reduce to this shape.
 pub trait ImmediateApp {
     fn ui(&mut self, ui: &mut Ui<'_, NoMsg>);
 }
-
-/// Wrap an `ImmediateApp` as a IRUI `Program` (state = the app itself).
 pub struct Immediate<T>(pub T);
-
 impl<T: ImmediateApp> Program for Immediate<T> {
     type Model = T;
     type Msg = NoMsg;
-    fn update(_m: &mut T, _msg: NoMsg) {}
+    fn update(_: &mut T, _: NoMsg) {}
     fn view(m: &mut T, ui: &mut Ui<'_, NoMsg>) {
         T::ui(m, ui);
     }
 }
 
-/// Xilem-style declarative application: the view is a pure function of state
-/// returning a widget tree description; events arrive as messages handled by
-/// `event`. IRUI's retained diff plays the role of Xilem's view-tree
-/// reconciliation (unchanged subtrees keep their layout via the hash cache).
 pub trait ViewProgram {
     type State;
     type Msg: Clone;
     fn view(state: &Self::State, ui: &mut Ui<'_, Self::Msg>);
     fn event(state: &mut Self::State, msg: Self::Msg);
 }
-
-/// Wrap a `ViewProgram` as a IRUI `Program` (state = the app state).
 pub struct ViewProgramApp<T: ViewProgram>(pub std::marker::PhantomData<T>);
-
 impl<T: ViewProgram> Program for ViewProgramApp<T> {
     type Model = T::State;
     type Msg = T::Msg;
@@ -200,7 +151,7 @@ impl<T: ViewProgram> Program for ViewProgramApp<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{App, FrameInput};
+    use crate::ui::TestHarness;
     use irui_core::core::*;
 
     struct Counter {
@@ -216,72 +167,45 @@ mod tests {
     }
 
     #[test]
-    fn immediate_app_runs_without_messages() {
-        let mut app = App::<Immediate<Counter>>::new(Counter { n: 41 }, Size::new(200.0, 120.0));
-        app.frame(&FrameInput::default());
-        let r = app.find_rect("+").unwrap();
-        app.frame(&FrameInput {
-            mouse: Some(Point::new(r.x + 2.0, r.y + 2.0)),
-            click_edge: true,
-            ..Default::default()
-        });
-        assert_eq!(app.model.n, 42);
-        app.frame(&FrameInput::default());
-        assert!(app.scene_texts().iter().any(|t| t == "n=42"));
-    }
+    fn immediate_and_view_program_adapters() {
+        let mut h =
+            TestHarness::<Immediate<Counter>>::new(Counter { n: 41 }, Size::new(200.0, 120.0));
+        assert!(h.click_text("+") && h.app.model.n == 42 && h.texts().iter().any(|t| t == "n=42"));
 
-    struct XCounter;
-    #[derive(Clone)]
-    enum XMsg {
-        Inc,
-    }
-    struct XState {
-        n: i32,
-        label: Signal<String>,
-    }
-    impl ViewProgram for XCounter {
-        type State = XState;
-        type Msg = XMsg;
-        fn view(s: &XState, ui: &mut Ui<'_, XMsg>) {
-            // Reactive read (Floem/Slint style): the signal is a dependency.
-            let label = s.label.get();
-            ui.column(Style::default().gap(4.0), |ui| {
-                ui.label(&label);
-                ui.button_msg("inc", XMsg::Inc);
-            });
+        struct XC;
+        #[derive(Clone)]
+        enum XM {
+            Inc,
         }
-        fn event(s: &mut XState, _m: XMsg) {
-            s.n += 1;
-            s.label.set(format!("n={}", s.n));
+        struct XS {
+            n: i32,
+            label: Signal<String>,
         }
-    }
-
-    #[test]
-    fn view_program_declarative_and_reactive() {
-        let s = XState {
-            n: 0,
-            label: Signal::new("n=0".to_owned()),
-        };
-        let mut app = App::<ViewProgramApp<XCounter>>::new(s, Size::new(200.0, 120.0));
-        app.frame(&FrameInput::default());
-        assert!(
-            app.scene_texts().iter().any(|t| t == "n=0"),
-            "texts={:?} stats={:?}",
-            app.scene_texts(),
-            app.stats
+        impl ViewProgram for XC {
+            type State = XS;
+            type Msg = XM;
+            fn view(s: &XS, ui: &mut Ui<'_, XM>) {
+                let l = s.label.get();
+                ui.column(Style::default().gap(4.0), |ui| {
+                    ui.label(&l);
+                    ui.button_msg("inc", XM::Inc);
+                });
+            }
+            fn event(s: &mut XS, _: XM) {
+                s.n += 1;
+                s.label.set(format!("n={}", s.n));
+            }
+        }
+        let mut xh = TestHarness::<ViewProgramApp<XC>>::new(
+            XS {
+                n: 0,
+                label: Signal::new("n=0".into()),
+            },
+            Size::new(200.0, 120.0),
         );
-        let r = app.find_rect("inc").unwrap();
-        app.frame(&FrameInput {
-            mouse: Some(Point::new(r.x + 2.0, r.y + 2.0)),
-            click_edge: true,
-            ..Default::default()
-        });
-        app.frame(&FrameInput::default());
-        assert_eq!(app.model.n, 1);
+        assert!(xh.texts().iter().any(|t| t == "n=0"));
         assert!(
-            app.scene_texts().iter().any(|t| t == "n=1"),
-            "{:?}",
-            app.scene_texts()
+            xh.click_text("inc") && xh.app.model.n == 1 && xh.texts().iter().any(|t| t == "n=1")
         );
     }
 }

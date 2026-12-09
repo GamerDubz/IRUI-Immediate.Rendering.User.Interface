@@ -1,12 +1,7 @@
-//! Zero-GPU window: same app as `windowed`, blitted via softbuffer.
-//! Run: cargo run --release --features window,softbuffer --example windowed_cpu
+//! Zero-GPU window via softbuffer. Run: cargo run --features window,softbuffer --example windowed_cpu
 #[cfg(all(feature = "window", feature = "softbuffer"))]
 fn main() {
     use irui::*;
-
-    struct Model {
-        count: i32,
-    }
     #[derive(Clone)]
     enum Msg {
         Inc,
@@ -14,17 +9,17 @@ fn main() {
     }
     struct CounterApp;
     impl Program for CounterApp {
-        type Model = Model;
+        type Model = i32;
         type Msg = Msg;
-        fn update(m: &mut Model, msg: Msg) {
+        fn update(m: &mut i32, msg: Msg) {
             match msg {
-                Msg::Inc => m.count += 1,
-                Msg::Dec => m.count -= 1,
+                Msg::Inc => *m += 1,
+                Msg::Dec => *m -= 1,
             }
         }
-        fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
+        fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
             ui.window("CPU window", Style::default().grow(1.0), |ui| {
-                ui.label(&format!("count: {}", m.count));
+                ui.label(&format!("count: {m}"));
                 ui.row(Style::default().gap(8.0), |ui| {
                     ui.button_msg("-", Msg::Dec);
                     ui.button_msg("+", Msg::Inc);
@@ -33,17 +28,12 @@ fn main() {
             });
         }
     }
-
-    run_windowed_cpu::<CounterApp>(
-        Model { count: 0 },
-        "IRUI — CPU window (softbuffer)",
-        Size::new(460.0, 280.0),
-    )
-    .expect("cpu windowed run");
+    run_windowed_cpu::<CounterApp>(0, "IRUI — CPU window (softbuffer)", Size::new(460.0, 280.0))
+        .expect("cpu windowed");
 }
 
 #[cfg(not(all(feature = "window", feature = "softbuffer")))]
 fn main() {
-    eprintln!("windowed_cpu needs: --features window,softbuffer");
+    eprintln!("windowed_cpu needs --features window,softbuffer");
     std::process::exit(2);
 }

@@ -1,7 +1,4 @@
-//! Idiomatic fast-path benchmark: same 60-row dashboard using `ui.label_fmt`
-//! (zero per-label String allocations) plus a 10,000-row virtualized list
-//! (`ui.virtual_list` + `ui.label_fmt`) to compare against `bench` / `bench_large`.
-//! Run: cargo run --release --example bench_fast
+//! Fast-path benchmark using `label_fmt` and `virtual_list`. Run: cargo run --release --example bench_fast
 use irui::*;
 use std::time::Instant;
 
@@ -41,16 +38,13 @@ impl Program for DashFastApp {
     }
 }
 
-struct VirtModel {
-    tick: Signal<u64>,
-}
 struct Virt10kApp;
 impl Program for Virt10kApp {
-    type Model = VirtModel;
+    type Model = Signal<u64>;
     type Msg = NoMsg;
-    fn update(_: &mut VirtModel, _: NoMsg) {}
-    fn view(m: &mut VirtModel, ui: &mut Ui<'_, NoMsg>) {
-        let t = m.tick.get();
+    fn update(_: &mut Signal<u64>, _: NoMsg) {}
+    fn view(tick: &mut Signal<u64>, ui: &mut Ui<'_, NoMsg>) {
+        let t = tick.get();
         ui.column(Style::default().grow(1.0), |ui| {
             ui.label_fmt(format_args!("tick {t}"));
             ui.virtual_list(10_000, 17.5, 0.0, 700.0, |ui, i| {
@@ -68,10 +62,9 @@ fn timeit(name: &str, iters: u32, mut f: impl FnMut()) {
     for _ in 0..iters {
         f();
     }
-    let el = t0.elapsed();
     println!(
         "{name:<40} {:>9.2} us/frame  ({iters} frames)",
-        el.as_secs_f64() * 1e6 / iters as f64,
+        t0.elapsed().as_secs_f64() * 1e6 / iters as f64
     );
 }
 
@@ -100,20 +93,17 @@ fn main() {
         app.frame(&FrameInput::default());
     });
 
-    let mut vapp = App::<Virt10kApp>::new(
-        VirtModel {
-            tick: Signal::new(0),
-        },
-        Size::new(600.0, 700.0),
+    let mut vapp = App::<Virt10kApp>::new(Signal::new(0), Size::new(600.0, 700.0));
+    println!(
+        "virtual 10k rows: {} live nodes",
+        vapp.frame(&FrameInput::default()).nodes
     );
-    let s = vapp.frame(&FrameInput::default());
-    println!("virtual 10k rows: {} live nodes", s.nodes);
     timeit("10k rows (virtual_list+label_fmt) idle", 2000, || {
         vapp.frame(&FrameInput::default());
     });
     timeit("10k rows (virtual_list+label_fmt) tick", 2000, || {
         tick += 1;
-        vapp.model.tick.set(tick);
+        vapp.model.set(tick);
         vapp.frame(&FrameInput::default());
     });
 }

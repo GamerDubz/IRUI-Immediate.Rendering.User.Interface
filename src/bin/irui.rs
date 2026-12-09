@@ -2,10 +2,6 @@
 
 #[path = "irui/cli.rs"]
 mod cli;
-#[path = "irui/demo.rs"]
-mod demo;
-#[path = "irui/image_output.rs"]
-mod image_output;
 #[path = "irui/mcp.rs"]
 mod mcp;
 #[path = "irui/replay.rs"]

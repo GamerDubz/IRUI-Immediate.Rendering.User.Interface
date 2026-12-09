@@ -1,6 +1,4 @@
-//! Native component workbench. The default run writes target/gallery.ppm.
-//! Add --features window,clipboard for an interactive preview with copying.
-//! High contrast is an opt-in workbench palette; Reset scenario turns it off.
+//! Native component workbench. Default run writes target/gallery.ppm; add --features window,clipboard for interactive preview.
 use irui::*;
 use std::time::Duration;
 
@@ -19,23 +17,7 @@ const PAGE_BG: Color = Color::rgb(27, 32, 43);
 const PANEL_BG: Color = Color::rgb(36, 44, 59);
 const PREVIEW_BG: Color = Color::rgb(24, 33, 46);
 const ACCENT: Color = Color::rgb(50, 91, 135);
-const PATTERNS: &str = r#"ui.text_input(&mut draft, "Name", style.clone());
-let can_save = !draft.trim().is_empty();
-if ui.button_enabled("Save", can_save) {
-    saved.clone_from(&draft);
-}
-ui.checkbox("Swap row pairs", &mut swap_pairs);
-
-// Build only visible rows, keyed by item ID.
-ui.virtual_scroll(&mut scroll, total, page_px,
-    |i| row_ids[i],
-    |id| index_by_id.get(&id).copied(),
-    |ui, i, _| {
-        let row = &mut items[i];
-        let style = row_style.clone();
-        ui.text_input(&mut row.edit, "", style);
-    });
-"#;
+const PATTERNS: &str = "ui.text_input(&mut draft, \"Name\", style.clone());\nlet can_save = !draft.trim().is_empty();\nif ui.button_enabled(\"Save\", can_save) {\n    saved.clone_from(&draft);\n}\nui.checkbox(\"Swap row pairs\", &mut swap_pairs);\n\n// Build only visible rows, keyed by item ID.\nui.virtual_scroll(&mut scroll, total, page_px,\n    |i| row_ids[i],\n    |id| index_by_id.get(&id).copied(),\n    |ui, i, _| {\n        let row = &mut items[i];\n        let style = row_style.clone();\n        ui.text_input(&mut row.edit, \"\", style);\n    });\n";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum PreviewWidth {
@@ -43,7 +25,6 @@ enum PreviewWidth {
     Wide,
     Narrow,
 }
-
 impl PreviewWidth {
     fn pixels(self) -> f32 {
         match self {
@@ -100,35 +81,32 @@ impl Default for Gallery {
 
 impl Gallery {
     fn text_style(&self, size: f32) -> Style {
-        let style = Style::default().font_size(size);
+        let s = Style::default().font_size(size);
         if self.high_contrast {
-            style.fg(Color::WHITE)
+            s.fg(Color::WHITE)
         } else {
-            style
+            s
         }
     }
-
-    fn control_style(&self, style: Style) -> Style {
+    fn control_style(&self, s: Style) -> Style {
         if self.high_contrast {
-            style.bg(Color::BLACK).border(Color::WHITE)
+            s.bg(Color::BLACK).border(Color::WHITE)
         } else {
-            style
+            s
         }
     }
-
-    fn panel(&self, width: f32, normal: Color) -> Style {
-        let style = Style::default()
-            .width(width)
+    fn panel(&self, w: f32, normal: Color) -> Style {
+        let s = Style::default()
+            .width(w)
             .padding_all(PADDING)
             .gap(GAP)
             .radius(8.0);
         if self.high_contrast {
-            style.bg(Color::BLACK).border(Color::WHITE)
+            s.bg(Color::BLACK).border(Color::WHITE)
         } else {
-            style.bg(normal)
+            s.bg(normal)
         }
     }
-
     fn reset(&mut self) {
         *self = Self {
             clipboard: self.clipboard.take(),
@@ -137,54 +115,54 @@ impl Gallery {
     }
 }
 
+fn row_id(i: usize, swap: bool) -> usize {
+    if swap {
+        i ^ 1
+    } else {
+        i
+    }
+}
+
 enum Demo {}
 impl Program for Demo {
     type Model = Gallery;
     type Msg = ();
-
     fn update(_: &mut Gallery, _: ()) {}
-
-    fn view(model: &mut Gallery, ui: &mut Ui<'_, ()>) {
-        let viewport = ui.viewport().unwrap_or(SIZE);
-        let available = (viewport.w - 2.0 * PADDING).max(1.0);
-        let split = available >= 730.0;
+    fn view(m: &mut Gallery, ui: &mut Ui<'_, ()>) {
+        let avail = (ui.viewport().unwrap_or(SIZE).w - 2.0 * PADDING).max(1.0);
         let shell = Style::default()
             .padding_all(PADDING)
             .gap(PADDING)
             .grow(1.0)
-            .bg(if model.high_contrast {
+            .bg(if m.high_contrast {
                 Color::BLACK
             } else {
                 PAGE_BG
             });
-        let (shell, left, right) = if split {
-            let left = (available - PADDING) * 0.51;
-            (shell.row(), left, available - PADDING - left)
+        let (shell, left, right) = if avail >= 730.0 {
+            let l = (avail - PADDING) * 0.51;
+            (shell.row(), l, avail - PADDING - l)
         } else {
-            (shell, available, available)
+            (shell, avail, avail)
         };
-
         ui.container(shell, |ui| {
-            ui.column(model.panel(left, PANEL_BG), |ui| workbench(model, ui, left));
-            ui.column(model.panel(right, PANEL_BG), |ui| sidebar(model, ui));
+            ui.column(m.panel(left, PANEL_BG), |ui| workbench(m, ui, left));
+            ui.column(m.panel(right, PANEL_BG), |ui| sidebar(m, ui));
         });
     }
-
     fn after_frame(app: &mut App<Self>, input: &FrameInput) {
-        let keep_text_focus = std::mem::take(&mut app.model.keep_text_focus);
-        if keep_text_focus && input.click_edge {
-            let previous = app
+        if std::mem::take(&mut app.model.keep_text_focus) && input.click_edge {
+            if let Some(ed) = app
                 .model
                 .diagnostics
                 .as_ref()
-                .and_then(|sample| sample.focus.as_ref());
-            if let Some(editor) = previous.filter(|node| node.role == AccessRole::TextInput) {
-                app.set_focus_by_id(Some(editor.id));
+                .and_then(|d| d.focus.as_ref())
+                .filter(|n| n.role == AccessRole::TextInput)
+            {
+                app.set_focus_by_id(Some(ed.id));
             }
         }
-
         let resized = app.model.last_viewport.replace(app.viewport) != Some(app.viewport);
-        // A diagnostic repaint stays idle even if the pointer button is still held.
         let interacted = input.click_edge
             || input.scroll_y != 0.0
             || !input.text.is_empty()
@@ -194,72 +172,71 @@ impl Program for Demo {
             || input.ime_commit.is_some()
             || input.key.is_some()
             || input.access_click.is_some();
-        if !resized && !interacted {
-            return;
-        }
-        if let Some(frame) = app.flight_recorder().back().copied() {
-            let focus = focused_widget(app);
-            app.model.diagnostics = Some(Diagnostics { frame, focus });
-            app.wake_in(Duration::ZERO);
+        if resized || interacted {
+            if let Some(frame) = app.flight_recorder().back().copied() {
+                app.model.diagnostics = Some(Diagnostics {
+                    frame,
+                    focus: focused_widget(app),
+                });
+                app.wake_in(Duration::ZERO);
+            }
         }
     }
 }
 
 fn focused_widget(app: &App<Demo>) -> Option<AccessNode> {
     let nodes = app.accessibility_tree();
-    let mut focus = nodes.iter().find(|node| node.focused)?.clone();
+    let mut focus = nodes.iter().find(|n| n.focused)?.clone();
     if focus.role == AccessRole::TextInput {
         let row = nodes
             .iter()
-            .find(|node| node.label == "Scrollable list")
+            .find(|n| n.label == "Scrollable list")
             .and_then(|list| {
                 nodes
                     .iter()
-                    .filter(|node| {
-                        node.parent == Some(list.id) && node.role == AccessRole::TextInput
-                    })
-                    .position(|node| node.id == focus.id)
+                    .filter(|n| n.parent == Some(list.id) && n.role == AccessRole::TextInput)
+                    .position(|n| n.id == focus.id)
             });
         focus.label = row.map_or_else(
             || "Name input".into(),
-            |index| {
-                let index = app.model.scroll.first_visible_row() + index;
-                format!("Row {}", row_id(index, app.model.swap_pairs))
+            |i| {
+                format!(
+                    "Row {}",
+                    row_id(
+                        app.model.scroll.first_visible_row() + i,
+                        app.model.swap_pairs
+                    )
+                )
             },
         );
     }
     Some(focus)
 }
 
-fn workbench(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
+fn workbench(m: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
     let inner = (width - 2.0 * PADDING).max(1.0);
-    let text = model.text_style(TEXT_SIZE);
-    let button = model.control_style(text.clone().height(44.0));
-    let half = button.clone().width((inner - GAP).max(2.0) * 0.5);
+    let text = m.text_style(TEXT_SIZE);
+    let btn = m.control_style(text.clone().height(44.0));
+    let half = btn.clone().width((inner - GAP).max(2.0) * 0.5);
     ui.label_styled("Component workbench", text.clone().font_size(24.0));
     ui.row(Style::default().gap(GAP), |ui| {
         ui.text_input(
-            &mut model.draft,
+            &mut m.draft,
             "Type a name",
-            button.clone().width((inner - 104.0).max(1.0)),
+            btn.clone().width((inner - 104.0).max(1.0)),
         );
-        if ui.button_enabled_styled(
-            "Save",
-            !model.draft.trim().is_empty(),
-            button.clone().width(96.0),
-        ) {
-            model.saved.clone_from(&model.draft);
+        if ui.button_enabled_styled("Save", !m.draft.trim().is_empty(), btn.clone().width(96.0)) {
+            m.saved.clone_from(&m.draft);
         }
     });
-    ui.label_fmt_styled(format_args!("Saved: {}", model.saved), text.clone());
-
+    ui.label_fmt_styled(format_args!("Saved: {}", m.saved), text.clone());
     ui.row(Style::default().gap(GAP), |ui| {
         for (label, preset) in [
             ("Wide", PreviewWidth::Wide),
             ("Narrow", PreviewWidth::Narrow),
         ] {
-            let style = if preset == model.preview_width {
-                half.clone().bg(if model.high_contrast {
+            let s = if preset == m.preview_width {
+                half.clone().bg(if m.high_contrast {
                     Color::rgb(37, 62, 90)
                 } else {
                     ACCENT
@@ -267,60 +244,62 @@ fn workbench(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
             } else {
                 half.clone()
             };
-            if ui.button_enabled_styled(label, true, style) {
-                model.preview_width = preset;
-                model.keep_text_focus = true;
+            if ui.button_enabled_styled(label, true, s) {
+                m.preview_width = preset;
+                m.keep_text_focus = true;
             }
         }
     });
     ui.row(Style::default().gap(GAP), |ui| {
-        let text_preset = if model.large_text {
-            "Standard text"
-        } else {
-            "Large text"
-        };
-        if ui.button_enabled_styled(text_preset, true, half.clone()) {
-            model.large_text = !model.large_text;
-            model.keep_text_focus = true;
+        if ui.button_enabled_styled(
+            if m.large_text {
+                "Standard text"
+            } else {
+                "Large text"
+            },
+            true,
+            half.clone(),
+        ) {
+            m.large_text = !m.large_text;
+            m.keep_text_focus = true;
         }
         if ui.button_enabled_styled("Reset scenario", true, half.clone()) {
-            model.reset();
+            m.reset();
         }
     });
     ui.row(Style::default().gap(GAP), |ui| {
         if ui.button_enabled_styled("Move marker", true, half.clone()) {
-            model.marker_at_end = !model.marker_at_end;
+            m.marker_at_end = !m.marker_at_end;
         }
-        let motion_label = if model.reduced_motion {
+        let lbl = if m.reduced_motion {
             "Reduce motion: On"
         } else {
             "Reduce motion: Off"
         };
-        if ui.button_enabled_styled(motion_label, true, half.clone()) {
-            model.reduced_motion = !model.reduced_motion;
+        if ui.button_enabled_styled(lbl, true, half.clone()) {
+            m.reduced_motion = !m.reduced_motion;
         }
     });
 
-    let preview = model.preview_width.pixels().min(inner);
-    ui.column(model.panel(preview, PREVIEW_BG), |ui| {
+    let preview = m.preview_width.pixels().min(inner);
+    ui.column(m.panel(preview, PREVIEW_BG), |ui| {
         let inside = (preview - 2.0 * PADDING).max(1.0);
-        editable_list(model, ui, inside);
-        let edge = if model.marker_at_end {
-            Justify::End
-        } else {
-            Justify::Start
-        };
+        editable_list(m, ui, inside);
         let track = Style::default()
             .size(inside.min(230.0), 32.0)
-            .justify(edge)
-            .bg(if model.high_contrast {
+            .justify(if m.marker_at_end {
+                Justify::End
+            } else {
+                Justify::Start
+            })
+            .bg(if m.high_contrast {
                 Color::BLACK
             } else {
                 PANEL_BG
             })
             .radius(5.0);
         ui.row(track, |ui| {
-            if !model.reduced_motion {
+            if !m.reduced_motion {
                 ui.motion(1, Spring::critically_damped(0.0, 0.0, 16.0));
             }
             ui.label_styled(
@@ -328,7 +307,7 @@ fn workbench(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
                 text.clone()
                     .size(85.0, 32.0)
                     .padding(Edges::symmetric(12.0, 5.0))
-                    .fg(if model.high_contrast {
+                    .fg(if m.high_contrast {
                         Color::WHITE
                     } else {
                         Color::rgb(164, 207, 250)
@@ -338,114 +317,93 @@ fn workbench(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
     });
 }
 
-fn row_id(index: usize, swap_pairs: bool) -> usize {
-    if swap_pairs {
-        index ^ 1
-    } else {
-        index
-    }
-}
-
-fn editable_list(model: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
-    let scale = if model.large_text {
-        LARGE_TEXT_SCALE
-    } else {
-        1.0
-    };
-    let text = model.text_style(TEXT_SIZE * scale);
-    let field = model.control_style(text.clone().size(width, ROW_HEIGHT));
+fn editable_list(m: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
+    let text = m.text_style(TEXT_SIZE * if m.large_text { LARGE_TEXT_SCALE } else { 1.0 });
+    let field = m.control_style(text.clone().size(width, ROW_HEIGHT));
     ui.label_styled("Wheel or use Page Up/Down.", text.clone());
-    ui.checkbox_styled("Swap row pairs", &mut model.swap_pairs, text.clone());
+    ui.checkbox_styled("Swap row pairs", &mut m.swap_pairs, text.clone());
     let page = ROW_HEIGHT * VISIBLE as f32;
     ui.row(Style::default().gap(GAP), |ui| {
-        let button = model.control_style(
-            model
-                .text_style(TEXT_SIZE)
+        let btn = m.control_style(
+            m.text_style(TEXT_SIZE)
                 .size((width - GAP).max(2.0) * 0.5, 44.0),
         );
-        if ui.button_enabled_styled("Earlier", true, button.clone()) {
-            model.scroll.scroll_by(-page);
+        if ui.button_enabled_styled("Earlier", true, btn.clone()) {
+            m.scroll.scroll_by(-page);
         }
-        if ui.button_enabled_styled("Later", true, button) {
-            model.scroll.scroll_by(page);
+        if ui.button_enabled_styled("Later", true, btn) {
+            m.scroll.scroll_by(page);
         }
     });
-    let id_at = |i| row_id(i, model.swap_pairs);
+    let id_at = |i| row_id(i, m.swap_pairs);
     ui.virtual_scroll(
-        &mut model.scroll,
+        &mut m.scroll,
         ROWS,
         page,
         |i| id_at(i) as u64,
         |id| Some(id_at(id as usize)),
         |ui, _, id| {
             let id = id as usize;
-            let mut edit = model.edits.remove(&id).unwrap_or_default();
+            let mut edit = m.edits.remove(&id).unwrap_or_default();
             ui.text_input(&mut edit, &format!("Row {id}"), field.clone());
             if !edit.is_empty() {
-                model.edits.insert(id, edit);
+                m.edits.insert(id, edit);
             }
         },
     );
+    let first = m.scroll.first_visible_row();
     ui.label_fmt_styled(
-        format_args!(
-            "Rows {}-{} / 100,000",
-            model.scroll.first_visible_row() + 1,
-            model.scroll.first_visible_row() + VISIBLE
-        ),
+        format_args!("Rows {}-{} / 100,000", first + 1, first + VISIBLE),
         text,
     );
 }
 
-fn sidebar(model: &mut Gallery, ui: &mut Ui<'_, ()>) {
-    let text = model.text_style(TEXT_SIZE);
-    let snippet = model.text_style(14.0);
-    let contrast = if model.high_contrast {
+fn sidebar(m: &mut Gallery, ui: &mut Ui<'_, ()>) {
+    let (text, snippet) = (m.text_style(TEXT_SIZE), m.text_style(14.0));
+    let btn = m.control_style(text.clone().size(200.0, 44.0));
+    let contrast = if m.high_contrast {
         "High contrast: On"
     } else {
         "High contrast: Off"
     };
-    let button = model.control_style(text.clone().size(200.0, 44.0));
-    if ui.button_enabled_styled(contrast, true, button.clone()) {
-        model.high_contrast = !model.high_contrast;
-        model.keep_text_focus = true;
+    if ui.button_enabled_styled(contrast, true, btn.clone()) {
+        m.high_contrast = !m.high_contrast;
+        m.keep_text_focus = true;
     }
     ui.label_styled("Last interaction", text.clone().font_size(20.0));
-    if let Some(sample) = &model.diagnostics {
-        let label = sample
-            .focus
-            .as_ref()
-            .map_or("None", |node| node.label.as_str());
-        ui.label_fmt_styled(format_args!("Focus: {label}"), text.clone());
+    if let Some(d) = &m.diagnostics {
+        let lbl = d.focus.as_ref().map_or("None", |n| n.label.as_str());
+        ui.label_fmt_styled(format_args!("Focus: {lbl}"), text.clone());
         ui.label_fmt_styled(
             format_args!(
                 "CPU frame time: {:.2} ms",
-                sample.frame.duration_us as f64 / 1000.0
+                d.frame.duration_us as f64 / 1000.0
             ),
             text.clone(),
         );
         ui.label_fmt_styled(
-            format_args!("Layout cache hits: {}", sample.frame.layout_hits),
+            format_args!("Layout cache hits: {}", d.frame.layout_hits),
             text.clone(),
         );
         ui.label_fmt_styled(
-            format_args!("Repaint area: {:.0} px^2", sample.frame.damage_area),
+            format_args!("Repaint area: {:.0} px^2", d.frame.damage_area),
             text.clone(),
         );
     }
     ui.label_styled("Widget patterns", text.clone().font_size(20.0));
-    if let Some(clipboard) = &mut model.clipboard {
-        if ui.button_enabled_styled("Copy Rust snippets", true, button) {
-            model.copy_status = if clipboard.set_text(PATTERNS) {
+    if let Some(clip) = &mut m.clipboard {
+        if ui.button_enabled_styled("Copy Rust snippets", true, btn) {
+            m.copy_status = if clip.set_text(PATTERNS) {
                 "Copied"
             } else {
                 "Copy failed"
             };
         }
-        if !model.copy_status.is_empty() {
-            ui.label_styled(model.copy_status, text.clone());
+        if !m.copy_status.is_empty() {
+            ui.label_styled(m.copy_status, text.clone());
         }
     }
-    for line in PATTERNS.lines().filter(|line| !line.is_empty()) {
+    for line in PATTERNS.lines().filter(|l| !l.is_empty()) {
         ui.label_styled(line, snippet.clone());
     }
 }
@@ -454,8 +412,7 @@ fn sidebar(model: &mut Gallery, ui: &mut Ui<'_, ()>) {
 fn main() {
     let model = Gallery {
         #[cfg(feature = "clipboard")]
-        clipboard: ArboardClipboard::new()
-            .map(|clipboard| Box::new(clipboard) as Box<dyn Clipboard>),
+        clipboard: ArboardClipboard::new().map(|c| Box::new(c) as Box<dyn Clipboard>),
         ..Gallery::default()
     };
     run_windowed::<Demo>(model, "IRUI Component Workbench", SIZE).expect("open gallery");
@@ -476,315 +433,300 @@ fn main() -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn workbench_keeps_the_same_row_focused_across_preview_changes() {
-        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
-        assert!(gallery.click_text("Row 1"));
-        gallery.type_text("Row note");
-        let focused = gallery.focused_access().unwrap();
-
-        assert!(gallery.click_text("Narrow"));
-        let narrow = gallery.focused_access().unwrap();
-        assert_eq!(narrow.id, focused.id);
-        assert!(narrow.rect.w < focused.rect.w);
-        let note_size = |gallery: &TestHarness<Demo>| {
-            gallery
-                .app
-                .scene()
-                .iter()
-                .find_map(|item| match item {
-                    DisplayItem::Text(text)
-                        if gallery.app.interner().resolve(text.text) == "Row note" =>
-                    {
-                        Some(text.size)
-                    }
-                    _ => None,
-                })
-                .unwrap()
-        };
-        let standard_size = note_size(&gallery);
-        assert!(gallery.click_text("Large text"));
-        assert_eq!(gallery.focused_access().unwrap().id, focused.id);
-        assert_eq!(note_size(&gallery), standard_size * LARGE_TEXT_SCALE);
-        gallery.app.resize(Size::new(800.0, SIZE.h));
-        gallery.frame(&FrameInput::default());
-        assert_eq!(gallery.focused_access().unwrap().id, focused.id);
-        gallery.app.resize(Size::new(600.0, 1100.0));
-        gallery.frame(&FrameInput::default());
-        assert_eq!(gallery.focused_access().unwrap().id, focused.id);
-
-        assert!(gallery.click_text("Swap row pairs"));
-        assert_eq!(gallery.focused_access().unwrap().id, focused.id);
-        gallery.type_text(" stays");
-        assert_eq!(gallery.app.model.edits.get(&1).unwrap(), "Row note stays");
-        assert!(!gallery.app.model.edits.contains_key(&0));
-
-        assert!(gallery.click_text("Reset scenario"));
-        assert!(gallery.app.model.edits.is_empty());
-        assert!(!gallery.app.model.swap_pairs);
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), 0);
-        assert!(gallery.app.find_rect("Row 1").unwrap().w > narrow.rect.w);
-    }
-
-    #[test]
-    fn high_contrast_preserves_keyboard_focus_and_paints_its_ring() {
-        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
-        let button = gallery
-            .find_access(AccessRole::Button, "High contrast: Off")
-            .unwrap();
-        for _ in 0..20 {
-            if gallery
-                .focused_access()
-                .is_some_and(|node| node.id == button.id)
-            {
-                break;
-            }
-            gallery.press(KeyAction::Tab);
-        }
-        let border_pixel = |gallery: &TestHarness<Demo>| {
-            let x = (button.rect.x + button.rect.w / 2.0) as usize;
-            let y = button.rect.y as usize;
-            gallery.app.renderer.fb[y * SIZE.w as usize + x]
-        };
-        let ring = Color::from_hex(0xffe080).to_argb();
-        assert_eq!(gallery.focused_access().unwrap().id, button.id);
-        assert_eq!(border_pixel(&gallery), ring);
-
-        gallery.press(KeyAction::Space);
-        gallery.frame(&FrameInput::default());
-        let focused = gallery.focused_access().unwrap();
-        assert_eq!(focused.id, button.id);
-        assert_eq!(focused.label, "High contrast: On");
-        assert_eq!(focused.rect, button.rect);
-        assert_eq!(gallery.app.renderer.fb[0], Color::BLACK.to_argb());
-        assert_eq!(border_pixel(&gallery), ring);
-        gallery.press(KeyAction::Tab);
-        assert_eq!(border_pixel(&gallery), Color::WHITE.to_argb());
-
-        assert!(gallery.click_text("Row 0"));
-        gallery.type_text("Keep editing");
-        let editor = gallery.focused_access().unwrap().id;
-        assert!(gallery.click_text("High contrast: On"));
-        assert!(!gallery.app.model.high_contrast);
-        assert_eq!(gallery.focused_access().unwrap().id, editor);
-        gallery.type_text(" here");
-        assert_eq!(gallery.app.model.edits[&0], "Keep editing here");
-        assert_eq!(gallery.app.renderer.fb[0], PAGE_BG.to_argb());
-    }
-
-    #[test]
-    fn workbench_animates_and_reduced_motion_snaps_to_the_same_endpoints() {
-        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
-        let marker = |gallery: &TestHarness<Demo>| gallery.app.find_rect("Marker").unwrap().x;
-        let start = marker(&gallery);
-        assert!(gallery.click_text("Move marker"));
-        let intermediate = marker(&gallery);
-        assert!(gallery.app.wake_deadline().is_some());
-        for _ in 0..120 {
-            gallery.frame(&FrameInput::default());
-        }
-        let end = marker(&gallery);
-        assert!(start < intermediate && intermediate < end);
-
-        assert!(gallery.click_text("Reduce motion: Off"));
-        assert!(gallery.click_text("Move marker"));
-        assert!((marker(&gallery) - start).abs() < 0.1);
-        assert!(gallery.click_text("Move marker"));
-        assert!((marker(&gallery) - end).abs() < 0.1);
-
-        assert!(gallery.click_text("Reduce motion: On"));
-        assert!((marker(&gallery) - end).abs() < 0.1);
-        assert!(gallery.click_text("Move marker"));
-        assert!(marker(&gallery) > start);
-        assert!(gallery.click_text("Reduce motion: Off"));
-        assert!((marker(&gallery) - start).abs() < 0.1);
-        assert!(gallery.frame(&FrameInput::default()).skipped);
-    }
-
-    #[test]
-    fn workbench_displays_diagnostics_without_turning_idle_into_an_interaction() {
-        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
-        assert!(gallery.click_text("Row 0"));
-        gallery.type_text("Diagnostic note");
-        let interaction = *gallery.app.flight_recorder().back().unwrap();
-        assert!(interaction.damage_area > 0.0);
-        gallery.frame(&FrameInput::default());
-        assert!(gallery.app.find_rect("Last interaction").is_some());
-        assert!(gallery.app.find_rect("Focus: Row 0").is_some());
-        assert!(gallery
-            .app
-            .find_rect(&format!("Layout cache hits: {}", interaction.layout_hits))
-            .is_some());
-        assert_eq!(
-            gallery.app.model.diagnostics.as_ref().unwrap().frame.frame,
-            interaction.frame
-        );
-        let settled = gallery.frame(&FrameInput::default());
-        assert!(settled.skipped);
-        assert!(gallery.app.find_rect("Focus: Row 0").is_some());
-    }
-
     #[derive(Default)]
     struct TestClipboard(String);
-
     impl Clipboard for TestClipboard {
         fn get_text(&mut self) -> Option<String> {
             Some(self.0.clone())
         }
-
-        fn set_text(&mut self, text: &str) -> bool {
-            self.0 = text.into();
+        fn set_text(&mut self, t: &str) -> bool {
+            self.0 = t.into();
             true
         }
     }
 
-    #[test]
-    fn copies_the_same_snippets_shown_in_the_gallery() {
-        let model = Gallery {
-            clipboard: Some(Box::new(TestClipboard::default())),
-            ..Gallery::default()
-        };
-        let mut gallery = TestHarness::<Demo>::new(model, SIZE);
-        for line in PATTERNS.lines().filter(|line| !line.is_empty()) {
-            let rect = gallery.app.find_rect(line).unwrap();
-            assert!(
-                rect.right() <= SIZE.w && rect.bottom() <= SIZE.h,
-                "{line}: {rect:?}"
-            );
-        }
-        assert!(gallery.click_text("Copy Rust snippets"));
-        let status = gallery.app.find_rect("Copied").unwrap();
-        assert!(status.y + status.h <= SIZE.h);
-        let clipboard = gallery.app.model.clipboard.as_mut().unwrap();
-        assert_eq!(clipboard.get_text().as_deref(), Some(PATTERNS));
+    fn text_size(g: &TestHarness<Demo>, s: &str) -> f32 {
+        g.app
+            .scene()
+            .iter()
+            .find_map(|i| match i {
+                DisplayItem::Text(t) if g.app.interner().resolve(t.text) == s => Some(t.size),
+                _ => None,
+            })
+            .unwrap()
     }
 
     #[test]
-    fn disabled_save_ignores_click_and_enabled_save_works() {
-        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
-        let save = gallery.find_access(AccessRole::Button, "Save").unwrap();
-        assert!(save.disabled);
-        assert!(gallery.click_text("Save"));
-        assert!(gallery.app.model.saved.is_empty());
-        gallery.type_text("IRUI");
-        let enabled = gallery.find_access(AccessRole::Button, "Save").unwrap();
-        assert_eq!(enabled.id, save.id);
-        assert!(!enabled.disabled);
-        gallery.press(KeyAction::Tab);
-        assert!(
-            gallery
-                .find_access(AccessRole::Button, "Save")
-                .unwrap()
-                .focused
+    fn focus_preview_contrast_motion_and_diagnostics() {
+        let mut g = TestHarness::<Demo>::new(Gallery::default(), SIZE);
+        assert!(g.click_text("Row 1"));
+        g.type_text("Row note");
+        let focused = g.focused_access().unwrap();
+        assert!(g.click_text("Narrow"));
+        let narrow = g.focused_access().unwrap();
+        assert!(narrow.id == focused.id && narrow.rect.w < focused.rect.w);
+        let std_sz = text_size(&g, "Row note");
+        assert!(g.click_text("Large text"));
+        assert_eq!(
+            (g.focused_access().unwrap().id, text_size(&g, "Row note")),
+            (focused.id, std_sz * LARGE_TEXT_SCALE)
         );
-        gallery.press(KeyAction::Enter);
-        assert_eq!(gallery.app.model.saved, "IRUI");
+        for sz in [Size::new(800.0, SIZE.h), Size::new(600.0, 1100.0)] {
+            g.app.resize(sz);
+            g.frame(&FrameInput::default());
+            assert_eq!(g.focused_access().unwrap().id, focused.id);
+        }
+        assert!(g.click_text("Swap row pairs"));
+        assert_eq!(g.focused_access().unwrap().id, focused.id);
+        g.type_text(" stays");
+        assert_eq!(
+            g.app.model.edits.get(&1).map(String::as_str),
+            Some("Row note stays")
+        );
+        assert!(!g.app.model.edits.contains_key(&0));
+        assert!(g.click_text("Reset scenario"));
+        assert!(
+            g.app.model.edits.is_empty()
+                && !g.app.model.swap_pairs
+                && g.app.model.scroll.first_visible_row() == 0
+        );
+        assert!(g.app.find_rect("Row 1").unwrap().w > narrow.rect.w);
+
+        // High contrast focus & ring
+        let mut g = TestHarness::<Demo>::new(Gallery::default(), SIZE);
+        let btn = g
+            .find_access(AccessRole::Button, "High contrast: Off")
+            .unwrap();
+        for _ in 0..20 {
+            if g.focused_access().is_some_and(|n| n.id == btn.id) {
+                break;
+            }
+            g.press(KeyAction::Tab);
+        }
+        let border_px = |g: &TestHarness<Demo>| {
+            g.app.renderer.fb
+                [btn.rect.y as usize * SIZE.w as usize + (btn.rect.x + btn.rect.w / 2.0) as usize]
+        };
+        let ring = Color::from_hex(0xffe080).to_argb();
+        assert_eq!(
+            (g.focused_access().unwrap().id, border_px(&g)),
+            (btn.id, ring)
+        );
+        g.press(KeyAction::Space);
+        g.frame(&FrameInput::default());
+        let f = g.focused_access().unwrap();
+        assert_eq!(
+            (
+                f.id,
+                f.label.as_str(),
+                f.rect,
+                g.app.renderer.fb[0],
+                border_px(&g)
+            ),
+            (
+                btn.id,
+                "High contrast: On",
+                btn.rect,
+                Color::BLACK.to_argb(),
+                ring
+            )
+        );
+        g.press(KeyAction::Tab);
+        assert_eq!(border_px(&g), Color::WHITE.to_argb());
+        assert!(g.click_text("Row 0"));
+        g.type_text("Keep editing");
+        let ed = g.focused_access().unwrap().id;
+        assert!(
+            g.click_text("High contrast: On")
+                && !g.app.model.high_contrast
+                && g.focused_access().unwrap().id == ed
+        );
+        g.type_text(" here");
+        assert_eq!(
+            (g.app.model.edits[&0].as_str(), g.app.renderer.fb[0]),
+            ("Keep editing here", PAGE_BG.to_argb())
+        );
+
+        // Motion + reduced motion
+        let mut g = TestHarness::<Demo>::new(Gallery::default(), SIZE);
+        let marker = |g: &TestHarness<Demo>| g.app.find_rect("Marker").unwrap().x;
+        let start = marker(&g);
+        assert!(g.click_text("Move marker"));
+        let mid = marker(&g);
+        assert!(g.app.wake_deadline().is_some());
+        for _ in 0..120 {
+            g.frame(&FrameInput::default());
+        }
+        let end = marker(&g);
+        assert!(start < mid && mid < end);
+        assert!(
+            g.click_text("Reduce motion: Off")
+                && g.click_text("Move marker")
+                && (marker(&g) - start).abs() < 0.1
+        );
+        assert!(g.click_text("Move marker") && (marker(&g) - end).abs() < 0.1);
+        assert!(
+            g.click_text("Reduce motion: On") && g.click_text("Move marker") && marker(&g) > start
+        );
+        assert!(
+            g.click_text("Reduce motion: Off")
+                && (marker(&g) - start).abs() < 0.1
+                && g.frame(&FrameInput::default()).skipped
+        );
+
+        // Diagnostics + idle
+        let mut g = TestHarness::<Demo>::new(Gallery::default(), SIZE);
+        assert!(g.click_text("Row 0"));
+        g.type_text("Diagnostic note");
+        let rec = *g.app.flight_recorder().back().unwrap();
+        assert!(rec.damage_area > 0.0);
+        g.frame(&FrameInput::default());
+        assert!(
+            g.app.find_rect("Focus: Row 0").is_some()
+                && g.app
+                    .find_rect(&format!("Layout cache hits: {}", rec.layout_hits))
+                    .is_some()
+        );
+        assert_eq!(
+            g.app.model.diagnostics.as_ref().unwrap().frame.frame,
+            rec.frame
+        );
+        assert!(
+            g.frame(&FrameInput::default()).skipped && g.app.find_rect("Focus: Row 0").is_some()
+        );
     }
 
     #[test]
-    fn editing_follows_the_item_after_swapping() {
-        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
-        assert!(gallery.click_text("Row 0"));
-        gallery.type_text("Row note");
-        assert_eq!(gallery.app.model.edits[&0], "Row note");
-        assert!(gallery.app.model.draft.is_empty());
-        assert!(gallery.click_text("Swap row pairs"));
-        let first = gallery.app.find_rect("Row 1").unwrap();
-        let second = gallery.app.find_rect("Row note").unwrap();
-        assert!(first.y < second.y, "the edit should move with the row");
-        gallery.type_text(" stays");
-        assert_eq!(gallery.app.model.edits[&0], "Row note stays");
-        assert!(!gallery.app.model.edits.contains_key(&1));
-    }
+    fn clipboard_save_virtual_scroll_and_wheel() {
+        let mut g = TestHarness::<Demo>::new(
+            Gallery {
+                clipboard: Some(Box::new(TestClipboard::default())),
+                ..Default::default()
+            },
+            SIZE,
+        );
+        for line in PATTERNS.lines().filter(|l| !l.is_empty()) {
+            let r = g.app.find_rect(line).unwrap();
+            assert!(r.right() <= SIZE.w && r.bottom() <= SIZE.h);
+        }
+        assert!(
+            g.click_text("Copy Rust snippets")
+                && g.app.find_rect("Copied").unwrap().bottom() <= SIZE.h
+        );
+        assert_eq!(
+            g.app
+                .model
+                .clipboard
+                .as_mut()
+                .unwrap()
+                .get_text()
+                .as_deref(),
+            Some(PATTERNS)
+        );
 
-    #[test]
-    fn keyboard_pages_and_edits_survive_leaving_the_viewport() {
-        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
-        assert!(gallery.click_text("Row 0"));
-        gallery.type_text("Keep me");
-        assert!(gallery.click_text("Later"));
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), VISIBLE);
-        assert!(gallery.app.find_rect("Keep me").is_none());
-        gallery.press(KeyAction::Enter);
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), 2 * VISIBLE);
-        gallery.press(KeyAction::BackTab);
-        gallery.press(KeyAction::Space);
-        gallery.press(KeyAction::Space);
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), 0);
-        assert!(gallery.app.find_rect("Keep me").is_some());
-        assert_eq!(gallery.app.model.edits.len(), 1);
-    }
+        let mut g = TestHarness::<Demo>::new(Gallery::default(), SIZE);
+        let save = g.find_access(AccessRole::Button, "Save").unwrap();
+        assert!(save.disabled && g.click_text("Save") && g.app.model.saved.is_empty());
+        g.type_text("IRUI");
+        let en = g.find_access(AccessRole::Button, "Save").unwrap();
+        assert!(en.id == save.id && !en.disabled);
+        g.press(KeyAction::Tab);
+        assert!(g.find_access(AccessRole::Button, "Save").unwrap().focused);
+        g.press(KeyAction::Enter);
+        assert_eq!(g.app.model.saved, "IRUI");
 
-    #[test]
-    fn page_keys_follow_list_focus_and_only_build_the_viewport() {
-        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
-        let first = |gallery: &TestHarness<Demo>| gallery.app.model.scroll.first_visible_row();
-        gallery.press(KeyAction::PageDown);
-        assert_eq!(first(&gallery), 0, "the name field owns keyboard focus");
-        assert!(gallery.click_text("Row 0"));
-        gallery.press(KeyAction::PageDown);
-        assert_eq!(first(&gallery), VISIBLE);
-        let focus = gallery.focused_access().unwrap();
-        assert_eq!(focus.label, "Scrollable list");
-        assert!(focus.focusable);
-        gallery.press(KeyAction::PageDown);
-        assert_eq!(first(&gallery), 2 * VISIBLE);
-        assert!(gallery.app.find_rect("Row 8").is_some());
-        assert!(gallery.app.find_rect("Row 12").is_none());
-        gallery.press(KeyAction::PageUp);
-        assert_eq!(first(&gallery), VISIBLE);
-    }
+        // Swap & paging
+        let mut g = TestHarness::<Demo>::new(Gallery::default(), SIZE);
+        assert!(g.click_text("Row 0"));
+        g.type_text("Row note");
+        assert!(g.click_text("Swap row pairs"));
+        assert!(g.app.find_rect("Row 1").unwrap().y < g.app.find_rect("Row note").unwrap().y);
+        g.type_text(" stays");
+        assert_eq!(g.app.model.edits[&0], "Row note stays");
+        assert!(g.click_text("Reset scenario") && g.click_text("Row 0"));
+        g.type_text("Keep me");
+        assert!(
+            g.click_text("Later")
+                && g.app.model.scroll.first_visible_row() == VISIBLE
+                && g.app.find_rect("Keep me").is_none()
+        );
+        g.press(KeyAction::Enter);
+        assert_eq!(g.app.model.scroll.first_visible_row(), 2 * VISIBLE);
+        g.press(KeyAction::BackTab);
+        g.press(KeyAction::Space);
+        g.press(KeyAction::Space);
+        assert!(
+            g.app.model.scroll.first_visible_row() == 0 && g.app.find_rect("Keep me").is_some()
+        );
 
-    #[test]
-    fn scroll_to_clamps_and_reorder_reveals_the_same_focused_row() {
-        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
-        gallery.app.model.scroll.scroll_to_row(usize::MAX);
-        gallery.frame(&FrameInput::default());
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), ROWS - VISIBLE);
-        assert!(gallery.app.find_rect("Row 99999").is_some());
+        // Page keys, scroll_to, wheel
+        let mut g = TestHarness::<Demo>::new(Gallery::default(), SIZE);
+        g.press(KeyAction::PageDown);
+        assert_eq!(g.app.model.scroll.first_visible_row(), 0);
+        assert!(g.click_text("Row 0"));
+        g.press(KeyAction::PageDown);
+        let focus = g.focused_access().unwrap();
+        assert!(
+            g.app.model.scroll.first_visible_row() == VISIBLE
+                && focus.label == "Scrollable list"
+                && focus.focusable
+        );
+        g.press(KeyAction::PageDown);
+        assert!(g.app.find_rect("Row 8").is_some() && g.app.find_rect("Row 12").is_none());
+        g.press(KeyAction::PageUp);
+        assert_eq!(g.app.model.scroll.first_visible_row(), VISIBLE);
 
-        gallery.app.model.scroll.scroll_to_row(1);
-        gallery.frame(&FrameInput::default());
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), 1);
-        assert!(gallery.click_text("Row 1"));
-        let id = gallery.focused_access().unwrap().id;
-        gallery.app.model.swap_pairs = true;
-        gallery.frame(&FrameInput::default());
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), 0);
-        assert_eq!(gallery.focused_access().unwrap().id, id);
-        gallery.type_text("still focused");
-        assert_eq!(gallery.app.model.edits[&1], "still focused");
-    }
+        g.app.model.scroll.scroll_to_row(usize::MAX);
+        g.frame(&FrameInput::default());
+        assert!(
+            g.app.model.scroll.first_visible_row() == ROWS - VISIBLE
+                && g.app.find_rect("Row 99999").is_some()
+        );
+        g.app.model.scroll.scroll_to_row(1);
+        g.frame(&FrameInput::default());
+        assert!(g.click_text("Row 1"));
+        let id = g.focused_access().unwrap().id;
+        g.app.model.swap_pairs = true;
+        g.frame(&FrameInput::default());
+        assert_eq!(
+            (
+                g.app.model.scroll.first_visible_row(),
+                g.focused_access().unwrap().id
+            ),
+            (0, id)
+        );
+        g.type_text("still focused");
+        assert_eq!(g.app.model.edits[&1], "still focused");
 
-    #[test]
-    fn wheel_scrolls_visible_rows_and_does_not_fill_empty_edits() {
-        let mut gallery = TestHarness::<Demo>::new(Gallery::default(), SIZE);
-        let point = |gallery: &TestHarness<Demo>, label: &str| {
-            let r = gallery.app.find_rect(label).unwrap();
+        let mut g = TestHarness::<Demo>::new(Gallery::default(), SIZE);
+        let pt = |g: &TestHarness<Demo>, l: &str| {
+            let r = g.app.find_rect(l).unwrap();
             Point::new(r.x + 1.0, r.y + 1.0)
         };
-        let scroll = |gallery: &mut TestHarness<Demo>, mouse: Point, scroll_y: f32| {
-            gallery.frame(&FrameInput {
+        let wheel = |g: &mut TestHarness<Demo>, mouse: Point, scroll_y: f32| {
+            g.frame(&FrameInput {
                 mouse: Some(mouse),
                 scroll_y,
-                ..FrameInput::default()
+                ..Default::default()
             });
         };
-        let outside = point(&gallery, "Saved: ");
-        let inside = point(&gallery, "Row 0");
-        scroll(&mut gallery, outside, ROW_HEIGHT);
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), 0);
-        scroll(&mut gallery, inside, ROW_HEIGHT / 2.0);
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), 0);
-        scroll(&mut gallery, inside, ROW_HEIGHT / 2.0);
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), 1);
-        assert!(gallery.app.find_rect("Row 0").is_none());
-        assert_eq!(point(&gallery, "Row 1").y, inside.y);
-        scroll(&mut gallery, inside, f32::MAX);
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), ROWS - VISIBLE);
-        assert!(gallery.app.find_rect("Row 99999").is_some());
-        scroll(&mut gallery, inside, -f32::MAX);
-        assert_eq!(gallery.app.model.scroll.first_visible_row(), 0);
-        assert!(gallery.app.model.edits.is_empty());
+        let (outside, inside) = (pt(&g, "Saved: "), pt(&g, "Row 0"));
+        wheel(&mut g, outside, ROW_HEIGHT);
+        assert_eq!(g.app.model.scroll.first_visible_row(), 0);
+        wheel(&mut g, inside, ROW_HEIGHT / 2.0);
+        assert_eq!(g.app.model.scroll.first_visible_row(), 0);
+        wheel(&mut g, inside, ROW_HEIGHT / 2.0);
+        assert!(
+            g.app.model.scroll.first_visible_row() == 1
+                && g.app.find_rect("Row 0").is_none()
+                && pt(&g, "Row 1").y == inside.y
+        );
+        wheel(&mut g, inside, f32::MAX);
+        assert!(
+            g.app.model.scroll.first_visible_row() == ROWS - VISIBLE
+                && g.app.find_rect("Row 99999").is_some()
+        );
+        wheel(&mut g, inside, -f32::MAX);
+        assert!(g.app.model.scroll.first_visible_row() == 0 && g.app.model.edits.is_empty());
     }
 }

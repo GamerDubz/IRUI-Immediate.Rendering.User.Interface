@@ -1,30 +1,24 @@
 //! # irui-backend-os — IRUI Layer 4, native OS projector
 //!
-//! The platform-neutral [`Projector`] compares arena snapshots and forwards
-//! changes to a [`NativeHost`]. The Win32 host (feature `windows`), the
-//! AppKit host (feature `appkit`), the GTK4 host (feature `gtk`), and the
-//! UIKit host (feature `uikit`) project controls and expose native events
-//! for the application to consume.
+//! Platform-neutral [`Projector`] diffs arena snapshots onto a [`NativeHost`]
+//! (Win32, AppKit, GTK4, or UIKit).
 
-// Every unsafe block in the native hosts states why it is sound. Tests drive
-// the same FFI directly and are exempt.
 #![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
 
-use irui_core::core::NodeId;
-use irui_core::tree::NodeSnapshot;
-use std::collections::BTreeMap;
+use irui_core::core::{FastMap, NodeId, Rect};
+use irui_core::tree::{Kind, NodeSnapshot};
+use std::collections::{BTreeMap, VecDeque};
 
-/// A native widget surface the projector can mutate. Called ONLY
-/// for nodes the snapshot diff touched (changed properties only):
-/// `upsert` creates or fully updates one widget's text/rect/value,
-/// `remove` destroys it.
+#[allow(dead_code)]
+pub(crate) const MAX_PENDING: usize = 64;
+
+/// A native widget surface the projector can mutate for changed nodes only.
 pub trait NativeHost {
     fn upsert(&mut self, node: &NodeSnapshot);
     fn remove(&mut self, id: NodeId);
 }
 
-/// Snapshot-diffing projector over any [`NativeHost`]. Holds the
-/// consumer-side mirror state and forwards only diffs to the host.
+/// Snapshot-diffing projector over any [`NativeHost`].
 pub struct Projector<H: NativeHost> {
     host: H,
     state: BTreeMap<NodeId, NodeSnapshot>,
@@ -37,147 +31,270 @@ impl<H: NativeHost> Projector<H> {
             state: BTreeMap::new(),
         }
     }
-
     pub fn host(&mut self) -> &mut H {
         &mut self.host
     }
-
     pub fn state(&self) -> &BTreeMap<NodeId, NodeSnapshot> {
         &self.state
     }
 
-    /// Project a new arena snapshot onto the host. Native controls repaint
-    /// themselves, so there is no need to build a damage list.
     pub fn apply_snapshot(&mut self, snapshot: &[NodeSnapshot]) {
-        let current: BTreeMap<_, _> = snapshot.iter().map(|node| (node.id, node)).collect();
-        let removals: Vec<_> = self
+        let cur: BTreeMap<_, _> = snapshot.iter().map(|n| (n.id, n)).collect();
+        let rem: Vec<_> = self
             .state
             .keys()
             .copied()
-            .filter(|id| !current.contains_key(id))
+            .filter(|id| !cur.contains_key(id))
             .collect();
-        for id in &removals {
-            self.host.remove(*id);
+        for &id in &rem {
+            self.host.remove(id);
+            self.state.remove(&id);
         }
-        let parent_origin = |parent: &NodeSnapshot| (parent.rect.x, parent.rect.y);
+        let orig = |n: &NodeSnapshot| (n.rect.x, n.rect.y);
         let mut changed = Vec::new();
         for node in snapshot {
-            let node_changed = self.state.get(&node.id) != Some(node);
-            let parent_moved = node.parent.is_some_and(|id| {
-                self.state.get(&id).map(parent_origin)
-                    != current.get(&id).map(|parent| parent_origin(parent))
-            });
-            if node_changed || parent_moved {
+            let dirty = self.state.get(&node.id) != Some(node);
+            let moved = node
+                .parent
+                .is_some_and(|p| self.state.get(&p).map(orig) != cur.get(&p).map(|n| orig(n)));
+            if dirty || moved {
                 self.host.upsert(node);
             }
-            if node_changed {
+            if dirty {
                 changed.push(node);
             }
         }
-        for id in removals {
-            self.state.remove(&id);
-        }
-        for node in changed {
-            self.state.insert(node.id, node.clone());
+        for n in changed {
+            self.state.insert(n.id, n.clone());
         }
     }
 }
 
-#[cfg(all(feature = "windows", target_os = "windows"))]
-pub mod windows_host;
+#[allow(dead_code)]
+#[derive(Debug)]
+pub(crate) struct Edit {
+    pub(crate) id: NodeId,
+    pub(crate) bound: bool,
+}
 
-#[cfg(any(
-    test,
-    all(feature = "appkit", target_os = "macos"),
-    all(feature = "uikit", any(target_os = "ios", target_os = "tvos")),
-))]
-mod apple_control_events;
+/// Shared native control event & menu bookkeeping across OS hosts.
+#[allow(dead_code)]
+#[derive(Debug, Default)]
+pub(crate) struct ControlEvents {
+    buttons: FastMap<usize, NodeId>,
+    pending: VecDeque<NodeId>,
+    pub(crate) edits: FastMap<usize, Edit>,
+    changed: VecDeque<NodeId>,
+    sliders: FastMap<usize, NodeId>,
+    slider_changed: VecDeque<NodeId>,
+    pub(crate) menu_ids: Vec<u16>,
+    pub(crate) menu_actions: FastMap<usize, u16>,
+    pub(crate) menu_pending: VecDeque<u16>,
+    pub(crate) menu_installed: bool,
+}
+
+#[allow(dead_code)]
+impl ControlEvents {
+    pub(crate) fn register(&mut self, key: usize, kind: Kind, id: NodeId) {
+        match kind {
+            Kind::Button | Kind::Checkbox => {
+                self.buttons.insert(key, id);
+            }
+            Kind::TextInput => {
+                self.edits.insert(key, Edit { id, bound: false });
+            }
+            Kind::Slider => {
+                self.sliders.insert(key, id);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn remove(&mut self, key: usize, id: NodeId) {
+        self.buttons.remove(&key);
+        self.edits.remove(&key);
+        self.sliders.remove(&key);
+        self.pending.retain(|&x| x != id);
+        self.changed.retain(|&x| x != id);
+        self.slider_changed.retain(|&x| x != id);
+    }
+
+    pub(crate) fn click(&mut self, key: usize) {
+        if let Some(&id) = self.buttons.get(&key) {
+            if self.pending.len() < MAX_PENDING {
+                self.pending.push_back(id);
+            }
+        }
+    }
+
+    pub(crate) fn is_bound_edit(&self, key: usize) -> bool {
+        self.edits.get(&key).is_some_and(|e| e.bound)
+    }
+
+    pub(crate) fn bind_edit(&mut self, key: usize, id: NodeId) {
+        if let Some(e) = self.edits.get_mut(&key) {
+            e.bound = true;
+            self.changed.retain(|&x| x != id);
+        }
+    }
+
+    pub(crate) fn text_edited(&mut self, key: usize) {
+        if let Some(e) = self.edits.get(&key) {
+            if e.bound && !self.changed.contains(&e.id) {
+                self.changed.push_back(e.id);
+            }
+        }
+    }
+
+    pub(crate) fn slider_moved(&mut self, key: usize) {
+        if let Some(&id) = self.sliders.get(&key) {
+            if !self.slider_changed.contains(&id) {
+                self.slider_changed.push_back(id);
+            }
+        }
+    }
+
+    pub(crate) fn push_menu_id(&mut self, id: u16) {
+        if self.menu_pending.len() < MAX_PENDING && self.menu_ids.contains(&id) {
+            self.menu_pending.push_back(id);
+        }
+    }
+
+    pub(crate) fn next_click(&mut self) -> Option<NodeId> {
+        self.pending.pop_front()
+    }
+    pub(crate) fn next_edit(&mut self) -> Option<NodeId> {
+        self.changed.pop_front()
+    }
+    pub(crate) fn next_slider(&mut self) -> Option<NodeId> {
+        self.slider_changed.pop_front()
+    }
+    pub(crate) fn next_menu(&mut self) -> Option<u16> {
+        self.menu_pending.pop_front()
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn validate_menu(title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
+    let ok = |s: &str| !s.is_empty() && !s.contains('\0');
+    if !ok(title) || commands.is_empty() || commands.len() > MAX_PENDING {
+        return Err("expected a menu title and 1–64 commands".into());
+    }
+    for (i, &(id, label)) in commands.iter().enumerate() {
+        if id == 0 || !ok(label) || commands[..i].iter().any(|&(p, _)| p == id) {
+            return Err("menu commands require distinct nonzero IDs and valid labels".into());
+        }
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub(crate) fn relative_rect(origins: &FastMap<NodeId, (f32, f32)>, node: &NodeSnapshot) -> Rect {
+    let (x, y) = node
+        .parent
+        .and_then(|id| origins.get(&id))
+        .copied()
+        .unwrap_or_default();
+    Rect::new(node.rect.x - x, node.rect.y - y, node.rect.w, node.rect.h)
+}
+
+#[cfg(test)]
+pub(crate) fn test_snap(
+    id: u64,
+    parent: Option<u64>,
+    kind: Kind,
+    text: &str,
+    [x, y, w, h]: [f32; 4],
+) -> NodeSnapshot {
+    NodeSnapshot {
+        id,
+        parent,
+        sibling_index: 0,
+        kind,
+        text: text.into(),
+        rect: Rect::new(x, y, w, h),
+        style: irui_core::core::Style::default(),
+        value: 0.0,
+        checked: false,
+    }
+}
 
 #[cfg(all(feature = "appkit", target_os = "macos"))]
 pub mod apple_host;
-
 #[cfg(all(feature = "gtk", target_os = "linux"))]
 pub mod gtk_host;
-
 #[cfg(all(feature = "uikit", any(target_os = "ios", target_os = "tvos")))]
 pub mod uikit_host;
+#[cfg(all(feature = "windows", target_os = "windows"))]
+pub mod windows_host;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use irui_core::core::{Rect, Style};
-    use irui_core::tree::Kind;
 
     #[derive(Default)]
-    struct RecordingHost {
-        calls: Vec<String>,
-    }
-    impl NativeHost for RecordingHost {
-        fn upsert(&mut self, node: &NodeSnapshot) {
-            self.calls.push(format!("upsert:{}:{}", node.id, node.text));
+    struct Rec(Vec<String>);
+    impl NativeHost for Rec {
+        fn upsert(&mut self, n: &NodeSnapshot) {
+            self.0.push(format!("upsert:{}:{}", n.id, n.text));
         }
         fn remove(&mut self, id: NodeId) {
-            self.calls.push(format!("remove:{id}"));
-        }
-    }
-
-    fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str) -> NodeSnapshot {
-        NodeSnapshot {
-            id,
-            parent,
-            sibling_index: 0,
-            kind,
-            text: text.to_owned(),
-            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
-            style: Style::default(),
-            value: 0.0,
-            checked: false,
+            self.0.push(format!("remove:{id}"));
         }
     }
 
     #[test]
-    fn moving_a_parent_repositions_its_child_at_the_same_absolute_origin() {
-        let mut projector = Projector::new(RecordingHost::default(), (200.0, 100.0));
-        let mut nodes = [
-            snap(1, None, Kind::Container, ""),
-            snap(2, Some(1), Kind::Label, "child"),
-        ];
-        projector.apply_snapshot(&nodes);
-        projector.host().calls.clear();
-        nodes[0].rect.x = 4.0;
-        projector.apply_snapshot(&nodes);
-        assert_eq!(projector.host().calls, ["upsert:1:", "upsert:2:child"]);
-    }
-
-    #[test]
-    fn projector_only_forwards_diffs() {
-        let root = snap(1, None, Kind::Container, "");
-        let label = snap(2, Some(1), Kind::Label, "hello");
-        let btn = snap(3, Some(1), Kind::Button, "ok");
-        let mut p = Projector::new(RecordingHost::default(), (300.0, 100.0));
-        p.apply_snapshot(&[root.clone(), label.clone(), btn.clone()]);
-        assert_eq!(
-            p.host().calls.len(),
-            3,
-            "initial: create all: {:?}",
-            p.host().calls
+    fn projector_events_and_menus() {
+        let s = |id, p, k, t| test_snap(id, p, k, t, [0.0, 0.0, 10.0, 10.0]);
+        let mut p = Projector::new(Rec::default(), (300.0, 100.0));
+        let (mut r, mut l, b) = (
+            s(1, None, Kind::Container, ""),
+            s(2, Some(1), Kind::Label, "hello"),
+            s(3, Some(1), Kind::Button, "ok"),
         );
-
-        p.host().calls.clear();
-        p.apply_snapshot(&[root.clone(), label.clone(), btn.clone()]);
-        assert!(p.host().calls.is_empty());
-
-        // One text change -> exactly one upsert, nothing else.
-        let mut label2 = label.clone();
-        label2.text = "changed".to_owned();
-        p.host().calls.clear();
-        p.apply_snapshot(&[root.clone(), label2, btn.clone()]);
-        assert_eq!(p.host().calls, vec!["upsert:2:changed"]);
-
-        // Removal -> exactly one remove.
-        p.host().calls.clear();
-        p.apply_snapshot(&[root, btn]);
-        assert_eq!(p.host().calls, vec!["remove:2"]);
+        p.apply_snapshot(&[r.clone(), l.clone(), b.clone()]);
+        assert_eq!(p.host().0.len(), 3);
+        p.host().0.clear();
+        p.apply_snapshot(&[r.clone(), l.clone(), b.clone()]);
+        assert!(p.host().0.is_empty());
+        r.rect.x = 4.0;
+        p.apply_snapshot(&[r.clone(), l.clone(), b.clone()]);
+        assert_eq!(p.host().0, ["upsert:1:", "upsert:2:hello", "upsert:3:ok"]);
+        l.text = "changed".into();
+        p.host().0.clear();
+        p.apply_snapshot(&[r.clone(), l, b.clone()]);
+        assert_eq!(p.host().0, ["upsert:2:changed"]);
+        p.host().0.clear();
+        p.apply_snapshot(&[r, b]);
         assert_eq!(p.state().len(), 2);
+        assert_eq!(p.host().0, ["remove:2"]);
+
+        let mut ev = ControlEvents::default();
+        ev.register(1, Kind::Checkbox, 1);
+        ev.click(1);
+        ev.remove(1, 1);
+        ev.click(1);
+        assert_eq!(ev.next_click(), None);
+
+        ev.register(2, Kind::TextInput, 2);
+        ev.text_edited(2);
+        assert_eq!(ev.next_edit(), None);
+        ev.bind_edit(2, 2);
+        ev.text_edited(2);
+        ev.text_edited(2);
+        assert_eq!(ev.next_edit(), Some(2));
+        ev.text_edited(2);
+        ev.bind_edit(2, 2);
+        assert_eq!(ev.next_edit(), None);
+
+        ev.register(3, Kind::Slider, 3);
+        ev.slider_moved(3);
+        ev.slider_moved(3);
+        assert_eq!([ev.next_slider(), ev.next_slider()], [Some(3), None]);
+
+        assert!(validate_menu("File", &[(7, "A"), (7, "B")]).is_err());
+        assert!(validate_menu("File", &[(0, "X")]).is_err());
+        assert!(validate_menu("File", &[(1, "a\0b")]).is_err());
+        assert!(validate_menu("File", &[(1, "Open")]).is_ok());
     }
 }

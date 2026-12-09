@@ -1,6 +1,4 @@
-//! Shaped-text CPU draw benchmark from PR #6.
-//! Run: cargo run --locked --release --features shaped-text --example bench_shaped_draw
-//! Compare the pixel sequence hashes using the same toolchain and fonts.
+//! Shaped-text CPU draw benchmark. Run: cargo run --locked --release --features shaped-text --example bench_shaped_draw
 use irui::{
     render::{CpuRenderer, DisplayItem, TextItem},
     tree::Damage,
@@ -19,17 +17,16 @@ const HEIGHT: u32 = (ROWS * ROW_HEIGHT) as u32;
 const FRAMES: usize = 120;
 
 fn measure(label: &str, changes_per_frame: usize) {
-    let mut interner = Interner::new();
+    let mut inr = Interner::new();
     let scenes: Vec<Vec<DisplayItem>> = (0..FRAMES)
-        .map(|frame| {
+        .map(|f| {
             (0..ROWS)
-                .map(|row| {
-                    let value = if row < changes_per_frame { frame } else { 0 };
+                .map(|r| {
+                    let v = if r < changes_per_frame { f } else { 0 };
                     DisplayItem::Text(TextItem {
-                        origin: Point::new(12.0, (row * ROW_HEIGHT + 3) as f32),
-                        text: interner.get_or_intern(&format!(
-                            "Expedition {row:02}  |  checkpoint {value:03}"
-                        )),
+                        origin: Point::new(12.0, (r * ROW_HEIGHT + 3) as f32),
+                        text: inr
+                            .get_or_intern(&format!("Expedition {r:02}  |  checkpoint {v:03}")),
                         size: 16.0,
                         color: Color::WHITE,
                     })
@@ -40,7 +37,7 @@ fn measure(label: &str, changes_per_frame: usize) {
     let full = Damage {
         rects: vec![Rect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32)],
     };
-    let damage = Damage {
+    let dmg = Damage {
         rects: vec![Rect::new(
             0.0,
             0.0,
@@ -48,25 +45,25 @@ fn measure(label: &str, changes_per_frame: usize) {
             (changes_per_frame * ROW_HEIGHT) as f32,
         )],
     };
-    let system = CosmicTextSystem::new();
-    let mut renderer = CpuRenderer::new(WIDTH, HEIGHT, Color::BLACK);
-    renderer.render_with_sys(&scenes[0], &interner, &full, Some(&system));
-    for scene in &scenes[..20] {
-        renderer.render_with_sys(scene, &interner, &damage, Some(&system));
+    let (sys, mut ren) = (
+        CosmicTextSystem::new(),
+        CpuRenderer::new(WIDTH, HEIGHT, Color::BLACK),
+    );
+    ren.render_with_sys(&scenes[0], &inr, &full, Some(&sys));
+    for s in &scenes[..20] {
+        ren.render_with_sys(s, &inr, &dmg, Some(&sys));
     }
-
-    let mut elapsed = Duration::ZERO;
-    let mut pixels = DefaultHasher::new();
-    for scene in &scenes {
-        let start = Instant::now();
-        renderer.render_with_sys(scene, &interner, &damage, Some(&system));
-        elapsed += start.elapsed();
-        renderer.fb.hash(&mut pixels);
+    let (mut el, mut px) = (Duration::ZERO, DefaultHasher::new());
+    for s in &scenes {
+        let t0 = Instant::now();
+        ren.render_with_sys(s, &inr, &dmg, Some(&sys));
+        el += t0.elapsed();
+        ren.fb.hash(&mut px);
     }
     println!(
         "{label}: {:.4} ms/draw ({FRAMES} draws), pixel sequence {:016x}",
-        elapsed.as_secs_f64() * 1000.0 / FRAMES as f64,
-        pixels.finish(),
+        el.as_secs_f64() * 1000.0 / FRAMES as f64,
+        px.finish()
     );
 }
 

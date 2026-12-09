@@ -17,17 +17,13 @@ enum Action {
     Save,
     Cancel,
 }
-
 struct Form;
-
 impl Program for Form {
     type Model = Vec<Action>;
     type Msg = Action;
-
-    fn update(model: &mut Self::Model, action: Action) {
-        model.push(action);
+    fn update(m: &mut Self::Model, a: Action) {
+        m.push(a);
     }
-
     fn view(_: &mut Self::Model, ui: &mut Ui<'_, Action>) {
         ui.button_msg("Save", Action::Save);
         ui.button_msg("Cancel", Action::Cancel);
@@ -37,58 +33,44 @@ impl Program for Form {
 #[test]
 fn native_click_and_space_trigger_their_own_frontend_actions_once() {
     let mut app = TestHarness::<Form>::new(Vec::new(), Size::new(320.0, 200.0));
-    let snapshot = app.app.arena_snapshot();
-    let button_id = |text| {
-        snapshot
-            .iter()
-            .find(|node| node.kind == Kind::Button && node.text == text)
-            .expect("frontend button")
+    let snap = app.app.arena_snapshot();
+    let find = |t| {
+        snap.iter()
+            .find(|n| n.kind == Kind::Button && n.text == t)
+            .unwrap()
             .id
     };
-    let (save, cancel) = (button_id("Save"), button_id("Cancel"));
+    let (save, cancel) = (find("Save"), find("Cancel"));
     assert_ne!(save, cancel);
-
-    let host = Win32Host::new("IRUI button bridge test", 320, 200).unwrap();
-    let mut projector = Projector::new(host, (320.0, 200.0));
-    projector.apply_snapshot(&snapshot);
-
-    // Use the native button's Space handler, then queue a programmatic
-    // click. Reverse UI order so a reordered queue cannot pass.
-    let cancel_hwnd = projector.host().hwnd_of(cancel).expect("Cancel HWND");
-    let save_hwnd = projector.host().hwnd_of(save).expect("Save HWND");
-    // Both live HWNDs belong to this test's UI thread. The messages
-    // exercise the controls, not the OS keyboard queue or Tab traversal.
+    let mut p = Projector::new(Win32Host::new("btn", 320, 200).unwrap(), (320.0, 200.0));
+    p.apply_snapshot(&snap);
+    let (ch, sh) = (
+        p.host().hwnd_of(cancel).unwrap(),
+        p.host().hwnd_of(save).unwrap(),
+    );
     unsafe {
-        let _ = SetFocus(Some(cancel_hwnd));
-        assert_eq!(GetFocus(), cancel_hwnd);
-        let space = Some(WPARAM(VK_SPACE.0.into()));
-        SendMessageW(cancel_hwnd, WM_KEYDOWN, space, Some(LPARAM(1)));
-        assert_eq!(projector.host().next_button_click(), None);
-        // Repeat count 1; previous and transition states set.
-        SendMessageW(
-            cancel_hwnd,
-            WM_KEYUP,
-            space,
-            Some(LPARAM(0xc000_0001u32 as isize)),
-        );
-        SendMessageW(save_hwnd, BM_CLICK, None, None);
+        let _ = SetFocus(Some(ch));
+        assert_eq!(GetFocus(), ch);
+        let sp = Some(WPARAM(VK_SPACE.0.into()));
+        SendMessageW(ch, WM_KEYDOWN, sp, Some(LPARAM(1)));
+        assert_eq!(p.host().next_button_click(), None);
+        SendMessageW(ch, WM_KEYUP, sp, Some(LPARAM(0xc000_0001u32 as isize)));
+        SendMessageW(sh, BM_CLICK, None, None);
     }
     assert!(app.app.model.is_empty());
-
-    for (id, expected) in [
+    for (id, exp) in [
         (cancel, &[Action::Cancel][..]),
         (save, &[Action::Cancel, Action::Save][..]),
     ] {
-        let activation = projector.host().next_button_click();
-        assert_eq!(activation, Some(id));
+        let act = p.host().next_button_click();
+        assert_eq!(act, Some(id));
         app.frame(&FrameInput {
-            access_click: activation,
-            ..FrameInput::default()
+            access_click: act,
+            ..Default::default()
         });
-        assert_eq!(app.app.model, expected);
+        assert_eq!(app.app.model, exp);
     }
-
-    assert_eq!(projector.host().next_button_click(), None);
+    assert_eq!(p.host().next_button_click(), None);
     app.frame(&FrameInput::default());
     assert_eq!(app.app.model, [Action::Cancel, Action::Save]);
 }

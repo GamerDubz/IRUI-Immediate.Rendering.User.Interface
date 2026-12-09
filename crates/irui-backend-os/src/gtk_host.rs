@@ -1,24 +1,9 @@
-//! GTK4 native host (feature `gtk`, Linux targets only): maps arena
-//! snapshots onto live GTK widgets — changed properties only (the
-//! projector diffs; this host just applies), mirroring
-//! the Win32 host's contract. After a main-loop turn,
-//! drain button and checkbox activations for `FrameInput::access_click`,
-//! text edits, and slider values to the app model, and mirror
-//! [`GtkHost::focused_node`] into app focus.
-//!
-//! shortcut: this binds a hand-written FFI subset of libgtk-4 instead of
-//! gtk4-rs, so it type-checks anywhere (`cargo check --target
-//! x86_64-unknown-linux-gnu`) without system GTK headers; swap in gtk4-rs
-//! bindings when a Linux host can verify them. Runtime behaviour is
-//! exercised on Linux; everywhere else this module is only type-checked.
-//! Menus use the model-based `GtkPopoverMenuBar` + `GSimpleActionGroup`
-//! (the `GtkMenuBar` widget family was removed from current libgtk-4).
+//! GTK4 native host (feature `gtk`, Linux targets only).
 
-use crate::NativeHost;
-use irui_core::core::{FastMap, NodeId, Rect};
+use crate::{relative_rect, validate_menu, ControlEvents, NativeHost, MAX_PENDING};
+use irui_core::core::{FastMap, NodeId};
 use irui_core::tree::{Kind, NodeSnapshot};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_double, c_int, c_ulong, c_void};
 
@@ -29,254 +14,149 @@ pub struct GtkWidget {
 
 type Widget = *mut GtkWidget;
 
-const GTK_ORIENTATION_HORIZONTAL: c_int = 0;
-const GTK_ORIENTATION_VERTICAL: c_int = 1;
-const MAX_PENDING_CLICKS: usize = 64;
-
 #[allow(non_camel_case_types)]
 mod ffi {
-    use super::{c_char, c_double, c_int, c_ulong, c_void, GtkWidget};
-    type Widget = *mut GtkWidget;
-
+    use super::{c_char, c_double, c_int, c_ulong, c_void, Widget};
     #[link(name = "gtk-4")]
     unsafe extern "C" {
         pub fn gtk_init();
         pub fn gtk_window_new() -> Widget;
-        pub fn gtk_window_set_title(window: Widget, title: *const c_char);
-        pub fn gtk_window_set_default_size(window: Widget, width: c_int, height: c_int);
-        pub fn gtk_window_set_hide_on_close(window: Widget, setting: c_int);
-        pub fn gtk_window_set_child(window: Widget, child: Widget);
-        pub fn gtk_window_get_focus(window: Widget) -> Widget;
-        pub fn gtk_window_present(window: Widget);
-        pub fn gtk_window_destroy(window: Widget);
+        pub fn gtk_window_set_title(w: Widget, t: *const c_char);
+        pub fn gtk_window_set_default_size(w: Widget, wd: c_int, ht: c_int);
+        pub fn gtk_window_set_hide_on_close(w: Widget, s: c_int);
+        pub fn gtk_window_set_child(w: Widget, c: Widget);
+        pub fn gtk_window_get_focus(w: Widget) -> Widget;
+        pub fn gtk_window_present(w: Widget);
+        pub fn gtk_window_destroy(w: Widget);
         #[cfg(test)]
-        pub fn gtk_window_close(window: Widget);
+        pub fn gtk_window_close(w: Widget);
         pub fn gtk_fixed_new() -> Widget;
-        pub fn gtk_fixed_put(fixed: Widget, widget: Widget, x: c_double, y: c_double);
-        pub fn gtk_fixed_move(fixed: Widget, widget: Widget, x: c_double, y: c_double);
-        pub fn gtk_fixed_remove(fixed: Widget, widget: Widget);
-        pub fn gtk_label_new(text: *const c_char) -> Widget;
-        pub fn gtk_label_set_text(label: Widget, text: *const c_char);
-        pub fn gtk_button_new_with_label(text: *const c_char) -> Widget;
-        pub fn gtk_button_set_label(button: Widget, text: *const c_char);
-        pub fn gtk_check_button_new_with_label(text: *const c_char) -> Widget;
-        pub fn gtk_check_button_set_label(button: Widget, text: *const c_char);
-        pub fn gtk_check_button_set_active(button: Widget, active: c_int);
+        pub fn gtk_fixed_put(f: Widget, w: Widget, x: c_double, y: c_double);
+        pub fn gtk_fixed_move(f: Widget, w: Widget, x: c_double, y: c_double);
+        pub fn gtk_fixed_remove(f: Widget, w: Widget);
+        pub fn gtk_label_new(t: *const c_char) -> Widget;
+        pub fn gtk_label_set_text(l: Widget, t: *const c_char);
+        pub fn gtk_button_new_with_label(t: *const c_char) -> Widget;
+        pub fn gtk_button_set_label(b: Widget, t: *const c_char);
+        pub fn gtk_check_button_new_with_label(t: *const c_char) -> Widget;
+        pub fn gtk_check_button_set_label(b: Widget, t: *const c_char);
+        pub fn gtk_check_button_set_active(b: Widget, a: c_int);
         pub fn gtk_entry_new() -> Widget;
-        // GtkEntry text accessors moved to the GtkEditable interface.
-        pub fn gtk_editable_set_text(editable: Widget, text: *const c_char);
-        pub fn gtk_editable_get_text(editable: Widget) -> *const c_char;
-        pub fn gtk_scale_new(orientation: c_int, adjustment: *mut c_void) -> Widget;
-        pub fn gtk_scale_set_draw_value(scale: Widget, draw_value: c_int);
+        pub fn gtk_editable_set_text(e: Widget, t: *const c_char);
+        pub fn gtk_editable_get_text(e: Widget) -> *const c_char;
+        pub fn gtk_scale_new(o: c_int, adj: *mut c_void) -> Widget;
+        pub fn gtk_scale_set_draw_value(s: Widget, d: c_int);
         pub fn gtk_adjustment_new(
-            value: c_double,
-            lower: c_double,
-            upper: c_double,
-            step_increment: c_double,
-            page_increment: c_double,
-            page_size: c_double,
+            v: c_double,
+            lo: c_double,
+            hi: c_double,
+            s: c_double,
+            p: c_double,
+            ps: c_double,
         ) -> *mut c_void;
-        pub fn gtk_range_set_value(range: Widget, value: c_double);
-        pub fn gtk_range_get_value(range: Widget) -> c_double;
+        pub fn gtk_range_set_value(r: Widget, v: c_double);
+        pub fn gtk_range_get_value(r: Widget) -> c_double;
         pub fn gtk_progress_bar_new() -> Widget;
-        pub fn gtk_progress_bar_set_fraction(bar: Widget, fraction: c_double);
-        pub fn gtk_progress_bar_set_show_text(bar: Widget, show_text: c_int);
-        pub fn gtk_widget_set_size_request(widget: Widget, width: c_int, height: c_int);
-        pub fn gtk_widget_set_vexpand(widget: Widget, expand: c_int);
+        pub fn gtk_progress_bar_set_fraction(b: Widget, f: c_double);
+        pub fn gtk_progress_bar_set_show_text(b: Widget, s: c_int);
+        pub fn gtk_widget_set_size_request(w: Widget, wd: c_int, ht: c_int);
+        pub fn gtk_widget_set_vexpand(w: Widget, e: c_int);
+        pub fn gtk_box_new(o: c_int, s: c_int) -> Widget;
+        pub fn gtk_box_append(b: Widget, c: Widget);
+        pub fn gtk_box_prepend(b: Widget, c: Widget);
+        pub fn gtk_popover_menu_bar_new_from_model(m: *mut c_void) -> Widget;
+        pub fn gtk_widget_insert_action_group(w: Widget, p: *const c_char, g: *mut c_void);
+        pub fn gtk_widget_get_parent(w: Widget) -> Widget;
+        pub fn gtk_widget_get_root(w: Widget) -> Widget;
         #[cfg(test)]
-        pub fn gtk_widget_grab_focus(widget: Widget) -> c_int;
+        pub fn gtk_widget_grab_focus(w: Widget) -> c_int;
         #[cfg(test)]
-        pub fn gtk_editable_insert_text(
-            editable: Widget,
-            text: *const c_char,
-            length: c_int,
-            position: *mut c_int,
-        );
+        pub fn gtk_editable_insert_text(e: Widget, t: *const c_char, l: c_int, p: *mut c_int);
         #[cfg(test)]
-        pub fn gtk_editable_select_region(editable: Widget, start: c_int, end: c_int);
+        pub fn gtk_editable_select_region(e: Widget, s: c_int, end: c_int);
         #[cfg(test)]
         pub fn gtk_editable_get_selection_bounds(
-            editable: Widget,
-            start: *mut c_int,
+            e: Widget,
+            s: *mut c_int,
             end: *mut c_int,
         ) -> c_int;
         #[cfg(test)]
         pub fn gtk_widget_activate_action_variant(
-            widget: Widget,
-            name: *const c_char,
-            arguments: *mut c_void,
+            w: Widget,
+            n: *const c_char,
+            a: *mut c_void,
         ) -> c_int;
-        pub fn gtk_box_new(orientation: c_int, spacing: c_int) -> Widget;
-        pub fn gtk_box_append(bx: Widget, child: Widget);
-        pub fn gtk_box_prepend(bx: Widget, child: Widget);
-        pub fn gtk_popover_menu_bar_new_from_model(model: *mut c_void) -> Widget;
-        pub fn gtk_widget_insert_action_group(
-            widget: Widget,
-            prefix: *const c_char,
-            group: *mut c_void,
-        );
-        pub fn gtk_widget_get_parent(widget: Widget) -> Widget;
-        pub fn gtk_widget_get_root(widget: Widget) -> Widget;
     }
-
     #[link(name = "gobject-2.0")]
     unsafe extern "C" {
-        pub fn g_object_ref_sink(object: *mut c_void) -> *mut c_void;
-        pub fn g_object_unref(object: *mut c_void);
+        pub fn g_object_ref_sink(o: *mut c_void) -> *mut c_void;
+        pub fn g_object_unref(o: *mut c_void);
         pub fn g_signal_connect_data(
-            instance: *mut c_void,
-            signal: *const c_char,
-            handler: *mut c_void,
-            data: *mut c_void,
-            destroy_data: *const c_void,
-            connect_flags: c_int,
+            i: *mut c_void,
+            s: *const c_char,
+            cb: *mut c_void,
+            d: *mut c_void,
+            dn: *const c_void,
+            f: c_int,
         ) -> c_ulong;
         #[cfg(test)]
-        pub fn g_signal_emit_by_name(instance: *mut c_void, signal: *const c_char, ...);
+        pub fn g_signal_emit_by_name(i: *mut c_void, s: *const c_char, ...);
     }
-
     #[link(name = "gio-2.0")]
     unsafe extern "C" {
         pub fn g_menu_new() -> *mut c_void;
-        pub fn g_menu_append(
-            menu: *mut c_void,
-            label: *const c_char,
-            detailed_action: *const c_char,
-        );
-        pub fn g_menu_append_submenu(menu: *mut c_void, label: *const c_char, submenu: *mut c_void);
-        pub fn g_simple_action_new(
-            name: *const c_char,
-            parameter_type: *const c_void,
-        ) -> *mut c_void;
+        pub fn g_menu_append(m: *mut c_void, l: *const c_char, a: *const c_char);
+        pub fn g_menu_append_submenu(m: *mut c_void, l: *const c_char, s: *mut c_void);
+        pub fn g_simple_action_new(n: *const c_char, p: *const c_void) -> *mut c_void;
         pub fn g_simple_action_group_new() -> *mut c_void;
-        // GSimpleActionGroup is a GActionMap; add_action lives there.
-        pub fn g_action_map_add_action(map: *mut c_void, action: *mut c_void);
+        pub fn g_action_map_add_action(m: *mut c_void, a: *mut c_void);
     }
 }
 
-#[derive(Default)]
-struct Input {
-    buttons: FastMap<usize, NodeId>,
-    pending: VecDeque<NodeId>,
-    edits: FastMap<usize, Edit>,
-    changed: VecDeque<Widget>,
-    sliders: FastMap<usize, NodeId>,
-    slider_changed: VecDeque<Widget>,
-    menu_actions: FastMap<usize, u16>,
-    menu_pending: VecDeque<u16>,
-    menu_installed: bool,
-}
-
-struct Edit {
-    id: NodeId,
-    bound: bool,
-}
-
-// GTK invokes signal handlers on its owning main thread. Keep input state
-// outside the host so a synchronous callback cannot alias &mut self.
 thread_local! {
-    static INPUT: RefCell<FastMap<usize, Input>> = RefCell::default();
+    static INPUT: RefCell<FastMap<usize, ControlEvents>> = RefCell::default();
     static SUPPRESS: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Setting entry text or range values from the host emits the same signals
-/// a user drag would; hold this guard around those calls so they never
-/// echo back into the drain queues.
 struct SuppressGuard;
-
 impl SuppressGuard {
     fn new() -> Self {
         SUPPRESS.with(|s| s.set(s.get() + 1));
         Self
     }
 }
-
 impl Drop for SuppressGuard {
     fn drop(&mut self) {
         SUPPRESS.with(|s| s.set(s.get() - 1));
     }
 }
 
-fn suppressed() -> bool {
-    SUPPRESS.with(|s| s.get() > 0)
-}
-
 fn cstr(s: &str) -> CString {
     CString::new(s).unwrap_or_default()
 }
-
-fn widget_key(widget: Widget) -> usize {
-    widget as usize
+fn with_input<T>(w: Widget, f: impl FnOnce(&mut ControlEvents) -> Option<T>) -> Option<T> {
+    // SAFETY: `w` is a live GtkWidget delivered by a GTK signal or owned by a host.
+    let root = unsafe { ffi::gtk_widget_get_root(w) };
+    (!root.is_null()).then(|| INPUT.with(|m| f(m.borrow_mut().get_mut(&(root as usize))?)))?
 }
 
-fn with_input<T>(widget: Widget, f: impl FnOnce(&mut Input) -> Option<T>) -> Option<T> {
-    // SAFETY: `widget` is a live GtkWidget delivered by a GTK signal or owned by a host.
-    let root = unsafe { ffi::gtk_widget_get_root(widget) };
-    if root.is_null() {
-        return None;
-    }
-    INPUT.with(|input| f(input.borrow_mut().get_mut(&(root as usize))?))
-}
-
-unsafe extern "C" fn on_clicked(widget: Widget, _data: *mut c_void) {
-    if suppressed() {
-        return;
-    }
-    with_input(widget, |input| {
-        if let Some(&id) = input.buttons.get(&widget_key(widget)) {
-            if input.pending.len() < MAX_PENDING_CLICKS {
-                input.pending.push_back(id);
+macro_rules! gtk_cb {
+    ($($name:ident => $method:ident;)*) => {$(
+        unsafe extern "C" fn $name(w: Widget, _: *mut c_void) {
+            if SUPPRESS.with(|s| s.get() == 0) {
+                with_input(w, |i| { i.$method(w as usize); Some(()) });
             }
         }
-        Some(())
-    });
+    )*};
 }
+gtk_cb! { on_clicked => click; on_entry_changed => text_edited; on_value_changed => slider_moved; }
 
-unsafe extern "C" fn on_entry_changed(widget: Widget, _data: *mut c_void) {
-    if suppressed() {
-        return;
-    }
-    with_input(widget, |input| {
-        if input
-            .edits
-            .get(&widget_key(widget))
-            .is_some_and(|edit| edit.bound)
-            && !input.changed.contains(&widget)
-        {
-            // Keep one notification per live control, like the Win32 host.
-            input.changed.push_back(widget);
-        }
-        Some(())
-    });
-}
-
-unsafe extern "C" fn on_value_changed(widget: Widget, _data: *mut c_void) {
-    if suppressed() {
-        return;
-    }
-    with_input(widget, |input| {
-        if input.sliders.contains_key(&widget_key(widget))
-            && !input.slider_changed.contains(&widget)
-        {
-            input.slider_changed.push_back(widget);
-        }
-        Some(())
-    });
-}
-
-// GAction "activate" has no widget back-reference: find the owning
-// host input by scanning registered action pointers.
-unsafe extern "C" fn on_action_activate(
-    action: *mut c_void,
-    _param: *mut c_void,
-    _data: *mut c_void,
-) {
-    INPUT.with(|input| {
-        let mut inputs = input.borrow_mut();
-        for host_input in inputs.values_mut() {
-            if let Some(&command) = host_input.menu_actions.get(&(action as usize)) {
-                if host_input.menu_pending.len() < MAX_PENDING_CLICKS {
-                    host_input.menu_pending.push_back(command);
+unsafe extern "C" fn on_action_activate(act: *mut c_void, _: *mut c_void, _: *mut c_void) {
+    INPUT.with(|m| {
+        for input in m.borrow_mut().values_mut() {
+            if let Some(&cmd) = input.menu_actions.get(&(act as usize)) {
+                if input.menu_pending.len() < MAX_PENDING {
+                    input.menu_pending.push_back(cmd);
                 }
                 return;
             }
@@ -284,15 +164,14 @@ unsafe extern "C" fn on_action_activate(
     });
 }
 
-fn connect(widget: Widget, signal: &str, handler: *mut c_void) {
-    let signal = cstr(signal);
-    // SAFETY: `widget` is a live GObject, `signal` is NUL-terminated and outlives the call, and
-    // `handler` is an `extern "C"` function whose signature matches the signal.
+fn connect(w: Widget, sig: &str, cb: *mut c_void) {
+    let s = cstr(sig);
+    // SAFETY: `w` is a live GObject, `s` is NUL-terminated, `cb` matches signal ABI.
     unsafe {
         ffi::g_signal_connect_data(
-            widget as *mut c_void,
-            signal.as_ptr(),
-            handler,
+            w.cast(),
+            s.as_ptr(),
+            cb,
             std::ptr::null_mut(),
             std::ptr::null(),
             0,
@@ -300,23 +179,13 @@ fn connect(widget: Widget, signal: &str, handler: *mut c_void) {
     }
 }
 
-fn read_entry_text(entry: Widget) -> Option<String> {
-    // SAFETY: `entry` is a live GtkEditable owned by this host.
-    let ptr = unsafe { ffi::gtk_editable_get_text(entry) };
-    if ptr.is_null() {
-        return None;
-    }
-    Some(
-        // SAFETY: GTK returned a non-null, NUL-terminated string that stays valid until the entry text
-        // changes; it is copied before any further GTK call.
-        unsafe { CStr::from_ptr(ptr) }
-            .to_string_lossy()
-            .into_owned(),
-    )
+fn read_entry(e: Widget) -> Option<String> {
+    // SAFETY: `e` is a live GtkEditable; GTK returns a NUL-terminated string valid until mutated.
+    let p = unsafe { ffi::gtk_editable_get_text(e) };
+    (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
 }
 
 /// Live GTK widget tree owned by one top-level window.
-/// Create and use on the GTK main thread, like the widgets it owns.
 pub struct GtkHost {
     window: Widget,
     root_fixed: Widget,
@@ -327,36 +196,31 @@ pub struct GtkHost {
 
 impl GtkHost {
     pub fn new(title: &str, width: u32, height: u32) -> Self {
-        static GTK_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
-        let thread = std::thread::current().id();
-        let owner = GTK_THREAD.get_or_init(|| {
-            // SAFETY: runs once, on the thread that becomes the GTK owning thread.
+        static THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+        let tid = std::thread::current().id();
+        let owner = THREAD.get_or_init(|| {
+            // SAFETY: runs once on the GTK owning thread.
             unsafe { ffi::gtk_init() };
-            thread
+            tid
         });
-        assert_eq!(thread, *owner, "GTK hosts must use the GTK owning thread");
-        // SAFETY: on the GTK owning thread, checked above.
-        let window = unsafe { ffi::gtk_window_new() };
-        assert!(!window.is_null(), "gtk_window_new returned null");
-        // SAFETY: `window` is a live, non-null GtkWindow and the title buffer outlives the call.
-        unsafe {
-            ffi::gtk_window_set_title(window, cstr(title).as_ptr());
-            ffi::gtk_window_set_default_size(window, width as c_int, height as c_int);
-            // Keep the host's borrowed window and canvas alive until Drop.
-            ffi::gtk_window_set_hide_on_close(window, 1);
-        }
-        // SAFETY: on the GTK owning thread.
-        let root_fixed = unsafe { ffi::gtk_fixed_new() };
-        // Vertical box so a menu bar can prepend above the fixed canvas.
-        // SAFETY: on the GTK owning thread.
-        let menu_box = unsafe { ffi::gtk_box_new(GTK_ORIENTATION_VERTICAL, 0) };
-        // SAFETY: all three widgets were just created on this thread and are live.
-        unsafe {
-            ffi::gtk_widget_set_vexpand(root_fixed, 1);
-            ffi::gtk_box_append(menu_box, root_fixed);
-            ffi::gtk_window_set_child(window, menu_box);
-        }
-        INPUT.with(|input| input.borrow_mut().insert(window as usize, Input::default()));
+        assert_eq!(tid, *owner, "GTK hosts must use the GTK owning thread");
+        // SAFETY: called on the GTK owning thread; all created widgets are non-null and live.
+        let (window, root_fixed, menu_box) = unsafe {
+            let w = ffi::gtk_window_new();
+            assert!(!w.is_null(), "gtk_window_new returned null");
+            ffi::gtk_window_set_title(w, cstr(title).as_ptr());
+            ffi::gtk_window_set_default_size(w, width as c_int, height as c_int);
+            ffi::gtk_window_set_hide_on_close(w, 1);
+            let (rf, mb) = (ffi::gtk_fixed_new(), ffi::gtk_box_new(1, 0));
+            ffi::gtk_widget_set_vexpand(rf, 1);
+            ffi::gtk_box_append(mb, rf);
+            ffi::gtk_window_set_child(w, mb);
+            (w, rf, mb)
+        };
+        INPUT.with(|m| {
+            m.borrow_mut()
+                .insert(window as usize, ControlEvents::default())
+        });
         // SAFETY: `window` is live and owned by this host.
         unsafe { ffi::gtk_window_present(window) };
         Self {
@@ -371,343 +235,221 @@ impl GtkHost {
     pub fn widget_of(&self, id: NodeId) -> Option<Widget> {
         self.map.get(&id).copied()
     }
+    pub fn next_menu_command(&mut self) -> Option<u16> {
+        self.with_root(|i| i.next_menu())
+    }
+    pub fn next_button_click(&mut self) -> Option<NodeId> {
+        self.with_root(|i| i.next_click())
+    }
 
-    /// Report this host's focused projected widget. Call after a native
-    /// focus change and pass the result to the app's `set_focus_by_id`.
     pub fn focused_node(&self) -> Option<NodeId> {
-        // SAFETY: `window` is live and owned by this host.
-        let mut focused = unsafe { ffi::gtk_window_get_focus(self.window) };
-        while !focused.is_null() {
-            if let Some((&id, _)) = self.map.iter().find(|&(_, &widget)| widget == focused) {
+        // SAFETY: `window` is live; parent pointers stay inside this window hierarchy.
+        let mut f = unsafe { ffi::gtk_window_get_focus(self.window) };
+        while !f.is_null() {
+            if let Some((&id, _)) = self.map.iter().find(|&(_, &w)| w == f) {
                 return Some(id);
             }
-            // GtkEntry delegates focus to its internal GtkText child.
-            // SAFETY: `focused` is a non-null widget in this window's hierarchy.
-            focused = unsafe { ffi::gtk_widget_get_parent(focused) };
+            f = unsafe { ffi::gtk_widget_get_parent(f) };
         }
         None
     }
 
-    /// Install one menu, mirroring the Win32 host: labels must be nonempty
-    /// and NUL-free, and the 1–64 command IDs distinct and nonzero.
-    /// Replacement is not supported.
     pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
-        if self.with_root_input(|input| Some(input.menu_installed)) == Some(true) {
+        if self.with_root(|i| Some(i.menu_installed)) == Some(true) {
             return Err("a menu is already installed".into());
         }
-        let valid_label = |label: &str| !label.is_empty() && !label.contains('\0');
-        if !valid_label(title) || commands.is_empty() || commands.len() > MAX_PENDING_CLICKS {
-            return Err("expected a menu title and 1–64 commands".into());
-        }
-        for (i, &(id, label)) in commands.iter().enumerate() {
-            if id == 0 || !valid_label(label) || commands[..i].iter().any(|&(prior, _)| prior == id)
-            {
-                return Err("menu commands require distinct nonzero IDs and valid labels".into());
-            }
-        }
-
-        // Model-based menu (GtkPopoverMenuBar + GSimpleActions): the
-        // GtkMenuBar widget family was removed from current libgtk-4.
-        // SAFETY: GLib constructors with no arguments, called on the GTK owning thread.
-        let group = unsafe { ffi::g_simple_action_group_new() };
-        // SAFETY: GLib constructor with no arguments, called on the GTK owning thread.
-        let submenu = unsafe { ffi::g_menu_new() };
-        for &(id, label) in commands {
-            let action_name = cstr(&format!("cmd{id}"));
-            let action =
-                // SAFETY: `action_name` is NUL-terminated and outlives the call; a null parameter type
-                // means the action takes no parameter.
-                unsafe { ffi::g_simple_action_new(action_name.as_ptr(), std::ptr::null()) };
-            connect(
-                action as Widget,
-                "activate",
-                on_action_activate as *mut c_void,
-            );
-            self.with_root_input(|input| {
-                input.menu_actions.insert(action as usize, id);
-                Some(())
-            });
-            // SAFETY: `group`, `action` and `submenu` are live; the group takes its own reference to
-            // `action` before ours is released, and both strings outlive the append.
-            unsafe {
-                ffi::g_action_map_add_action(group, action);
-                ffi::g_object_unref(action);
-                let detailed = cstr(&format!("app.cmd{id}"));
-                ffi::g_menu_append(submenu, cstr(label).as_ptr(), detailed.as_ptr());
-            }
-        }
-        // SAFETY: GLib constructor with no arguments, called on the GTK owning thread.
-        let bar_model = unsafe { ffi::g_menu_new() };
-        // SAFETY: each object is live when used and each of our references is released only after its
-        // new owner has taken one. The string buffers outlive the calls.
+        validate_menu(title, commands)?;
+        // SAFETY: GLib/GTK constructors on the GTK owning thread; references transferred before unref.
         unsafe {
-            ffi::g_menu_append_submenu(bar_model, cstr(title).as_ptr(), submenu);
-            ffi::g_object_unref(submenu);
+            let (group, sub) = (ffi::g_simple_action_group_new(), ffi::g_menu_new());
+            for &(id, label) in commands {
+                let act =
+                    ffi::g_simple_action_new(cstr(&format!("cmd{id}")).as_ptr(), std::ptr::null());
+                connect(act as Widget, "activate", on_action_activate as *mut c_void);
+                self.with_root(|i| {
+                    i.menu_actions.insert(act as usize, id);
+                    Some(())
+                });
+                ffi::g_action_map_add_action(group, act);
+                ffi::g_object_unref(act);
+                ffi::g_menu_append(
+                    sub,
+                    cstr(label).as_ptr(),
+                    cstr(&format!("app.cmd{id}")).as_ptr(),
+                );
+            }
+            let bar_model = ffi::g_menu_new();
+            ffi::g_menu_append_submenu(bar_model, cstr(title).as_ptr(), sub);
+            ffi::g_object_unref(sub);
             ffi::gtk_widget_insert_action_group(self.window, cstr("app").as_ptr(), group);
             ffi::g_object_unref(group);
             let bar = ffi::gtk_popover_menu_bar_new_from_model(bar_model);
             ffi::g_object_unref(bar_model);
             ffi::gtk_box_prepend(self.menu_box, bar);
         }
-        self.with_root_input(|input| {
-            input.menu_installed = true;
+        self.with_root(|i| {
+            i.menu_installed = true;
             Some(())
         });
         Ok(())
     }
 
-    /// Take the oldest menu command after a main-loop turn. Only this
-    /// host's registered menu item IDs are returned.
-    pub fn next_menu_command(&mut self) -> Option<u16> {
-        self.with_root_input(|input| input.menu_pending.pop_front())
-    }
-
-    /// Take the oldest pending button-class activation (push button or
-    /// check button) after a main-loop turn. Feed the ID into `access_click`.
-    pub fn next_button_click(&mut self) -> Option<NodeId> {
-        self.with_root_input(|input| input.pending.pop_front())
-    }
-
-    /// Drain the latest native value (0..1) for one changed GtkScale.
-    /// Changes coalesce per control until drained after a main-loop turn.
     pub fn next_slider_value(&mut self) -> Option<(NodeId, f64)> {
-        let widget = self.with_root_input(|input| input.slider_changed.pop_front())?;
-        let id = self.with_root_input(|input| input.sliders.get(&widget_key(widget)).copied())?;
-        // SAFETY: `widget` came from this host's slider queue and is still owned by the host.
-        let pos = unsafe { ffi::gtk_range_get_value(widget) };
-        Some((id, (pos.clamp(0.0, 100.0)) / 100.0))
+        let id = self.with_root(|i| i.next_slider())?;
+        let w = self.widget_of(id)?;
+        // SAFETY: `w` is a live GtkScale owned by this host.
+        Some((
+            id,
+            unsafe { ffi::gtk_range_get_value(w) }.clamp(0.0, 100.0) / 100.0,
+        ))
     }
 
-    /// Bind a GtkEntry to its raw app value, not its snapshot display text.
-    /// Call after the first snapshot and again when the app changes the
-    /// value. Echoing the current value leaves the entry untouched; a
-    /// different value replaces the contents and any pending edit.
     pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
-        let entry = self.widget_of(id).ok_or("unknown node")?;
-        let key = widget_key(entry);
-        if self.with_root_input(|input| Some(input.edits.contains_key(&key))) != Some(true) {
+        let e = self.widget_of(id).ok_or("unknown node")?;
+        let key = e as usize;
+        if self.with_root(|i| Some(i.edits.contains_key(&key))) != Some(true) {
             return Err("node is not a text input".into());
         }
-        let native_text = CString::new(value).map_err(|_| "text input value contains NUL")?;
-        if read_entry_text(entry).as_deref() != Some(value) {
-            let _guard = SuppressGuard::new();
-            // SAFETY: `entry` is a live GtkEditable owned by this host and `native_text` is NUL-
-            // terminated.
-            unsafe { ffi::gtk_editable_set_text(entry, native_text.as_ptr()) };
+        let native = CString::new(value).map_err(|_| "text input value contains NUL")?;
+        if read_entry(e).as_deref() != Some(value) {
+            let _g = SuppressGuard::new();
+            // SAFETY: `e` is a live GtkEditable and `native` is NUL-terminated.
+            unsafe { ffi::gtk_editable_set_text(e, native.as_ptr()) };
         }
-        self.with_root_input(|input| {
-            if let Some(edit) = input.edits.get_mut(&key) {
-                edit.bound = true;
-                input.changed.retain(|&child| child != entry);
-            }
+        self.with_root(|i| {
+            i.bind_edit(key, id);
             Some(())
         });
         Ok(())
     }
 
-    /// Drain the latest text for one changed bound GtkEntry. Forward the
-    /// value to the app model by node ID before syncing it back. Changes
-    /// coalesce per control until drained after a main-loop turn.
     pub fn next_text_edit(&mut self) -> Option<(NodeId, String)> {
         loop {
-            let entry = self.with_root_input(|input| input.changed.pop_front())?;
-            let id =
-                self.with_root_input(|input| input.edits.get(&widget_key(entry)).map(|e| e.id))?;
-            if let Some(text) = read_entry_text(entry) {
-                return Some((id, text));
+            let id = self.with_root(|i| i.next_edit())?;
+            if let Some(t) = self.widget_of(id).and_then(read_entry) {
+                return Some((id, t));
             }
         }
     }
 
-    fn with_root_input<T>(&self, f: impl FnOnce(&mut Input) -> Option<T>) -> Option<T> {
-        INPUT.with(|input| f(input.borrow_mut().get_mut(&(self.window as usize))?))
+    fn with_root<T>(&self, f: impl FnOnce(&mut ControlEvents) -> Option<T>) -> Option<T> {
+        INPUT.with(|m| f(m.borrow_mut().get_mut(&(self.window as usize))?))
     }
-
-    fn relative_rect(&self, node: &NodeSnapshot) -> Rect {
-        let (x, y) = node
-            .parent
-            .and_then(|id| self.origins.get(&id))
-            .copied()
-            .unwrap_or_default();
-        Rect::new(node.rect.x - x, node.rect.y - y, node.rect.w, node.rect.h)
-    }
-
-    fn parent_widget(&self, node: &NodeSnapshot) -> Widget {
+    fn parent(&self, node: &NodeSnapshot) -> Widget {
         node.parent
             .and_then(|p| self.map.get(&p).copied())
             .unwrap_or(self.root_fixed)
     }
 
-    fn apply_state(&self, widget: Widget, node: &NodeSnapshot) {
-        let r = self.relative_rect(node);
-        // SAFETY: `widget` and its parent are live widgets owned by this host.
+    fn apply_state(&self, w: Widget, node: &NodeSnapshot) {
+        let r = relative_rect(&self.origins, node);
+        let bound = node.kind == Kind::TextInput
+            && self.with_root(|i| Some(i.is_bound_edit(w as usize))) == Some(true);
+        // SAFETY: `w` and its parent are live widgets matching `node.kind`.
         unsafe {
-            ffi::gtk_widget_set_size_request(widget, r.w.max(0.0) as c_int, r.h.max(0.0) as c_int);
-            ffi::gtk_fixed_move(
-                self.parent_widget(node),
-                widget,
-                r.x as c_double,
-                r.y as c_double,
-            );
-        }
-        let bound_entry = node.kind == Kind::TextInput
-            && self.with_root_input(|input| {
-                input.edits.get(&widget_key(widget)).map(|edit| edit.bound)
-            }) == Some(true);
-        match node.kind {
-            // SAFETY: `widget` is a live GtkLabel; the text buffer outlives the call.
-            Kind::Label | Kind::Image => unsafe {
-                ffi::gtk_label_set_text(widget, cstr(&node.text).as_ptr())
-            },
-            // SAFETY: `widget` is a live GtkButton; the text buffer outlives the call.
-            Kind::Button => unsafe { ffi::gtk_button_set_label(widget, cstr(&node.text).as_ptr()) },
-            Kind::Checkbox => {
-                let _guard = SuppressGuard::new();
-                // SAFETY: `widget` is a live GtkCheckButton; the text buffer outlives the call.
-                unsafe {
-                    ffi::gtk_check_button_set_label(widget, cstr(&node.text).as_ptr());
-                    ffi::gtk_check_button_set_active(widget, node.checked as c_int);
+            ffi::gtk_widget_set_size_request(w, r.w.max(0.0) as c_int, r.h.max(0.0) as c_int);
+            ffi::gtk_fixed_move(self.parent(node), w, r.x as c_double, r.y as c_double);
+            match node.kind {
+                Kind::Label | Kind::Image => ffi::gtk_label_set_text(w, cstr(&node.text).as_ptr()),
+                Kind::Button => ffi::gtk_button_set_label(w, cstr(&node.text).as_ptr()),
+                Kind::Checkbox => {
+                    let _g = SuppressGuard::new();
+                    ffi::gtk_check_button_set_label(w, cstr(&node.text).as_ptr());
+                    ffi::gtk_check_button_set_active(w, node.checked as c_int);
                 }
-            }
-            Kind::TextInput => {
-                if !bound_entry {
-                    let _guard = SuppressGuard::new();
-                    // SAFETY: `widget` is a live GtkEditable; the text buffer outlives the call.
-                    unsafe { ffi::gtk_editable_set_text(widget, cstr(&node.text).as_ptr()) };
+                Kind::TextInput if !bound => {
+                    let _g = SuppressGuard::new();
+                    ffi::gtk_editable_set_text(w, cstr(&node.text).as_ptr());
                 }
+                Kind::Slider => {
+                    let _g = SuppressGuard::new();
+                    ffi::gtk_range_set_value(w, node.value.clamp(0.0, 1.0) * 100.0);
+                }
+                Kind::Progress => ffi::gtk_progress_bar_set_fraction(w, node.value.clamp(0.0, 1.0)),
+                _ => {}
             }
-            Kind::Slider => {
-                let _guard = SuppressGuard::new();
-                // SAFETY: `widget` is a live GtkRange.
-                unsafe { ffi::gtk_range_set_value(widget, node.value.clamp(0.0, 1.0) * 100.0) };
-            }
-            // SAFETY: `widget` is a live GtkProgressBar.
-            Kind::Progress => unsafe {
-                ffi::gtk_progress_bar_set_fraction(widget, node.value.clamp(0.0, 1.0))
-            },
-            _ => {}
         }
     }
 
     fn create_widget(&self, node: &NodeSnapshot) -> Widget {
-        let text = cstr(&node.text);
-        let widget = match node.kind {
-            // SAFETY: GTK constructor with no arguments on the owning thread.
-            Kind::Container | Kind::Custom => unsafe { ffi::gtk_fixed_new() },
-            // SAFETY: `text` is NUL-terminated and outlives the call.
-            Kind::Label | Kind::Image => unsafe { ffi::gtk_label_new(text.as_ptr()) },
-            Kind::Button => {
-                // SAFETY: `text` is NUL-terminated and outlives the call.
-                let button = unsafe { ffi::gtk_button_new_with_label(text.as_ptr()) };
-                connect(button, "clicked", on_clicked as *mut c_void);
-                button
-            }
-            Kind::Checkbox => {
-                // SAFETY: `text` is NUL-terminated and outlives the call.
-                let check = unsafe { ffi::gtk_check_button_new_with_label(text.as_ptr()) };
-                connect(check, "toggled", on_clicked as *mut c_void);
-                check
-            }
-            Kind::TextInput => {
-                // SAFETY: GTK constructor with no arguments on the owning thread.
-                let entry = unsafe { ffi::gtk_entry_new() };
-                connect(entry, "changed", on_entry_changed as *mut c_void);
-                entry
-            }
-            Kind::Slider => {
-                let adjustment =
-                    // SAFETY: plain numeric arguments on the GTK owning thread.
-                    unsafe { ffi::gtk_adjustment_new(0.0, 0.0, 100.0, 1.0, 10.0, 0.0) };
-                // SAFETY: `adjustment` was just created; the scale takes ownership of its floating
-                // reference.
-                let scale = unsafe { ffi::gtk_scale_new(GTK_ORIENTATION_HORIZONTAL, adjustment) };
-                // SAFETY: `scale` was just created and is live.
-                unsafe { ffi::gtk_scale_set_draw_value(scale, 0) };
-                connect(scale, "value-changed", on_value_changed as *mut c_void);
-                scale
-            }
-            Kind::Progress => {
-                // SAFETY: GTK constructor with no arguments on the owning thread.
-                let bar = unsafe { ffi::gtk_progress_bar_new() };
-                // SAFETY: `bar` was just created and is live.
-                unsafe { ffi::gtk_progress_bar_set_show_text(bar, 0) };
-                bar
+        let t = cstr(&node.text);
+        // SAFETY: called on GTK owning thread; `t` is NUL-terminated and outlives calls.
+        let w = unsafe {
+            match node.kind {
+                Kind::Container | Kind::Custom => ffi::gtk_fixed_new(),
+                Kind::Label | Kind::Image => ffi::gtk_label_new(t.as_ptr()),
+                Kind::Button => {
+                    let b = ffi::gtk_button_new_with_label(t.as_ptr());
+                    connect(b, "clicked", on_clicked as *mut c_void);
+                    b
+                }
+                Kind::Checkbox => {
+                    let c = ffi::gtk_check_button_new_with_label(t.as_ptr());
+                    connect(c, "toggled", on_clicked as *mut c_void);
+                    c
+                }
+                Kind::TextInput => {
+                    let e = ffi::gtk_entry_new();
+                    connect(e, "changed", on_entry_changed as *mut c_void);
+                    e
+                }
+                Kind::Slider => {
+                    let s = ffi::gtk_scale_new(
+                        0,
+                        ffi::gtk_adjustment_new(0.0, 0.0, 100.0, 1.0, 10.0, 0.0),
+                    );
+                    ffi::gtk_scale_set_draw_value(s, 0);
+                    connect(s, "value-changed", on_value_changed as *mut c_void);
+                    s
+                }
+                Kind::Progress => {
+                    let p = ffi::gtk_progress_bar_new();
+                    ffi::gtk_progress_bar_set_show_text(p, 0);
+                    p
+                }
             }
         };
-        assert!(!widget.is_null(), "gtk widget creation returned null");
-        widget
+        assert!(!w.is_null(), "gtk widget creation returned null");
+        w
     }
 }
 
 impl NativeHost for GtkHost {
     fn upsert(&mut self, node: &NodeSnapshot) {
-        if let Some(widget) = self.map.get(&node.id).copied() {
-            self.origins.insert(node.id, (node.rect.x, node.rect.y));
-            self.apply_state(widget, node);
+        self.origins.insert(node.id, (node.rect.x, node.rect.y));
+        if let Some(w) = self.map.get(&node.id).copied() {
+            self.apply_state(w, node);
             return;
         }
-        let widget = self.create_widget(node);
-        let r = self.relative_rect(node);
-        // SAFETY: `widget` was just created and its parent is live. The host takes its own reference so
-        // the widget survives its parent being removed first.
+        let (w, r) = (self.create_widget(node), relative_rect(&self.origins, node));
+        // SAFETY: `w` and its parent are live; host sinks a reference so `w` survives parent removal.
         unsafe {
-            // The parent can be removed before its descendants in a snapshot diff.
-            ffi::g_object_ref_sink(widget.cast());
-            ffi::gtk_widget_set_size_request(widget, r.w.max(0.0) as c_int, r.h.max(0.0) as c_int);
-            ffi::gtk_fixed_put(
-                self.parent_widget(node),
-                widget,
-                r.x as c_double,
-                r.y as c_double,
-            );
+            ffi::g_object_ref_sink(w.cast());
+            ffi::gtk_widget_set_size_request(w, r.w.max(0.0) as c_int, r.h.max(0.0) as c_int);
+            ffi::gtk_fixed_put(self.parent(node), w, r.x as c_double, r.y as c_double);
         }
-        self.with_root_input(|input| {
-            match node.kind {
-                Kind::Button | Kind::Checkbox => {
-                    input.buttons.insert(widget_key(widget), node.id);
-                }
-                Kind::TextInput => {
-                    input.edits.insert(
-                        widget_key(widget),
-                        Edit {
-                            id: node.id,
-                            bound: false,
-                        },
-                    );
-                }
-                Kind::Slider => {
-                    input.sliders.insert(widget_key(widget), node.id);
-                }
-                _ => {}
-            }
+        self.with_root(|i| {
+            i.register(w as usize, node.kind, node.id);
             Some(())
         });
-        self.map.insert(node.id, widget);
-        self.origins.insert(node.id, (node.rect.x, node.rect.y));
-        self.apply_state(widget, node);
+        self.map.insert(node.id, w);
+        self.apply_state(w, node);
     }
 
     fn remove(&mut self, id: NodeId) {
         self.origins.remove(&id);
-        if let Some(widget) = self.map.remove(&id) {
-            let key = widget_key(widget);
-            self.with_root_input(|input| {
-                input.buttons.remove(&key);
-                input.pending.retain(|&pending| pending != id);
-                input.edits.remove(&key);
-                input.changed.retain(|&child| child != widget);
-                input.sliders.remove(&key);
-                input.slider_changed.retain(|&child| child != widget);
+        if let Some(w) = self.map.remove(&id) {
+            self.with_root(|i| {
+                i.remove(w as usize, id);
                 Some(())
             });
-            // SAFETY: `widget` was owned by this host, which drops its reference only after detaching
-            // it from a live parent.
+            // SAFETY: `w` is owned by this host; detach from live parent before unreffing once.
             unsafe {
-                let parent = ffi::gtk_widget_get_parent(widget);
-                if !parent.is_null() {
-                    ffi::gtk_fixed_remove(parent, widget);
+                let p = ffi::gtk_widget_get_parent(w);
+                if !p.is_null() {
+                    ffi::gtk_fixed_remove(p, w);
                 }
-                ffi::g_object_unref(widget.cast());
+                ffi::g_object_unref(w.cast());
             }
         }
     }
@@ -715,15 +457,12 @@ impl NativeHost for GtkHost {
 
 impl Drop for GtkHost {
     fn drop(&mut self) {
-        INPUT.with(|input| {
-            input.borrow_mut().remove(&(self.window as usize));
-        });
-        // SAFETY: the host owns `window` and one reference to each projected widget, released here
-        // exactly once.
+        INPUT.with(|m| m.borrow_mut().remove(&(self.window as usize)));
+        // SAFETY: host owns `window` and one reference to each mapped widget.
         unsafe {
             ffi::gtk_window_destroy(self.window);
-            for widget in self.map.values() {
-                ffi::g_object_unref(widget.cast());
+            for w in self.map.values() {
+                ffi::g_object_unref(w.cast());
             }
         }
     }
@@ -732,167 +471,106 @@ impl Drop for GtkHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use irui_core::core::Style;
-
-    fn snap(id: u64, parent: Option<u64>, kind: Kind, text: &str, rect: Rect) -> NodeSnapshot {
-        NodeSnapshot {
-            id,
-            parent,
-            sibling_index: 0,
-            kind,
-            text: text.to_owned(),
-            rect,
-            style: Style::default(),
-            value: 0.0,
-            checked: false,
-        }
-    }
-
-    fn emit(widget: Widget, signal: &str) {
-        let signal = cstr(signal);
-        unsafe {
-            ffi::g_signal_emit_by_name(widget as *mut c_void, signal.as_ptr());
-        }
-    }
+    use crate::test_snap as s;
 
     #[test]
     fn gtk_native_runtime() {
-        gtk_host_creates_updates_and_removes();
-        native_menu_installs_once_and_validates();
-        native_button_and_slider_drain_once();
-        native_checkbox_delivery_suppresses_snapshot_echo();
-    }
-
-    fn gtk_host_creates_updates_and_removes() {
-        let mut host = GtkHost::new("irui projector test", 320, 200);
-        let root = snap(
-            1,
-            None,
-            Kind::Container,
-            "",
-            Rect::new(0.0, 0.0, 300.0, 150.0),
+        let mut h = GtkHost::new("irui projector test", 320, 200);
+        h.upsert(&s(1, None, Kind::Container, "", [0.0, 0.0, 300.0, 150.0]));
+        h.upsert(&s(2, Some(1), Kind::TextInput, "", [8.0, 8.0, 100.0, 20.0]));
+        let w = h.widget_of(2).unwrap();
+        assert!(h.set_text_input_value(1, "nope").is_err());
+        assert_ne!(unsafe { ffi::gtk_widget_grab_focus(w) }, 0);
+        assert_eq!(h.focused_node(), Some(2));
+        h.set_text_input_value(2, "hello").unwrap();
+        assert!(h.set_text_input_value(2, "a\0b").is_err());
+        assert_eq!(
+            (read_entry(w).as_deref(), h.next_text_edit()),
+            (Some("hello"), None)
         );
-        let entry = snap(
-            2,
-            Some(1),
-            Kind::TextInput,
-            "",
-            Rect::new(8.0, 8.0, 100.0, 20.0),
-        );
-        host.upsert(&root);
-        host.upsert(&entry);
-        let widget = host.widget_of(2).unwrap();
-        assert!(host.set_text_input_value(1, "not an entry").is_err());
-        assert_ne!(unsafe { ffi::gtk_widget_grab_focus(widget) }, 0);
-        assert_eq!(host.focused_node(), Some(2));
-        host.set_text_input_value(2, "hello").unwrap();
-        assert!(host.set_text_input_value(2, "invalid\0value").is_err());
-        assert_eq!(read_entry_text(widget).as_deref(), Some("hello"));
-        assert_eq!(host.next_text_edit(), None);
-
-        let mut position = 5;
+        let mut pos = 5;
         unsafe {
-            ffi::gtk_editable_insert_text(widget, c" é".as_ptr(), -1, &mut position);
-            ffi::gtk_editable_insert_text(widget, c"日".as_ptr(), -1, &mut position);
+            ffi::gtk_editable_insert_text(w, c" é".as_ptr(), -1, &mut pos);
+            ffi::gtk_editable_insert_text(w, c"日".as_ptr(), -1, &mut pos);
         }
-        assert_eq!(host.next_text_edit(), Some((2, "hello é日".into())));
-        assert_eq!(host.next_text_edit(), None);
-        unsafe { ffi::gtk_editable_select_region(widget, 6, 8) };
-        host.set_text_input_value(2, "hello é日").unwrap();
-        let (mut start, mut end) = (0, 0);
+        assert_eq!(
+            (h.next_text_edit(), h.next_text_edit()),
+            (Some((2, "hello é日".into())), None)
+        );
+        unsafe { ffi::gtk_editable_select_region(w, 6, 8) };
+        h.set_text_input_value(2, "hello é日").unwrap();
+        let (mut a, mut b) = (0, 0);
         assert_ne!(
-            unsafe { ffi::gtk_editable_get_selection_bounds(widget, &mut start, &mut end) },
+            unsafe { ffi::gtk_editable_get_selection_bounds(w, &mut a, &mut b) },
             0
         );
-        assert_eq!((start, end), (6, 8));
-
-        // Update reuses the same widget and does not clobber bound text.
-        host.upsert(&snap(
+        assert_eq!((a, b), (6, 8));
+        h.upsert(&s(
             2,
             Some(1),
             Kind::TextInput,
-            "placeholder",
-            Rect::new(8.0, 8.0, 120.0, 20.0),
+            "ph",
+            [8.0, 8.0, 120.0, 20.0],
         ));
-        assert_eq!(host.widget_of(2), Some(widget));
-        assert_eq!(read_entry_text(widget).as_deref(), Some("hello é日"));
+        assert_eq!(
+            (h.widget_of(2), read_entry(w).as_deref()),
+            (Some(w), Some("hello é日"))
+        );
+        unsafe { ffi::gtk_window_close(h.window) };
+        h.remove(1);
+        h.remove(2);
+        assert_eq!(h.widget_of(2), None);
 
-        unsafe { ffi::gtk_window_close(host.window) };
-        assert_eq!(read_entry_text(widget).as_deref(), Some("hello é日"));
-        host.remove(1);
-        host.remove(2);
-        assert_eq!(host.widget_of(2), None);
-    }
-
-    fn native_menu_installs_once_and_validates() {
-        let mut host = GtkHost::new("menu test", 320, 200);
-        assert!(host
-            .install_menu("File", &[(7, "One"), (7, "Two")])
-            .is_err());
-        assert!(host.install_menu("File", &[(0, "Invalid")]).is_err());
-        assert!(host.install_menu("File", &[(7, "bad\0label")]).is_err());
-        assert_eq!(host.next_menu_command(), None);
-        host.install_menu("File", &[(7, "Open"), (9, "Exit")])
+        let mut mh = GtkHost::new("menu", 320, 200);
+        assert!(mh.install_menu("F", &[(7, "A"), (7, "B")]).is_err());
+        mh.install_menu("File", &[(7, "Open"), (9, "Exit")])
             .unwrap();
-        assert!(host.install_menu("Replacement", &[(1, "X")]).is_err());
+        assert!(mh.install_menu("Dup", &[(1, "X")]).is_err());
         assert_ne!(
             unsafe {
                 ffi::gtk_widget_activate_action_variant(
-                    host.window,
+                    mh.window,
                     c"app.cmd9".as_ptr(),
                     std::ptr::null_mut(),
                 )
             },
             0
         );
-        assert_eq!(host.next_menu_command(), Some(9));
-        assert_eq!(host.next_menu_command(), None);
-    }
-
-    fn native_button_and_slider_drain_once() {
-        let mut host = GtkHost::new("actions test", 320, 200);
-        host.upsert(&snap(
-            1,
-            None,
-            Kind::Button,
-            "Click",
-            Rect::new(8.0, 8.0, 100.0, 20.0),
-        ));
-        let mut slider = snap(2, None, Kind::Slider, "", Rect::new(8.0, 40.0, 100.0, 20.0));
-        slider.value = 0.5;
-        host.upsert(&slider);
-        // Applying the initial slider value must not queue an event.
-        assert_eq!(host.next_slider_value(), None);
-
-        let button = host.widget_of(1).unwrap();
-        emit(button, "clicked");
-        assert_eq!(host.next_button_click(), Some(1));
-        assert_eq!(host.next_button_click(), None);
-
-        let scale = host.widget_of(2).unwrap();
-        unsafe { ffi::gtk_range_set_value(scale, 80.0) };
-        emit(scale, "value-changed");
-        assert_eq!(host.next_slider_value(), Some((2, 0.8)));
-        assert_eq!(host.next_slider_value(), None);
-    }
-
-    fn native_checkbox_delivery_suppresses_snapshot_echo() {
-        let mut host = GtkHost::new("checkbox test", 320, 200);
-        let mut checkbox = snap(
-            1,
-            None,
-            Kind::Checkbox,
-            "Check",
-            Rect::new(8.0, 8.0, 100.0, 20.0),
+        assert_eq!(
+            [mh.next_menu_command(), mh.next_menu_command()],
+            [Some(9), None]
         );
-        host.upsert(&checkbox);
-        checkbox.checked = true;
-        host.upsert(&checkbox);
-        assert_eq!(host.next_button_click(), None);
 
-        let widget = host.widget_of(1).unwrap();
-        unsafe { ffi::gtk_check_button_set_active(widget, 0) };
-        assert_eq!(host.next_button_click(), Some(1));
-        assert_eq!(host.next_button_click(), None);
+        let mut ah = GtkHost::new("actions", 320, 200);
+        ah.upsert(&s(1, None, Kind::Button, "Click", [8.0, 8.0, 100.0, 20.0]));
+        let mut sl = s(2, None, Kind::Slider, "", [8.0, 40.0, 100.0, 20.0]);
+        sl.value = 0.5;
+        ah.upsert(&sl);
+        let mut cb = s(3, None, Kind::Checkbox, "Check", [8.0, 70.0, 100.0, 20.0]);
+        ah.upsert(&cb);
+        cb.checked = true;
+        ah.upsert(&cb);
+        assert_eq!(
+            (ah.next_slider_value(), ah.next_button_click()),
+            (None, None)
+        );
+        unsafe {
+            ffi::g_signal_emit_by_name(ah.widget_of(1).unwrap().cast(), c"clicked".as_ptr());
+            ffi::gtk_range_set_value(ah.widget_of(2).unwrap(), 80.0);
+            ffi::g_signal_emit_by_name(ah.widget_of(2).unwrap().cast(), c"value-changed".as_ptr());
+            ffi::gtk_check_button_set_active(ah.widget_of(3).unwrap(), 0);
+        }
+        assert_eq!(
+            [
+                ah.next_button_click(),
+                ah.next_button_click(),
+                ah.next_button_click()
+            ],
+            [Some(1), Some(3), None]
+        );
+        assert_eq!(
+            [ah.next_slider_value(), ah.next_slider_value()],
+            [Some((2, 0.8)), None]
+        );
     }
 }

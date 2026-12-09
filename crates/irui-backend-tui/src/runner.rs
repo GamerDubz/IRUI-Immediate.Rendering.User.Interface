@@ -1,39 +1,23 @@
-//! Crossterm runner (feature `crossterm`): blocking terminal event
-//! loop feeding `FrameInput` into `App`, rendering through
-//! `TerminalDevice`. Keyboard navigation (Tab/arrows/editing) is
-//! core `KeyAction` handling in `App` — unchanged. Timer/signal
-//! wakeups redraw on the next event (blocking read); the layout
-//! tree, damage and cell-diff present are the same as every backend.
+//! Crossterm runner: blocking terminal event loop feeding `FrameInput` into `App`.
 
 use crate::terminal::TerminalDevice;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use irui_core::core::{KeyAction, Point, Size};
 use irui_frontends::ui::{App, FrameInput, Program};
 
-/// Map one crossterm event to a frame input. `Resize` maps to `None`
-/// (the runner resizes `App` + device itself); Ctrl-modified chars
-/// map to `None` (the runner intercepts Ctrl-C as quit).
 pub fn event_to_frame(ev: &Event, cell_w: f32, cell_h: f32) -> Option<FrameInput> {
     match ev {
-        Event::Key(key) => {
-            if key.kind == KeyEventKind::Release {
-                return None;
-            }
+        Event::Key(k) if k.kind != KeyEventKind::Release => {
             let mut f = FrameInput::default();
-            match key.code {
+            match k.code {
+                KeyCode::Char(_) if k.modifiers.contains(KeyModifiers::CONTROL) => return None,
                 KeyCode::Char(c) => {
-                    if key.modifiers.contains(KeyModifiers::CONTROL) {
-                        return None;
-                    }
                     if c == ' ' {
                         f.key = Some(KeyAction::Space);
                     }
                     f.text = c.to_string();
                 }
-                KeyCode::Enter => {
-                    f.key = Some(KeyAction::Enter);
-                    f.text = "\n".to_owned();
-                }
+                KeyCode::Enter => (f.key, f.text) = (Some(KeyAction::Enter), "\n".into()),
                 KeyCode::Backspace => f.backspace = true,
                 KeyCode::Left => f.key = Some(KeyAction::Left),
                 KeyCode::Right => f.key = Some(KeyAction::Right),
@@ -55,8 +39,7 @@ pub fn event_to_frame(ev: &Event, cell_w: f32, cell_h: f32) -> Option<FrameInput
             };
             match m.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    f.click_edge = true;
-                    f.mouse_down = true;
+                    (f.click_edge, f.mouse_down) = (true, true)
                 }
                 MouseEventKind::Drag(MouseButton::Left) => f.mouse_down = true,
                 MouseEventKind::Up(MouseButton::Left) | MouseEventKind::Moved => {}
@@ -74,8 +57,7 @@ pub fn event_to_frame(ev: &Event, cell_w: f32, cell_h: f32) -> Option<FrameInput
 
 fn is_quit(ev: &Event) -> bool {
     matches!(ev, Event::Key(k) if k.kind != KeyEventKind::Release
-        && (k.code == KeyCode::Esc
-            || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))))
+        && (k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))))
 }
 
 #[derive(Default)]
@@ -85,15 +67,15 @@ struct PointerState {
 }
 
 impl PointerState {
-    fn frame(&mut self, event: &Event, width: f32, height: f32) -> Option<FrameInput> {
+    fn frame(&mut self, event: &Event, w: f32, h: f32) -> Option<FrameInput> {
         let mut frame = if matches!(event, Event::Resize(..)) {
             FrameInput::default()
         } else {
-            event_to_frame(event, width, height)?
+            event_to_frame(event, w, h)?
         };
-        if let Event::Mouse(mouse) = event {
+        if let Event::Mouse(m) = event {
             self.position = frame.mouse;
-            match mouse.kind {
+            match m.kind {
                 MouseEventKind::Down(MouseButton::Left)
                 | MouseEventKind::Drag(MouseButton::Left) => {
                     self.is_down = true;
@@ -102,8 +84,7 @@ impl PointerState {
                 _ => {}
             }
         }
-        frame.mouse = self.position;
-        frame.mouse_down = self.is_down;
+        (frame.mouse, frame.mouse_down) = (self.position, self.is_down);
         Some(frame)
     }
 }
@@ -116,9 +97,6 @@ impl Drop for RawModeGuard {
     }
 }
 
-/// Run the Elm loop in the terminal until Esc or Ctrl-C (matching
-/// the windowed runner's Esc handling). Errors when stdin/stdout
-/// is not a terminal (raw mode setup).
 pub fn run_tui<P: Program>(model: P::Model) -> Result<(), Box<dyn std::error::Error>> {
     crossterm::terminal::enable_raw_mode()?;
     let _guard = RawModeGuard;
@@ -152,41 +130,27 @@ mod tests {
     use super::*;
     use crossterm::event::{KeyEvent, MouseEvent};
 
-    fn key(code: KeyCode) -> Event {
-        Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
-    }
-
     #[test]
-    fn keys_map_to_frame_input() {
-        let f = event_to_frame(&key(KeyCode::Char('a')), 8.0, 16.0).unwrap();
-        assert_eq!(f.text, "a");
-        let f = event_to_frame(&key(KeyCode::Backspace), 8.0, 16.0).unwrap();
-        assert!(f.backspace);
-        let f = event_to_frame(&key(KeyCode::Tab), 8.0, 16.0).unwrap();
-        assert_eq!(f.key, Some(KeyAction::Tab));
-        let f = event_to_frame(&key(KeyCode::Left), 8.0, 16.0).unwrap();
-        assert_eq!(f.key, Some(KeyAction::Left));
-        // Ctrl-modified chars are not text (Ctrl-C quits in the runner).
+    fn keys_mouse_paste_and_pointer_state() {
+        let key = |c| Event::Key(KeyEvent::new(c, KeyModifiers::NONE));
+        let ev = |e: &Event| event_to_frame(e, 8.0, 16.0);
+        assert_eq!(ev(&key(KeyCode::Char('a'))).unwrap().text, "a");
+        assert!(ev(&key(KeyCode::Backspace)).unwrap().backspace);
+        for (c, act) in [
+            (KeyCode::Tab, KeyAction::Tab),
+            (KeyCode::Left, KeyAction::Left),
+        ] {
+            assert_eq!(ev(&key(c)).unwrap().key, Some(act));
+        }
         let ctrl_c = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
-        assert!(event_to_frame(&ctrl_c, 8.0, 16.0).is_none());
-        assert!(is_quit(&ctrl_c));
-        assert!(is_quit(&key(KeyCode::Esc)));
-    }
-
-    #[test]
-    fn activation_keys_also_preserve_editor_text() {
-        for (code, action, text) in [
+        assert!(ev(&ctrl_c).is_none() && is_quit(&ctrl_c) && is_quit(&key(KeyCode::Esc)));
+        for (c, act, txt) in [
             (KeyCode::Enter, KeyAction::Enter, "\n"),
             (KeyCode::Char(' '), KeyAction::Space, " "),
         ] {
-            let frame = event_to_frame(&key(code), 8.0, 16.0).unwrap();
-            assert_eq!(frame.key, Some(action));
-            assert_eq!(frame.text, text);
+            let f = ev(&key(c)).unwrap();
+            assert_eq!((f.key, f.text.as_str()), (Some(act), txt));
         }
-    }
-
-    #[test]
-    fn keyboard_and_resize_keep_the_pointer_pressed_until_release() {
         let mouse = |kind| {
             Event::Mouse(MouseEvent {
                 kind,
@@ -195,35 +159,27 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             })
         };
-        let mut pointer = PointerState::default();
-        let down = pointer
+        let f = ev(&mouse(MouseEventKind::Down(MouseButton::Left))).unwrap();
+        assert!(f.mouse == Some(Point::new(24.0, 32.0)) && f.click_edge && f.mouse_down);
+        assert_eq!(
+            ev(&Event::Paste("hi".into())).unwrap().paste.as_deref(),
+            Some("hi")
+        );
+        assert!(ev(&Event::Resize(80, 24)).is_none());
+
+        let mut ptr = PointerState::default();
+        let down = ptr
             .frame(&mouse(MouseEventKind::Down(MouseButton::Left)), 8.0, 16.0)
             .unwrap();
         assert!(down.click_edge && down.mouse_down);
-        for event in [key(KeyCode::Char('x')), Event::Resize(80, 24)] {
-            let frame = pointer.frame(&event, 8.0, 16.0).unwrap();
-            assert_eq!(frame.mouse, down.mouse);
-            assert!(frame.mouse_down && !frame.click_edge);
+        for e in [key(KeyCode::Char('x')), Event::Resize(80, 24)] {
+            let f = ptr.frame(&e, 8.0, 16.0).unwrap();
+            assert!(f.mouse == down.mouse && f.mouse_down && !f.click_edge);
         }
-        let up = pointer
-            .frame(&mouse(MouseEventKind::Up(MouseButton::Left)), 8.0, 16.0)
-            .unwrap();
-        assert!(!up.mouse_down);
-    }
-
-    #[test]
-    fn mouse_and_paste_map_to_frame_input() {
-        let down = Event::Mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 3,
-            row: 2,
-            modifiers: KeyModifiers::NONE,
-        });
-        let f = event_to_frame(&down, 8.0, 16.0).unwrap();
-        assert_eq!(f.mouse, Some(Point::new(24.0, 32.0)));
-        assert!(f.click_edge && f.mouse_down);
-        let f = event_to_frame(&Event::Paste("hi".to_owned()), 8.0, 16.0).unwrap();
-        assert_eq!(f.paste.as_deref(), Some("hi"));
-        assert!(event_to_frame(&Event::Resize(80, 24), 8.0, 16.0).is_none());
+        assert!(
+            !ptr.frame(&mouse(MouseEventKind::Up(MouseButton::Left)), 8.0, 16.0)
+                .unwrap()
+                .mouse_down
+        );
     }
 }

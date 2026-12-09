@@ -1,30 +1,16 @@
-//! Automatic GPU→CPU fallback: one binary, runtime choice.
-//!
-//! [`FallbackDevice`] tries the wgpu renderer first and falls back to
-//! the tiny-skia CPU device (device-level composition for offscreen /
-//! embedded hosts). [`run_windowed_auto`] probes GPU availability
-//! with a 1×1 offscreen renderer *before* opening a window — the
-//! wgpu runner swallows init failure as a clean loop exit with the
-//! model consumed, so it cannot be the fallback trigger. Documented
-//! limit: a surface that fails *after* a successful probe still ends
-//! via the wgpu runner's own error path; the probe covers the
-//! "GPU unavailable" case (no adapter/device) that fallback exists for.
+//! Automatic GPU→CPU fallback: offscreen `FallbackDevice` and windowed runtime probe.
 
-use irui_core::Size;
-
-#[cfg(all(feature = "window", feature = "tiny-skia"))]
-use irui_backend_cpu::tiny_skia_backend::TinySkiaDevice;
 #[cfg(all(feature = "window", any(feature = "tiny-skia", feature = "softbuffer")))]
 use irui_backend_gpu::gpu::WgpuRenderer;
+use irui_core::Size;
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
-use irui_core::backend::{Frame, IRUIBackend};
-#[cfg(all(feature = "window", feature = "tiny-skia"))]
-use irui_core::render::{DisplayItem, GpuDevice};
-#[cfg(all(feature = "window", feature = "tiny-skia"))]
-use irui_frontends::ui::FrameInput;
+use {
+    irui_backend_cpu::tiny_skia_backend::TinySkiaDevice,
+    irui_core::backend::{Frame, IRUIBackend},
+    irui_core::render::{Batch, DisplayItem, GpuDevice},
+    irui_frontends::ui::FrameInput,
+};
 
-/// Offscreen device that prefers the GPU and falls back to the
-/// tiny-skia CPU device when no adapter/device can be created.
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 pub enum FallbackDevice {
     Gpu(Box<WgpuRenderer>),
@@ -33,20 +19,15 @@ pub enum FallbackDevice {
 
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 impl FallbackDevice {
-    /// Try GPU offscreen at `width`×`height`; CPU on any failure.
-    pub fn new_offscreen(width: u32, height: u32) -> Self {
-        Self::from_gpu_result(WgpuRenderer::new_offscreen(width, height), width, height)
+    pub fn new_offscreen(w: u32, h: u32) -> Self {
+        Self::from_gpu_result(WgpuRenderer::new_offscreen(w, h), w, h)
     }
-
-    /// Split out so the fallback branch is testable without forcing
-    /// a hardware failure.
-    pub fn from_gpu_result(gpu: Result<WgpuRenderer, String>, width: u32, height: u32) -> Self {
+    pub fn from_gpu_result(gpu: Result<WgpuRenderer, String>, w: u32, h: u32) -> Self {
         match gpu {
-            Ok(dev) => Self::Gpu(Box::new(dev)),
-            Err(_) => Self::Cpu(Box::new(TinySkiaDevice::new(width, height))),
+            Ok(d) => Self::Gpu(Box::new(d)),
+            Err(_) => Self::Cpu(Box::new(TinySkiaDevice::new(w, h))),
         }
     }
-
     pub fn is_gpu(&self) -> bool {
         matches!(self, Self::Gpu(_))
     }
@@ -56,7 +37,7 @@ impl FallbackDevice {
 impl GpuDevice for FallbackDevice {
     fn draw(
         &mut self,
-        batches: &[irui_core::render::Batch],
+        batches: &[Batch],
         items: &[DisplayItem],
         interner: &irui_core::core::Interner,
     ) {
@@ -73,7 +54,6 @@ impl IRUIBackend for FallbackDevice {
     type Input = FrameInput;
     fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), String> {
         match self {
-            // CpuRenderer-style infallible adapters map to String::Ok.
             Self::Gpu(d) => d.render_frame(frame),
             Self::Cpu(d) => d.render_frame(frame).map_err(|e| match e {}),
         }
@@ -86,10 +66,6 @@ impl IRUIBackend for FallbackDevice {
     }
 }
 
-/// The minimal entry point: run a `Program` in a
-/// window. With `softbuffer` compiled in this dispatches through
-/// [`run_windowed_auto`] (GPU probed at startup, CPU fallback);
-/// without it, the wgpu runner directly.
 #[cfg(feature = "window")]
 pub fn run<P: irui_frontends::ui::Program>(
     model: P::Model,
@@ -106,9 +82,6 @@ pub fn run<P: irui_frontends::ui::Program>(
     }
 }
 
-/// Run the windowed app, choosing GPU or CPU at runtime: probe with a
-/// 1×1 offscreen wgpu renderer; if that fails (no adapter/device),
-/// run the softbuffer CPU runner instead. Same binary, same features.
 #[cfg(all(feature = "window", feature = "softbuffer"))]
 pub fn run_windowed_auto<P: irui_frontends::ui::Program>(
     model: P::Model,
@@ -127,8 +100,8 @@ mod tests {
     use irui_core::core::{Color, Interner, Rect};
 
     #[test]
-    fn forced_gpu_failure_falls_back_to_cpu_and_renders() {
-        let mut dev = FallbackDevice::from_gpu_result(Err("no gpu".to_owned()), 32, 32);
+    fn fallback_renders_cpu_and_optional_gpu() {
+        let mut dev = FallbackDevice::from_gpu_result(Err("no gpu".into()), 32, 32);
         assert!(!dev.is_gpu());
         let inr = Interner::new();
         let items = [DisplayItem::Rect {
@@ -137,40 +110,30 @@ mod tests {
             radius: 0.0,
             border: None,
         }];
-        let frame = Frame {
+        dev.render_frame(&Frame {
             items: &items,
             batches: &[],
             interner: &inr,
             damage_rects: &[],
+        })
+        .unwrap();
+        let FallbackDevice::Cpu(cpu) = &dev else {
+            panic!("expected CPU")
         };
-        dev.render_frame(&frame).expect("cpu fallback renders");
-        match &dev {
-            FallbackDevice::Cpu(cpu) => {
-                assert_eq!(cpu.frames, 1);
-                assert_eq!(
-                    cpu.framebuffer_argb()[5 * 32 + 5],
-                    Color::rgb(200, 30, 30).to_argb()
-                );
-            }
-            FallbackDevice::Gpu(_) => panic!("expected CPU fallback variant"),
+        assert_eq!(
+            (cpu.frames, cpu.framebuffer_argb()[5 * 32 + 5]),
+            (1, Color::rgb(200, 30, 30).to_argb())
+        );
+        if let Ok(d) = WgpuRenderer::new_offscreen(32, 32) {
+            let mut gpu = FallbackDevice::from_gpu_result(Ok(d), 32, 32);
+            assert!(gpu.is_gpu());
+            gpu.render_frame(&Frame {
+                items: &[],
+                batches: &[],
+                interner: &inr,
+                damage_rects: &[],
+            })
+            .unwrap();
         }
-    }
-
-    #[test]
-    fn gpu_path_renders_when_adapter_exists() {
-        let Ok(mut dev) = WgpuRenderer::new_offscreen(32, 32)
-            .map(|d| FallbackDevice::from_gpu_result(Ok(d), 32, 32))
-        else {
-            return;
-        };
-        assert!(dev.is_gpu());
-        let inr = Interner::new();
-        let frame = Frame {
-            items: &[],
-            batches: &[],
-            interner: &inr,
-            damage_rects: &[],
-        };
-        dev.render_frame(&frame).expect("gpu renders");
     }
 }
