@@ -6,6 +6,10 @@
 //! UIKit host (feature `uikit`) project controls and expose native events
 //! for the application to consume.
 
+// Every unsafe block in the native hosts states why it is sound. Tests drive
+// the same FFI directly and are exempt.
+#![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
+
 use irui_core::core::NodeId;
 use irui_core::tree::NodeSnapshot;
 use std::collections::BTreeMap;
@@ -81,6 +85,13 @@ impl<H: NativeHost> Projector<H> {
 
 #[cfg(all(feature = "windows", target_os = "windows"))]
 pub mod windows_host;
+
+#[cfg(any(
+    test,
+    all(feature = "appkit", target_os = "macos"),
+    all(feature = "uikit", any(target_os = "ios", target_os = "tvos")),
+))]
+mod apple_control_events;
 
 #[cfg(all(feature = "appkit", target_os = "macos"))]
 pub mod apple_host;

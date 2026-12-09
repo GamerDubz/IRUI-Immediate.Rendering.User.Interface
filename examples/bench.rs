@@ -9,17 +9,12 @@ struct Model {
     tick: Signal<u64>,
     churn: bool,
 }
-#[derive(Clone)]
-enum Msg {
-    #[allow(dead_code)]
-    None,
-}
 struct BenchApp;
 impl Program for BenchApp {
     type Model = Model;
-    type Msg = Msg;
-    fn update(_m: &mut Model, _msg: Msg) {}
-    fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
+    type Msg = ();
+    fn update(_m: &mut Model, _msg: ()) {}
+    fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
         let t = m.tick.get();
         ui.column(
             Style::default()

@@ -1,20 +1,22 @@
-//! # IRUI — immediate-mode UI that sleeps when nothing changes
+//! # IRUI: an immediate-mode UI that does no work when nothing changes
 //!
-//! IRUI renders on CPU or GPU from one scene. It takes one defining idea from
-//! each of five Rust GUI frameworks (it does not run apps written for them):
+//! An [`App`] owns a model and calls your [`Program::view`] whenever input, a
+//! [`Signal`] write or a timer wakes it. The view rebuilds a node tree in a
+//! slab arena; IRUI hashes each subtree, reuses cached layout for unchanged
+//! ones, diffs the result against the previous frame and repaints only the
+//! damaged rectangles. When nothing changed, the frame ends before layout.
 //!
-//! | From | What IRUI takes |
-//! |------|-------------------|
-//! | **GPUI** (Zed) | Retained arena tree, elements → batched scene, GPU-ready draw batches, damage-tracked repaint, hybrid immediate+retained model |
-//! | **egui** | Immediate-mode `Ui` (`ui.button(...)`, `ui.checkbox(...)`), painter-style scene building, hover/press handled in the view |
-//! | **Iced** | Elm architecture: `Program { Model, Msg, update, view }`, messages drained through `update` |
-//! | **Slint** | Reactive `Signal<T>` properties with dependency tracking — change a signal, only dependents repaint |
-//! | **CPUI** | A software CPU rasterizer consuming the same scene, so the UI runs with no GPU/windowing stack at all |
+//! The resulting batched scene is backend-neutral: the built-in CPU
+//! rasterizer, the wgpu renderer (`window`), the terminal device and the
+//! optional Vello, vello_cpu and tiny-skia devices all draw the same items.
 //!
-//! Performance machinery on top of those ideas: slab-arena nodes with
-//! sibling linked lists (zero per-node allocation), string interning, a
-//! structural-hash layout cache, pooled scene buffers, signal-version frame
-//! skipping, and sub-rectangle damage repaint on both renderers.
+//! State can flow three ways, freely mixed in one view:
+//!
+//! - **Messages**: widgets emit a `Msg` that [`Program::update`] applies
+//!   after the view returns, as in the example below.
+//! - **Immediate responses**: `if ui.button("+") { m.count += 1 }`.
+//! - **Signals**: reading a [`Signal`] in the view records a dependency, so a
+//!   later `set` wakes only the frames that read it.
 //!
 //! ```rust,no_run
 //! use irui::*;
@@ -45,67 +47,36 @@
 /// Crate version reported by the CLI and MCP server.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Optional features that can appear in [`compiled_features`], in report order.
+const OPTIONAL_FEATURES: &[(&str, bool)] = &[
+    ("window", cfg!(feature = "window")),
+    ("shaped-text", cfg!(feature = "shaped-text")),
+    ("mcp", cfg!(feature = "mcp")),
+    ("png-output", cfg!(feature = "png-output")),
+    ("svg-icons", cfg!(feature = "svg-icons")),
+    ("clipboard", cfg!(feature = "clipboard")),
+    ("accesskit", cfg!(feature = "accesskit")),
+    ("accesskit-winit", cfg!(feature = "accesskit-winit")),
+    ("rope", cfg!(feature = "rope")),
+    ("ui-events", cfg!(feature = "ui-events")),
+    ("parley-text", cfg!(feature = "parley-text")),
+    ("vello-cpu", cfg!(feature = "vello-cpu")),
+    ("vello", cfg!(feature = "vello")),
+    ("tiny-skia", cfg!(feature = "tiny-skia")),
+    ("ui-events-winit", cfg!(feature = "ui-events-winit")),
+    ("taffy-layout", cfg!(feature = "taffy-layout")),
+    ("softbuffer", cfg!(feature = "softbuffer")),
+    ("persistent-arena", cfg!(feature = "persistent-arena")),
+    ("file-dialog", cfg!(feature = "file-dialog")),
+];
+
 /// Optional features compiled into this build (for tooling/diagnostics).
 pub fn compiled_features() -> Vec<&'static str> {
-    let mut v = Vec::new();
-    if cfg!(feature = "window") {
-        v.push("window");
-    }
-    if cfg!(feature = "shaped-text") {
-        v.push("shaped-text");
-    }
-    if cfg!(feature = "mcp") {
-        v.push("mcp");
-    }
-    if cfg!(feature = "png-output") {
-        v.push("png-output");
-    }
-    if cfg!(feature = "svg-icons") {
-        v.push("svg-icons");
-    }
-    if cfg!(feature = "clipboard") {
-        v.push("clipboard");
-    }
-    if cfg!(feature = "accesskit") {
-        v.push("accesskit");
-    }
-    if cfg!(feature = "accesskit-winit") {
-        v.push("accesskit-winit");
-    }
-    if cfg!(feature = "rope") {
-        v.push("rope");
-    }
-    if cfg!(feature = "ui-events") {
-        v.push("ui-events");
-    }
-    if cfg!(feature = "parley-text") {
-        v.push("parley-text");
-    }
-    if cfg!(feature = "vello-cpu") {
-        v.push("vello-cpu");
-    }
-    if cfg!(feature = "vello") {
-        v.push("vello");
-    }
-    if cfg!(feature = "tiny-skia") {
-        v.push("tiny-skia");
-    }
-    if cfg!(feature = "ui-events-winit") {
-        v.push("ui-events-winit");
-    }
-    if cfg!(feature = "taffy-layout") {
-        v.push("taffy-layout");
-    }
-    if cfg!(feature = "softbuffer") {
-        v.push("softbuffer");
-    }
-    if cfg!(feature = "persistent-arena") {
-        v.push("persistent-arena");
-    }
-    if cfg!(feature = "file-dialog") {
-        v.push("file-dialog");
-    }
-    v
+    OPTIONAL_FEATURES
+        .iter()
+        .filter(|&&(_, enabled)| enabled)
+        .map(|&(name, _)| name)
+        .collect()
 }
 
 #[cfg(feature = "clipboard")]

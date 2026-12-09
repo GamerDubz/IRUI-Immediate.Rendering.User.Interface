@@ -9,17 +9,12 @@ use irui::*;
 struct Model {
     ed: TextEditor,
 }
-#[derive(Clone)]
-#[allow(dead_code)]
-enum Msg {
-    None,
-}
 struct EditorApp;
 impl Program for EditorApp {
     type Model = Model;
-    type Msg = Msg;
-    fn update(_m: &mut Model, _msg: Msg) {}
-    fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
+    type Msg = ();
+    fn update(_m: &mut Model, _msg: ()) {}
+    fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
         ui.column(
             Style::default()
                 .bg(Color::from_hex(0x14141a))

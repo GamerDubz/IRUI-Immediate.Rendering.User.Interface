@@ -33,8 +33,8 @@ def dependency_tables(manifest: dict):
 def violations(path: Path, manifest: dict, members: set[Path], shared: dict) -> list[str]:
     errors = []
     relative_path = path.relative_to(ROOT)
-    if any("compare-bench" in member.relative_to(ROOT).parts for member in members):
-        errors.append("compare-bench must remain outside the IRUI workspace")
+    if any("bench" in member.relative_to(ROOT).parts for member in members):
+        errors.append("bench/ must remain outside the IRUI workspace")
     for table, entries, is_runtime in dependency_tables(manifest):
         for name, spec in entries.items():
             spec = spec if isinstance(spec, dict) else {}
@@ -53,7 +53,7 @@ def violations(path: Path, manifest: dict, members: set[Path], shared: dict) -> 
             if path == CORE:
                 errors.append(f"{location}: irui-core is dependency-free")
             if crate in FORBIDDEN_CRATES:
-                errors.append(f"{location}: {crate} belongs in compare-bench/")
+                errors.append(f"{location}: {crate} belongs in the IRUI-compare-bench repository")
             if path == FACADE and is_runtime and not spec.get("optional") and dependency_dir not in members:
                 errors.append(f"{location}: facade runtime dependencies outside the workspace must be optional")
     return errors

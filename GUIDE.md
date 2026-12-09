@@ -4,7 +4,7 @@ These snippets follow the runnable [examples](examples). Use stable Rust
 with the MSVC toolchain on Windows. See [Contributing](CONTRIBUTING.md)
 for toolchain setup.
 
-## 1. Elm counter (Iced shape) — `examples/counter.rs`
+## 1. Messages and update — `examples/counter.rs`
 
 ```rust
 use irui::*;
@@ -41,7 +41,7 @@ app.write_ppm("frame.ppm").unwrap();        // CPU-rendered screenshot
 `ARCHITECTURE.md`). Hit-testing uses last frame's rects — `app.find_rect("+")`
 in tests finds a button's laid-out rect for simulating clicks.
 
-## 2. Immediate responses (egui/CPUI shape)
+## 2. Immediate responses
 
 Skip messages when you want direct mutation:
 
@@ -61,7 +61,7 @@ Or write the app in egui/CPUI *style* directly against IRUI's `Ui` via the
 for IRUI's own widgets — IRUI is not source-compatible with egui/CPUI,
 and no egui/CPUI code runs unmodified.
 
-## 3. Reactive signals (Slint/Floem shape)
+## 3. Reactive signals
 
 ```rust
 struct Model { tick: Signal<u64>, volume: Signal<f64> }
@@ -109,7 +109,7 @@ focus on the same row after sorting, even if that row moved out of view.
 The index callback is only used when the focused item's old index no longer
 matches. Each row's contents must fit the controller's row height.
 
-## 5. Custom widget (Floem/Xilem shape)
+## 5. Custom widgets
 
 ```rust
 struct Dial { on: bool }
@@ -178,7 +178,7 @@ ui.scope("form", |ui| { ui.text_input(&mut m.name, "name", Style::default()); })
 ui.key(42); ui.button("target");   // next widget only
 ```
 
-## 9. More paths (all implemented, see examples/tests)
+## 9. More features
 
 - **Signal-bound widgets**: `label_signal` / `checkbox_signal` /
   `slider_signal` — retained nodes mutated in place from signals without

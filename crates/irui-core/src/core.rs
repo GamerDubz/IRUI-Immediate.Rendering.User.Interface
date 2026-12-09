@@ -369,17 +369,39 @@ enum BidiClass {
     N,
 }
 
-fn bidi_class(ch: char) -> BidiClass {
-    match ch as u32 {
-        0x30..=0x39 => BidiClass::EN,
+#[inline]
+fn rtl_class(ch: char) -> Option<BidiClass> {
+    Some(match ch as u32 {
         0x0660..=0x0669 | 0x06F0..=0x06F9 => BidiClass::AN,
         0x0590..=0x05FF | 0xFB1D..=0xFB4F => BidiClass::R,
         0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFD | 0xFE70..=0xFEFF => {
             BidiClass::AL
         }
+        _ => return None,
+    })
+}
+
+// UTF-8 leading bytes covering the ranges in rtl_class; false positives
+// take the exact scalar check. Continuation bytes cannot match.
+fn maybe_rtl(text: &str) -> bool {
+    let (chunks, tail) = text.as_bytes().as_chunks::<32>();
+    let has_prefix = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .any(|&b| matches!(b, 0xD6..=0xDD | 0xE0 | 0xEF))
+    };
+    chunks
+        .iter()
+        .any(|chunk| !chunk.is_ascii() && has_prefix(chunk))
+        || has_prefix(tail)
+}
+
+fn bidi_class(ch: char) -> BidiClass {
+    rtl_class(ch).unwrap_or_else(|| match ch {
+        '0'..='9' => BidiClass::EN,
         _ if ch.is_alphabetic() => BidiClass::L,
         _ => BidiClass::N,
-    }
+    })
 }
 
 /// Reorder `text` from logical to visual order for per-character glyph
@@ -398,10 +420,7 @@ pub fn visual_order(text: &str) -> alloc::borrow::Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     // Fast path: no RTL/Arabic-Indic digits => no odd levels => no reorder.
-    if !text
-        .chars()
-        .any(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN))
-    {
+    if !maybe_rtl(text) || !text.chars().any(|c| rtl_class(c).is_some()) {
         return Cow::Borrowed(text);
     }
     let chars: Vec<char> = text.chars().collect();
@@ -577,31 +596,31 @@ pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec
         }
         let mut cur = String::new();
         for word in paragraph.split(' ') {
-            let candidate = if cur.is_empty() {
-                word.to_owned()
-            } else {
-                format!("{cur} {word}")
-            };
-            if measure(&candidate) <= max_w || cur.is_empty() {
-                if measure(&candidate) > max_w && cur.is_empty() {
-                    // Single over-long word: break by characters.
-                    let mut chunk = String::new();
+            let prefix = cur.len();
+            if prefix != 0 {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+            if measure(&cur) <= max_w || prefix == 0 {
+                if measure(&cur) > max_w && prefix == 0 {
+                    cur = String::new();
                     for ch in word.chars() {
-                        let next: String = chunk.chars().chain(core::iter::once(ch)).collect();
-                        if measure(&next) <= max_w || chunk.is_empty() {
-                            chunk = next;
-                        } else {
-                            lines.push(chunk);
-                            chunk = ch.to_string();
+                        let end = cur.len();
+                        cur.push(ch);
+                        if !(measure(&cur) <= max_w || end == 0) {
+                            cur.truncate(end);
+                            lines.push(cur);
+                            cur = ch.to_string();
                         }
                     }
-                    cur = chunk;
-                } else {
-                    cur = candidate;
                 }
             } else {
-                lines.push(core::mem::take(&mut cur));
-                cur = word.to_owned();
+                cur.truncate(prefix);
+                // A rejected long word must not leave its capacity in this line.
+                if cur.capacity() > prefix.saturating_mul(2).saturating_add(32) {
+                    cur.shrink_to_fit();
+                }
+                lines.push(core::mem::replace(&mut cur, word.to_owned()));
             }
         }
         lines.push(cur);
@@ -635,6 +654,12 @@ pub trait TextSystem {
     /// `None` falls back to the built-in bitmap font.
     fn glyph(&self, _ch: char, _px: f32) -> Option<GlyphImage> {
         None
+    }
+    /// Whether this instance always returns the same glyph for a scalar
+    /// and size, independent of prior calls. Defaults to false for plugins.
+    #[doc(hidden)]
+    fn stable_glyphs(&self) -> bool {
+        false
     }
     /// Vector outline of one glyph at `px` size `(advance, commands)`,
     /// pixel space relative to the glyph origin, y down from the baseline.
@@ -1107,6 +1132,29 @@ impl<T: Clone + PartialEq> Signal<T> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn word_wrap_does_not_keep_rejected_word_capacity_in_short_lines() {
+        let long = "é".repeat(4096);
+        let lines = wrap_lines(&format!("a {long}"), 2.0, |s| s.chars().count() as f32);
+        assert_eq!(lines, ["a", long.as_str()]);
+        assert!(lines[0].capacity() <= 34);
+    }
+
+    #[test]
+    fn word_wrap_keeps_measurement_inputs_and_multibyte_splits() {
+        use core::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        let lines = wrap_lines("ééé x  z\n", 2.0, |sample| {
+            calls.borrow_mut().push(sample.to_owned());
+            sample.chars().count() as f32
+        });
+        assert_eq!(lines, ["éé", "é", "x ", "z", ""]);
+        assert_eq!(
+            calls.into_inner(),
+            ["ééé", "ééé", "é", "éé", "ééé", "é x", "x ", "x ", "x  z"]
+        );
+    }
+
     #[cfg(not(feature = "std"))]
     #[test]
     fn local_signal_supports_shared_value_and_versions() {
@@ -1213,6 +1261,18 @@ mod tests {
         let _ = c.measure_str(&i, t, 14.0);
         assert_eq!(c.hits, 1);
         assert_eq!(c.misses, 1);
+    }
+
+    #[test]
+    fn utf8_prefilter_covers_all_rtl_scalars() {
+        let mut split = "x".repeat(31);
+        split.push('א');
+        assert!(maybe_rtl(&split));
+        for ch in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            if rtl_class(ch).is_some() {
+                assert!(maybe_rtl(ch.encode_utf8(&mut [0; 4])));
+            }
+        }
     }
 
     #[test]

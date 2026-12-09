@@ -6,6 +6,8 @@
 
 #[cfg(feature = "renderer")]
 pub mod gpu;
+#[cfg(feature = "renderer")]
+mod readback;
 #[cfg(feature = "window")]
 pub mod runner;
 #[cfg(feature = "vello")]

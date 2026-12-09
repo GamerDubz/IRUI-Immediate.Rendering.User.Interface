@@ -6,17 +6,12 @@ use irui::*;
 struct Model {
     pos: Signal<f64>,
 }
-#[derive(Clone)]
-#[allow(dead_code)]
-enum Msg {
-    None,
-}
 struct AnimApp;
 impl Program for AnimApp {
     type Model = Model;
-    type Msg = Msg;
-    fn update(_m: &mut Model, _msg: Msg) {}
-    fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
+    type Msg = ();
+    fn update(_m: &mut Model, _msg: ()) {}
+    fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
         let y = m.pos.get();
         ui.column(Style::default().grow(1.0), |ui| {
             ui.spacer(Style::default().height(y as f32));

@@ -1,15 +1,28 @@
-# IRUI (Immediate Rendering User Interface)
+# IRUI
 
-An immediate-mode Rust UI that sleeps when nothing changes and renders a
-shared scene on CPU or GPU. The core has no external dependencies.
+[![Rust checks](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/actions/workflows/check.yml/badge.svg)](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/actions/workflows/check.yml)
+[![crates.io](https://img.shields.io/crates/v/irui.svg)](https://crates.io/crates/irui)
+[![docs.rs](https://docs.rs/irui/badge.svg)](https://docs.rs/irui)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-See the [architecture](ARCHITECTURE.md) for design decisions and the
-[project index](PROJECT_INDEX.md) for design references.
+IRUI (Immediate Rendering User Interface) is an immediate-mode UI library for
+Rust that does no work when nothing changes. You write a plain `view`
+function; IRUI hashes the tree it builds, skips layout and paint for
+unchanged subtrees, and repaints only the damaged rectangles. The same scene
+renders through a GPU renderer, a software rasterizer or a terminal.
 
-See [Contributing](CONTRIBUTING.md) for development and review, and
-[Discussions](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/discussions) for questions.
-IRUI is available under either the [MIT License](LICENSE-MIT) or the
-[Apache License 2.0](LICENSE-APACHE).
+- **Idle is free.** The host sleeps until input, a signal write or a timer
+  wakes it. An unchanged frame does no layout and no drawing.
+- **Small, dependency-free core.** `irui-core` has no dependencies and no
+  `unsafe`, and builds for `wasm32-unknown-unknown` and bare-metal
+  `thumbv7em-none-eabi`. Windows, GPUs, text shaping and accessibility are
+  opt-in features.
+- **One scene, many targets.** GPU (wgpu, Vello), software, terminal and
+  bare-metal backends draw the same batched scene. A web target projects it
+  to the DOM, and Win32, AppKit, GTK and UIKit hosts map it onto native
+  controls.
+- **Testable without a screen.** Drive clicks and keys headlessly, query
+  the accessibility tree and compare rendered pixels in ordinary unit tests.
 
 ## Quickstart
 
@@ -57,64 +70,53 @@ fn main() {
 }
 ```
 
-Or with egui-style direct responses (no Msg): `if ui.button("+") { m.count += 1 }`.
-And with Slint-style reactivity: keep state in a `Signal<i32>`, read it with
-`.get()` in the view — `signal.set(2)` marks dependent frames dirty
-automatically (equal-value `set` is a no-op).
+Views can also react without messages. `if ui.button("+") { m.count += 1 }`
+handles a click inline, and keeping state in a `Signal<i32>` that the view
+reads with `.get()` marks dependent frames dirty when the signal changes
+(an equal-value `set` is a no-op). The [guide](GUIDE.md) covers all three
+styles.
 
-Optional `svg-icons` supports small bundled SVG icons via
-[`SvgIcon`](src/svg.rs). Rasterize once and keep the icon in your app model.
+## Cargo features
 
-## CLI and agent tooling
+The default build has no optional dependencies. Commonly used features:
 
-Install the CLI and MCP server from crates.io.
+| Feature | Adds |
+| --- | --- |
+| `window` | Native windows (winit) and the wgpu GPU renderer |
+| `shaped-text` | Unicode shaping and glyph rasterization from system fonts (cosmic-text) |
+| `softbuffer` | A CPU-rendered window for machines without a usable GPU |
+| `accesskit`, `accesskit-winit` | Accessibility tree conversion and live platform accessibility |
+| `clipboard`, `file-dialog` | OS clipboard and native file dialogs |
+| `tui` | A terminal runner over the same scene |
+| `svg-icons`, `png-output` | Small rasterized SVG icons; PNG screenshots for the CLI |
+| `mcp` | The `irui` CLI and its read-only [MCP server](docs/cli.md) |
 
-```sh
-cargo install irui --features mcp
-irui --help
-```
+The [manifest](Cargo.toml) documents the remaining backends: alternative
+layout (`taffy-layout`, `kasuari-layout`), text (`parley-text`) and rendering
+(`vello`, `vello-cpu`, `tiny-skia`) engines, and input (`ui-events`).
 
-`irui inspect --json` returns the built-in counter's viewport, text, and
-frame counters without writing a file. Use `irui render preview.ppm` to
-export an image locally. To build from source, run
-`cargo build --locked --release --features mcp --bin irui` in a checkout.
+## Examples and extensions
 
-Run `irui replay trace.json new.ppm` to replay input on the built-in counter
-and write a PPM image to a new path. The command prints a stable accessibility
-snapshot as JSON. Use `irui inspect --trace trace.json` for the same JSON
-without rendering pixels or writing an image. The trace is a JSON array of up to 256 events and 64 KiB,
-such as `[{"key":"Tab"},{"key":"Enter"}]`. Supported keys are `Tab`,
-`BackTab`, `Enter`, and `Space`. A pointer event uses `{"click":[x,y]}`
-with coordinates inside the 400 × 300 viewport.
-
-Use `cargo install irui --features png-output` to enable PNG.
-Pass a `.png` output path to either `render` or `replay`; PPM remains the default.
-
-For MCP, point your client's stdio command at the built `irui` executable
-and pass `["mcp"]` as its arguments. Run a read-only inspection using the tools listed by the server.
-
-To verify the MCP connection without a client, run this read-only session
-with the installed CLI in Bash or another POSIX shell.
+Clone the repository to run the bundled headless counter. It writes
+`target/counter.ppm`.
 
 ```sh
-irui mcp <<'JSONL'
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"irui-smoke","version":"1"}}}
-{"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"irui_inspect"}}
-JSONL
+git clone https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface.git irui
+cd irui
+cargo run --locked --example counter
 ```
 
-Expect three JSON responses: the negotiated protocol version, five read-only
-tools, and the built-in counter's 400 × 300 viewport with `count: 0`. No file is
-created. This smoke test inspects the demo, not another running IRUI app.
+- [Guide](GUIDE.md) for state, signals, virtual lists and custom widgets.
+- [Examples](examples) for headless, windowed, terminal and editor demos.
+- [Testing](TESTING.md) for input simulation and GPU smoke runs.
 
-Use the `irui_replay` tool to replay inline events instead of creating a trace
-file. For example, call it with `{"events":[{"key":"Tab"},{"key":"Enter"}]}`.
-It returns the same accessibility snapshot as `irui inspect --trace`. Each call
-starts a fresh built-in counter, never reads or writes files, and never sends
-input to the host. Invalid events report their position so clients can fix the
-trace.
+Run the [two-pane layout demo](examples/panels.rs) with
+`cargo run --locked --features window --example panels -- --layout panels.layout`.
+Drag the divider, choose which panels are open, and click **Save layout**.
+Reopen with the same file to restore the layout.
+Click **Reload layout** to apply edits to the file. An invalid or unreadable
+file leaves the current layout intact. To validate the file without opening a
+window, run `cargo run --locked --example panels -- --check-layout panels.layout`.
 
 ## Component workbench
 
@@ -133,9 +135,6 @@ a row and press Page Up/Down. **Reset scenario** restores the starting state.
 position. The **Last interaction** panel reports focus, CPU frame time,
 layout cache hits, and repaint area after input or a window resize.
 See the [virtual list guide](GUIDE.md#4-widgets--virtual-lists--examplesdashboardrs).
-The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/)
-without pulling egui into IRUI. The standalone [Fastframe comparison](compare-bench/fastframe-list/)
-measures fixed-viewport updates without adding a core dependency.
 
 ## Read-only data grid
 
@@ -146,32 +145,7 @@ operate the width buttons, select a cell, or page through the grid.
 **Copy row as TSV** copies the selected record in column order.
 The example keeps selection by record ID across sorts and builds only 10 rows
 at a time. For a headless preview, omit the features to write
-`target/data-grid.ppm`. Inspired by [RustGrid](https://github.com/yisier/rustgrid),
-with no database or GPUI dependency.
-
-## Examples and extensions
-
-Clone the repository to run the bundled headless counter. It writes
-`target/counter.ppm`.
-
-```sh
-git clone https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface.git irui
-cd irui
-cargo run --locked --example counter
-```
-
-- [Guide](GUIDE.md) for state, signals, virtual lists and custom widgets.
-- [Examples](examples) for headless, windowed, terminal and editor demos.
-- [Contributing](CONTRIBUTING.md) for build and CI checks.
-- [Testing](TESTING.md) for input simulation and GPU smoke runs.
-
-Run the [two-pane layout demo](examples/panels.rs) with
-`cargo run --locked --features window --example panels -- --layout panels.layout`.
-Drag the divider, choose which panels are open, and click **Save layout**.
-Reopen with the same file to restore the layout.
-Click **Reload layout** to apply edits to the file. An invalid or unreadable
-file leaves the current layout intact. To validate the file without opening a
-window, run `cargo run --locked --example panels -- --check-layout panels.layout`.
+`target/data-grid.ppm`.
 
 ## Platform and text behavior
 
@@ -182,3 +156,23 @@ color emoji are outside the current glyph interface.
 
 An `App` owns one window's scene. Multiple windows are coordinated by
 the host. Windowed coordinates currently use physical pixels.
+
+## Documentation
+
+- [Guide](GUIDE.md): state, signals, virtual lists and custom widgets
+- [Architecture](ARCHITECTURE.md) and [design records](docs/adr): why IRUI works the way it does
+- [Testing](TESTING.md): headless input, pixel checks and GPU smoke runs
+- [CLI and MCP server](docs/cli.md): render, inspect and replay from the command line
+- [Prior art](PROJECT_INDEX.md): the projects that informed IRUI's design
+- [Comparison benchmarks](https://github.com/QromaDigital/IRUI-compare-bench): IRUI against egui, Iced, Slint, GPUI and Fastframe
+
+## Contributing
+
+See [Contributing](CONTRIBUTING.md) for local checks and the release process,
+and [Discussions](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/discussions)
+for questions.
+
+## License
+
+IRUI is available under either the [MIT License](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option.

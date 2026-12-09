@@ -409,6 +409,43 @@ pub(crate) fn offscreen_instance() -> wgpu::Instance {
     wgpu::Instance::new(descriptor)
 }
 
+pub(crate) fn device_desc(label: &str, features: wgpu::Features) -> wgpu::DeviceDescriptor<'_> {
+    wgpu::DeviceDescriptor {
+        label: Some(label),
+        required_features: features,
+        required_limits: wgpu::Limits::default(),
+        memory_hints: wgpu::MemoryHints::default(),
+        trace: wgpu::Trace::Off,
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+    }
+}
+
+// Each renderer chooses its compatible format before configuring.
+pub(crate) fn surface_config(
+    caps: &wgpu::SurfaceCapabilities,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> wgpu::SurfaceConfiguration {
+    wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        width: width.max(1),
+        height: height.max(1),
+        present_mode: *caps
+            .present_modes
+            .first()
+            .unwrap_or(&wgpu::PresentMode::Fifo),
+        alpha_mode: *caps
+            .alpha_modes
+            .first()
+            .unwrap_or(&wgpu::CompositeAlphaMode::Auto),
+        view_formats: vec![],
+        desired_maximum_frame_latency: 2,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+    }
+}
+
 fn timestamp_if_supported(adapter: &wgpu::Adapter) -> wgpu::Features {
     if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
         wgpu::Features::TIMESTAMP_QUERY
@@ -754,15 +791,9 @@ impl WgpuRenderer {
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .map_err(|e| format!("request_adapter failed: {e:?}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("irui-gpu"),
-            required_features: timestamp_if_supported(&adapter),
-            required_limits: wgpu::Limits::default(),
-            memory_hints: wgpu::MemoryHints::default(),
-            trace: wgpu::Trace::Off,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        }))
-        .map_err(|e| format!("request_device failed: {e:?}"))?;
+        let desc = device_desc("irui-gpu", timestamp_if_supported(&adapter));
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc))
+            .map_err(|e| format!("request_device failed: {e:?}"))?;
         let fmt = wgpu::TextureFormat::Rgba8UnormSrgb;
         let mut r = Self::finish(
             device.clone(),
@@ -815,34 +846,10 @@ impl WgpuRenderer {
                 )
             })
             .unwrap_or(caps.formats[0]);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("irui-gpu"),
-            required_features: timestamp_if_supported(&adapter),
-            required_limits: wgpu::Limits::default(),
-            memory_hints: wgpu::MemoryHints::default(),
-            trace: wgpu::Trace::Off,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        }))
-        .map_err(|e| format!("request_device failed: {e:?}"))?;
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: width.max(1),
-            height: height.max(1),
-            present_mode: caps
-                .present_modes
-                .first()
-                .copied()
-                .unwrap_or(wgpu::PresentMode::Fifo),
-            alpha_mode: caps
-                .alpha_modes
-                .first()
-                .copied()
-                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
+        let desc = device_desc("irui-gpu", timestamp_if_supported(&adapter));
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc))
+            .map_err(|e| format!("request_device failed: {e:?}"))?;
+        let config = surface_config(&caps, format, width, height);
         surface.configure(&device, &config);
         let mut r = Self::finish(
             device,
@@ -1082,68 +1089,14 @@ impl WgpuRenderer {
     pub fn read_offscreen(&self) -> Result<(u32, u32, Vec<u8>), String> {
         let tex = self.offscreen.as_ref().ok_or("not an offscreen renderer")?;
         let (w, h) = (tex.width(), tex.height());
-        let row_pitch = (w * 4).div_ceil(256) * 256;
-        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("irui-readback"),
-            size: (row_pitch * h) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("irui-copy"),
-            });
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row_pitch),
-                    rows_per_image: Some(h),
-                },
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit(Some(enc.finish()));
-        let (tx, rx) = std::sync::mpsc::channel();
-        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            match rx.try_recv() {
-                Ok(Ok(())) => break,
-                Ok(Err(e)) => return Err(format!("map failed: {e:?}")),
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    if std::time::Instant::now() > deadline {
-                        return Err("readback timed out".into());
-                    }
-                    let _ = self.device.poll(wgpu::PollType::Poll);
-                    std::thread::yield_now();
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    return Err("map channel closed".into())
-                }
-            }
-        }
-        let mapped = buf.slice(..).get_mapped_range().expect("readback mapping");
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for row in mapped.chunks(row_pitch as usize) {
-            out.extend_from_slice(&row[..(w * 4) as usize]);
-        }
-        drop(mapped);
-        buf.unmap();
+        let out = crate::readback::rgba8(
+            &self.device,
+            &self.queue,
+            tex,
+            (w, h),
+            "irui-readback",
+            "irui-copy",
+        )?;
         Ok((w, h, out))
     }
 }
@@ -1195,6 +1148,27 @@ impl IRUIBackend for WgpuRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_config_keeps_mode_order_and_caller_format() {
+        use wgpu::{CompositeAlphaMode as Alpha, PresentMode as Present, TextureFormat as Format};
+        let mut caps = wgpu::SurfaceCapabilities::default();
+        caps.alpha_modes.clear();
+        let linear = Format::Bgra8Unorm;
+        let fallback = surface_config(&caps, linear, 0, 0);
+        assert_eq!(fallback.format, linear);
+        assert_eq!((fallback.width, fallback.height), (1, 1));
+        assert_eq!(fallback.present_mode, Present::Fifo);
+        assert_eq!(fallback.alpha_mode, Alpha::Auto);
+        caps.present_modes = vec![Present::Mailbox, Present::Fifo];
+        caps.alpha_modes = vec![Alpha::PreMultiplied, Alpha::Opaque];
+        let srgb = Format::Bgra8UnormSrgb;
+        let preferred = surface_config(&caps, srgb, 31, 22);
+        assert_eq!(preferred.format, srgb);
+        assert_eq!((preferred.width, preferred.height), (31, 22));
+        assert_eq!(preferred.present_mode, caps.present_modes[0]);
+        assert_eq!(preferred.alpha_mode, caps.alpha_modes[0]);
+    }
 
     #[test]
     fn instances_are_one_per_quad_not_per_vertex() {

@@ -10,7 +10,6 @@ fn main() {
     }
     #[derive(Clone)]
     enum Msg {
-        #[allow(dead_code)]
         Inc,
     }
     struct CounterApp;

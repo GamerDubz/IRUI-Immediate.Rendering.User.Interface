@@ -1699,6 +1699,7 @@ dependencies = [
  "irui-core",
  "irui-layout",
  "ui-events",
+ "winit",
 ]
 
 [[package]]

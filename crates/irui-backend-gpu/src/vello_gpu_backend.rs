@@ -106,15 +106,9 @@ impl VelloDevice {
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .map_err(|e| format!("request_adapter failed: {e:?}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("irui-vello"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            memory_hints: wgpu::MemoryHints::default(),
-            trace: wgpu::Trace::Off,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        }))
-        .map_err(|e| format!("request_device failed: {e:?}"))?;
+        let desc = crate::gpu::device_desc("irui-vello", wgpu::Features::empty());
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc))
+            .map_err(|e| format!("request_device failed: {e:?}"))?;
         Self::new_with(device, queue, width, height)
     }
 
@@ -181,34 +175,10 @@ impl VelloDevice {
                 )
             })
             .ok_or("no non-srgb surface format for vello blit")?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("irui-vello"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            memory_hints: wgpu::MemoryHints::default(),
-            trace: wgpu::Trace::Off,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        }))
-        .map_err(|e| format!("request_device failed: {e:?}"))?;
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: width.max(1),
-            height: height.max(1),
-            present_mode: caps
-                .present_modes
-                .first()
-                .copied()
-                .unwrap_or(wgpu::PresentMode::Fifo),
-            alpha_mode: caps
-                .alpha_modes
-                .first()
-                .copied()
-                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
+        let desc = crate::gpu::device_desc("irui-vello", wgpu::Features::empty());
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc))
+            .map_err(|e| format!("request_device failed: {e:?}"))?;
+        let config = crate::gpu::surface_config(&caps, format, width, height);
         surface.configure(&device, &config);
         let blitter = wgpu::util::TextureBlitter::new(&device, format);
         let mut dev = Self::new_with(device, queue, width, height)?;
@@ -265,70 +235,14 @@ impl VelloDevice {
 
     /// Read back the offscreen target as RGBA8 rows (tightly packed).
     pub fn read_rgba8(&self) -> Result<Vec<u8>, String> {
-        let (w, h) = (self.width, self.height);
-        let row_pitch = (w * 4).div_ceil(256) * 256;
-        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("irui-vello-readback"),
-            size: (row_pitch * h) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("irui-vello-copy"),
-            });
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row_pitch),
-                    rows_per_image: Some(h),
-                },
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit(Some(enc.finish()));
-        let (tx, rx) = std::sync::mpsc::channel();
-        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            match rx.try_recv() {
-                Ok(Ok(())) => break,
-                Ok(Err(e)) => return Err(format!("map failed: {e:?}")),
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    if std::time::Instant::now() > deadline {
-                        return Err("readback timed out".into());
-                    }
-                    let _ = self.device.poll(wgpu::PollType::Poll);
-                    std::thread::yield_now();
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    return Err("map channel closed".into())
-                }
-            }
-        }
-        let mapped = buf.slice(..).get_mapped_range().expect("readback mapping");
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for row in mapped.chunks(row_pitch as usize) {
-            out.extend_from_slice(&row[..(w * 4) as usize]);
-        }
-        drop(mapped);
-        buf.unmap();
-        Ok(out)
+        crate::readback::rgba8(
+            &self.device,
+            &self.queue,
+            &self.texture,
+            (self.width, self.height),
+            "irui-vello-readback",
+            "irui-vello-copy",
+        )
     }
 }
 
@@ -501,6 +415,41 @@ mod tests {
             &[30, 30, 200, 255],
             "rect pixel on shared device"
         );
+    }
+
+    #[test]
+    fn offscreen_readbacks_strip_row_padding() {
+        const WIDTH: u32 = 65;
+        const HEIGHT: u32 = 3;
+        let mut quad =
+            crate::gpu::WgpuRenderer::new_offscreen(WIDTH, HEIGHT).expect("quad renderer");
+        let mut vello =
+            VelloDevice::new_with(quad.device().clone(), quad.queue().clone(), WIDTH, HEIGHT)
+                .expect("vello on shared device");
+        let rows = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+        let items = std::array::from_fn::<_, 3, _>(|y| {
+            let [r, g, b, _] = rows[y];
+            DisplayItem::Rect {
+                rect: Rect::new(0.0, y as f32, WIDTH as f32, 1.0),
+                color: Color::rgb(r, g, b),
+                radius: 0.0,
+                border: None,
+            }
+        });
+        let interner = Interner::new();
+        quad.draw(&[], &items, &interner);
+        vello.draw(&[], &items, &interner);
+        assert_eq!(vello.frames, 1);
+        let (width, height, quad_pixels) = quad.read_offscreen().expect("quad readback");
+        assert_eq!((width, height), (WIDTH, HEIGHT));
+        let vello_pixels = vello.read_rgba8().expect("vello readback");
+        let expected: Vec<_> = rows
+            .into_iter()
+            .flat_map(|rgba| rgba.repeat(WIDTH as usize))
+            .collect();
+        assert_eq!(quad_pixels, expected);
+        assert_eq!(vello_pixels, expected);
+        eprintln!("adapter: {}", quad.adapter_name);
     }
 
     #[test]
