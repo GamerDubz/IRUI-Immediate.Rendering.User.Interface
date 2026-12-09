@@ -20,6 +20,7 @@ pub mod html;
 pub mod input;
 mod perfetto;
 pub mod ui;
+pub mod widget;
 #[cfg(feature = "winit-input")]
 #[doc(hidden)]
 pub mod winit_input;

@@ -16,8 +16,10 @@ pub use crate::core::{
     Align, Color, Direction, Edges, Justify, KeyAction, NodeId, Point, Rect, Signal, Size, Style,
     TextEditor,
 };
+pub use crate::extend::{Immediate, ImmediateApp, NoMsg};
 pub use crate::tree::{AccessInfo, AccessRole, CustomWidget, WidgetEvent};
 pub use crate::ui::{App, FrameInput, Program, ScrollController, TestHarness, Ui};
+pub use crate::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
 
 #[cfg(feature = "window")]
 pub use crate::run;
