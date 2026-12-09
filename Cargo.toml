@@ -60,10 +60,14 @@ shaped-text = [
     "irui-backend-gpu/shaped-text",
     "irui-backend-cpu/shaped-text",
 ]
-# CLI + MCP stdio binary; use a standards-compliant JSON parser.
-mcp = ["dep:serde_json"]
-# PNG screenshots for the CLI, without changing default PPM output.
-png-output = ["mcp", "dep:png"]
+# CLI + MCP stdio binary; use a standards-compliant JSON parser. PNG encodes
+# MCP screenshots; `automation` lets the server attach to running apps.
+mcp = ["dep:serde_json", "dep:png", "automation"]
+# PNG output for `irui render`/`irui replay`, without changing default PPM output.
+png-output = ["mcp"]
+# Loopback endpoint (IRUI_AUTOMATION=1) that lets tests and AI agents click,
+# type, read the accessibility tree and take screenshots of a running app.
+automation = ["irui-frontends/automation"]
 # Rasterize small SVG icon assets outside the rendering loop.
 svg-icons = ["dep:resvg"]
 # OS clipboard via arboard (Ctrl+V paste in the winit runner).

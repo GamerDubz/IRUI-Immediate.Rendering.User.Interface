@@ -18,9 +18,20 @@ pub enum InputResponse {
 pub struct WinitInput {
     frame: FrameInput,
     modifiers: ModifiersState,
+    synthetic: bool,
 }
 
 impl WinitInput {
+    /// Input holding one prepared frame, e.g. from the automation endpoint.
+    /// Live pointer state from the window does not override it.
+    pub fn synthetic(frame: FrameInput) -> Self {
+        Self {
+            frame,
+            modifiers: ModifiersState::default(),
+            synthetic: true,
+        }
+    }
+
     pub fn on_event(
         &mut self,
         event: WindowEvent,
@@ -121,6 +132,7 @@ impl WinitInput {
         pointer: Option<FrameInput>,
         access_click: Option<NodeId>,
     ) -> FrameInput {
+        let pointer = pointer.filter(|_| !self.synthetic);
         let f = &mut self.frame;
         let mut out = FrameInput {
             mouse: f.mouse,
@@ -133,7 +145,7 @@ impl WinitInput {
             ime_composition: f.ime_composition.clone(),
             ime_commit: f.ime_commit.take(),
             key: f.key.take(),
-            access_click,
+            access_click: access_click.or(f.access_click.take()),
         };
         if let Some(p) = pointer {
             if out.scroll_y == 0.0 {
@@ -326,9 +338,50 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         waker_registered: bool,
         proxy: Option<EventLoopProxy<E>>,
         backend: B,
+        #[cfg(feature = "automation")]
+        automation: Option<crate::automation::Automation>,
+        /// Wake events sent by the automation thread and not yet received.
+        #[cfg(feature = "automation")]
+        automation_wakes: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[cfg(feature = "automation")]
+    impl<P: Program, E: Send + 'static, B: WinitBackend<P, E>> Loop<P, E, B> {
+        fn poll_automation(&mut self) {
+            let (Some(auto), Some(app)) = (&self.automation, &mut self.app) else {
+                return;
+            };
+            let backend = &mut self.backend;
+            auto.poll_with(app, |app, input| {
+                backend.on_redraw(app, &mut WinitInput::synthetic(input.clone()));
+            });
+        }
     }
     impl<P: Program, E: Send + 'static, B: WinitBackend<P, E>> ApplicationHandler<E> for Loop<P, E, B> {
         fn user_event(&mut self, _: &ActiveEventLoop, ev: E) {
+            // An automation request only renders the frames it asks for, so
+            // reading the tree or stats never repaints an idle window.
+            #[cfg(feature = "automation")]
+            {
+                use std::sync::atomic::Ordering;
+                // Claim one pending automation wake, if any. A plain CAS loop
+                // keeps this warning-free on both the MSRV and newer toolchains.
+                let wakes = &self.automation_wakes;
+                let mut n = wakes.load(Ordering::Acquire);
+                let ours = loop {
+                    if n == 0 {
+                        break false;
+                    }
+                    match wakes.compare_exchange_weak(n, n - 1, Ordering::AcqRel, Ordering::Acquire)
+                    {
+                        Ok(_) => break true,
+                        Err(current) => n = current,
+                    }
+                };
+                self.poll_automation();
+                if ours {
+                    return;
+                }
+            }
             if self.backend.on_user_event(ev, self.app.as_mut()) {
                 if let Some(w) = &self.window {
                     w.request_redraw();
@@ -366,6 +419,23 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                     irui_core::core::register_wakeup(move || {
                         let _ = p.send_event(B::wake_event());
                     });
+                }
+                #[cfg(feature = "automation")]
+                if let Some(p) = self.proxy.clone() {
+                    let (p, wakes) = (std::sync::Mutex::new(p), self.automation_wakes.clone());
+                    self.automation = match crate::automation::Automation::from_env(move || {
+                        if let Ok(p) = p.lock() {
+                            wakes.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                            let _ = p.send_event(B::wake_event());
+                        }
+                    }) {
+                        Some(Ok(a)) => Some(a),
+                        Some(Err(e)) => {
+                            eprintln!("irui automation: {e}");
+                            None
+                        }
+                        None => None,
+                    };
                 }
             }
             let mut attrs = WindowAttributes::default()
@@ -471,6 +541,10 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         waker_registered: false,
         proxy: None,
         backend,
+        #[cfg(feature = "automation")]
+        automation: None,
+        #[cfg(feature = "automation")]
+        automation_wakes: Arc::default(),
     };
     let el = EventLoop::<E>::with_user_event().build()?;
     runner.proxy = Some(el.create_proxy());

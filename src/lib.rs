@@ -57,6 +57,7 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("window", cfg!(feature = "window")),
     ("shaped-text", cfg!(feature = "shaped-text")),
     ("mcp", cfg!(feature = "mcp")),
+    ("automation", cfg!(feature = "automation")),
     ("png-output", cfg!(feature = "png-output")),
     ("svg-icons", cfg!(feature = "svg-icons")),
     ("clipboard", cfg!(feature = "clipboard")),
@@ -107,6 +108,8 @@ pub use irui_layout::shaping;
 pub mod prelude;
 
 pub use irui_core::{anim, core, executor, geom, theme};
+#[cfg(feature = "automation")]
+pub use irui_frontends::automation;
 pub use irui_frontends::{effect, extend, ui};
 
 /// Scene types and devices from `irui-core`, plus the terminal device.

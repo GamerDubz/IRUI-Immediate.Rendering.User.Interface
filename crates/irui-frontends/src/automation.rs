@@ -1,0 +1,623 @@
+//! Opt-in automation endpoint: lets tests and AI agents drive a running app.
+//!
+//! An app started with `IRUI_AUTOMATION=1` (or `IRUI_AUTOMATION=127.0.0.1:PORT`)
+//! listens on a loopback TCP port. Each request is one JSON object per line and
+//! gets one JSON reply per line. The `irui mcp --attach ADDR` server speaks this
+//! protocol, so an MCP client can click, type, read the accessibility tree and
+//! take screenshots of any IRUI app.
+//!
+//! The winit runners (`run_windowed`, `run_windowed_cpu`) start the endpoint
+//! on their own when the variable is set and the `automation` feature is on.
+//! Other hosts create an [`Automation`] and call [`Automation::poll_with`]
+//! from their event loop, passing a closure that renders one frame.
+//!
+//! Requests (`"cmd"` selects the command; an optional `"id"` is echoed back):
+//!
+//! | `cmd` | Arguments | Reply |
+//! | --- | --- | --- |
+//! | `info` | | toolkit name, version, protocol, viewport |
+//! | `tree` | | accessibility nodes (`id`, `parent`, `role`, `label`, `rect`, state) |
+//! | `texts` | | every text item in the current scene |
+//! | `stats` | | frame counters (`frames`, `skippedFrames`, `paintSkippedFrames`, ...) |
+//! | `click` | target | runs the click; `frames` it took |
+//! | `hover` | target | moves the pointer |
+//! | `scroll` | target, `dy` | scrolls by `dy` pixels at the target |
+//! | `focus` | `node` | moves keyboard focus |
+//! | `type` | `text` | inserts text into the focused input |
+//! | `paste` | `text` | pastes text into the focused input |
+//! | `key` | `key` | presses `Tab`, `BackTab`, `Enter`, `Space`, `Left`, `Right`, `Home`, `End`, `Delete`, `Backspace`, `PageUp` or `PageDown` |
+//! | `screenshot` | | `width`, `height` and base64 `rgb` bytes (row-major, 3 bytes per pixel) |
+//!
+//! A target is `{"node": "<id>"}` from `tree`, `{"label": "Save"}` with an
+//! optional `"role"`, or `{"x": 10, "y": 20}` in viewport pixels. Node ids are
+//! strings because they do not fit in a JSON double.
+//!
+//! The endpoint only binds loopback addresses. While it is on, any local
+//! process can drive the app, so enable it only for tests and agent sessions.
+
+use crate::ui::{App, FrameInput, Program};
+use irui_core::core::{KeyAction, NodeId, Point, Rect};
+use irui_core::render::CpuRenderer;
+use irui_core::tree::{AccessNode, AccessRole, Damage};
+use serde_json::{json, Map, Value};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+/// Environment variable that turns the endpoint on in the built-in runners.
+pub const ENV_VAR: &str = "IRUI_AUTOMATION";
+/// When set, the runner writes the bound address to this file (useful with port 0).
+pub const ADDR_FILE_ENV_VAR: &str = "IRUI_AUTOMATION_ADDR_FILE";
+/// Protocol version reported by `info`.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// Longest accepted request line.
+pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// How long a connection waits for the app's event loop to answer.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Job {
+    req: Value,
+    reply: Sender<Value>,
+}
+
+/// A loopback automation endpoint whose requests are answered on the UI thread.
+pub struct Automation {
+    rx: Receiver<Job>,
+    addr: SocketAddr,
+}
+
+impl Automation {
+    /// Listen on `addr` (loopback only). `wake` is called from the network
+    /// thread whenever a request arrives, so a sleeping event loop can poll.
+    pub fn bind(
+        addr: impl ToSocketAddrs,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let addrs: Vec<_> = addr
+            .to_socket_addrs()?
+            .filter(|a| a.ip().is_loopback())
+            .collect();
+        if addrs.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "IRUI automation only listens on loopback addresses",
+            ));
+        }
+        let listener = TcpListener::bind(&addrs[..])?;
+        let addr = listener.local_addr()?;
+        let (tx, rx) = mpsc::channel();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        thread::Builder::new()
+            .name("irui-automation".into())
+            .spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let (tx, wake) = (tx.clone(), wake.clone());
+                    let _ = thread::Builder::new()
+                        .name("irui-automation-conn".into())
+                        .spawn(move || serve_connection(stream, &tx, &*wake));
+                }
+            })?;
+        Ok(Self { rx, addr })
+    }
+
+    /// Start the endpoint when [`ENV_VAR`] is set: `1` picks a free port on
+    /// 127.0.0.1, anything else is used as the address. Prints the bound
+    /// address to stderr and, if [`ADDR_FILE_ENV_VAR`] is set, writes it there.
+    pub fn from_env(wake: impl Fn() + Send + Sync + 'static) -> Option<io::Result<Self>> {
+        let v = std::env::var(ENV_VAR)
+            .ok()
+            .filter(|v| !v.is_empty() && v != "0")?;
+        let addr = if v == "1" { "127.0.0.1:0" } else { v.as_str() };
+        Some(Self::bind(addr, wake).and_then(|a| {
+            eprintln!("irui automation: listening on {}", a.addr);
+            if let Some(path) = std::env::var_os(ADDR_FILE_ENV_VAR) {
+                std::fs::write(path, a.addr.to_string())?;
+            }
+            Ok(a)
+        }))
+    }
+
+    /// The bound address.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Answer every pending request, rendering frames with [`App::frame`].
+    pub fn poll<P: Program>(&self, app: &mut App<P>) -> usize {
+        self.poll_with(app, |a, i| {
+            a.frame(i);
+        })
+    }
+
+    /// Answer every pending request. `frame` must render one frame of `app`
+    /// with the given input on the host's real device, so the window shows
+    /// what the agent did.
+    pub fn poll_with<P: Program>(
+        &self,
+        app: &mut App<P>,
+        mut frame: impl FnMut(&mut App<P>, &FrameInput),
+    ) -> usize {
+        let mut n = 0;
+        while let Ok(job) = self.rx.try_recv() {
+            let _ = job.reply.send(handle_request(app, &job.req, &mut frame));
+            n += 1;
+        }
+        n
+    }
+
+    /// Wait up to `timeout` for a request, then answer it and any others
+    /// already queued. For headless hosts that have nothing else to do.
+    pub fn wait_with<P: Program>(
+        &self,
+        app: &mut App<P>,
+        timeout: Duration,
+        mut frame: impl FnMut(&mut App<P>, &FrameInput),
+    ) -> usize {
+        match self.rx.recv_timeout(timeout) {
+            Ok(job) => {
+                let _ = job.reply.send(handle_request(app, &job.req, &mut frame));
+                1 + self.poll_with(app, frame)
+            }
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => 0,
+        }
+    }
+}
+
+fn serve_connection(stream: TcpStream, tx: &Sender<Job>, wake: &(dyn Fn() + Send + Sync)) {
+    let Ok(mut out) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut reader)
+            .take(MAX_REQUEST_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let reply = if line.len() > MAX_REQUEST_BYTES && line.last() != Some(&b'\n') {
+            // Drop the rest of the oversized line, then report it.
+            let mut sink = Vec::new();
+            if reader.read_until(b'\n', &mut sink).is_err() {
+                return;
+            }
+            error_reply(&Value::Null, "request exceeds 64 KiB")
+        } else if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        } else {
+            match serde_json::from_slice::<Value>(&line) {
+                Ok(req) if req.is_object() => {
+                    let (rtx, rrx) = mpsc::channel();
+                    let id = req.get("id").cloned().unwrap_or(Value::Null);
+                    if tx.send(Job { req, reply: rtx }).is_err() {
+                        return;
+                    }
+                    wake();
+                    rrx.recv_timeout(REPLY_TIMEOUT)
+                        .unwrap_or_else(|_| error_reply(&id, "the app did not answer within 10 s"))
+                }
+                Ok(_) => error_reply(&Value::Null, "expected a JSON object"),
+                Err(e) => error_reply(&Value::Null, &format!("invalid JSON: {e}")),
+            }
+        };
+        let mut bytes = serde_json::to_vec(&reply).unwrap_or_default();
+        bytes.push(b'\n');
+        if out.write_all(&bytes).and_then(|_| out.flush()).is_err() {
+            return;
+        }
+    }
+}
+
+fn error_reply(id: &Value, msg: &str) -> Value {
+    let mut v = json!({"ok": false, "error": msg});
+    if !id.is_null() {
+        v["id"] = id.clone();
+    }
+    v
+}
+
+/// Answer one automation request against `app`. Hosts normally go through
+/// [`Automation`]; this entry point lets an in-process driver (such as the
+/// MCP server's built-in demo) share the same protocol.
+pub fn handle_request<P: Program>(
+    app: &mut App<P>,
+    req: &Value,
+    frame: &mut dyn FnMut(&mut App<P>, &FrameInput),
+) -> Value {
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let mut reply = match req.as_object() {
+        Some(obj) => match run(app, obj, frame) {
+            Ok(mut v) => {
+                v["ok"] = Value::Bool(true);
+                v
+            }
+            Err(e) => return error_reply(&id, &e),
+        },
+        None => return error_reply(&id, "expected a JSON object"),
+    };
+    if !id.is_null() {
+        reply["id"] = id;
+    }
+    reply
+}
+
+type Frame<'a, P> = &'a mut dyn FnMut(&mut App<P>, &FrameInput);
+
+fn run<P: Program>(
+    app: &mut App<P>,
+    obj: &Map<String, Value>,
+    frame: Frame<'_, P>,
+) -> Result<Value, String> {
+    let cmd = obj
+        .get("cmd")
+        .and_then(Value::as_str)
+        .ok_or("expected a \"cmd\" string")?;
+    let idle = FrameInput::default();
+    match cmd {
+        "info" => Ok(json!({
+            "toolkit": "irui",
+            "version": crate::VERSION,
+            "protocol": PROTOCOL_VERSION,
+            "viewport": [app.viewport.w, app.viewport.h],
+        })),
+        "tree" => Ok(json!({ "nodes": tree_json(&app.accessibility_tree()) })),
+        "texts" => Ok(json!({ "texts": app.scene_texts() })),
+        "stats" => {
+            let s = &app.stats;
+            Ok(json!({
+                "frames": s.frames,
+                "skippedFrames": s.skipped_frames,
+                "paintSkippedFrames": s.paint_skipped_frames,
+                "nodesTotal": s.nodes_total,
+                "itemsTotal": s.items_total,
+                "batchesTotal": s.batches_total,
+                "wakePending": app.wake_deadline().is_some(),
+            }))
+        }
+        "click" => {
+            let frames = match target(app, obj)? {
+                Target::Node(n) if n.disabled => {
+                    return Err(format!("node {} ({:?}) is disabled", n.id, n.label))
+                }
+                Target::Node(n) if n.role == AccessRole::Button && !app.is_custom_widget(n.id) => {
+                    frame(
+                        app,
+                        &FrameInput {
+                            access_click: Some(n.id),
+                            ..Default::default()
+                        },
+                    );
+                    1
+                }
+                t => {
+                    let p = t.point();
+                    let down = FrameInput {
+                        mouse: Some(p),
+                        click_edge: true,
+                        mouse_down: true,
+                        ..Default::default()
+                    };
+                    frame(app, &down);
+                    frame(
+                        app,
+                        &FrameInput {
+                            mouse: Some(p),
+                            ..Default::default()
+                        },
+                    );
+                    2
+                }
+            };
+            frame(app, &idle);
+            Ok(json!({ "frames": frames + 1 }))
+        }
+        "hover" => {
+            let p = target(app, obj)?.point();
+            frame(
+                app,
+                &FrameInput {
+                    mouse: Some(p),
+                    ..Default::default()
+                },
+            );
+            Ok(json!({ "frames": 1 }))
+        }
+        "scroll" => {
+            let dy = obj
+                .get("dy")
+                .and_then(Value::as_f64)
+                .filter(|d| d.is_finite())
+                .ok_or("scroll needs a finite \"dy\" in pixels")?;
+            let p = target(app, obj)?.point();
+            frame(
+                app,
+                &FrameInput {
+                    mouse: Some(p),
+                    scroll_y: dy as f32,
+                    ..Default::default()
+                },
+            );
+            frame(app, &idle);
+            Ok(json!({ "frames": 2 }))
+        }
+        "focus" => {
+            let n = match target(app, obj)? {
+                Target::Node(n) if n.focusable => n,
+                Target::Node(n) => return Err(format!("node {} is not focusable", n.id)),
+                Target::Point(_) => return Err("focus needs a node or label".into()),
+            };
+            app.set_focus_by_id(Some(n.id));
+            app.request_repaint(n.id);
+            frame(app, &idle);
+            Ok(json!({ "frames": 1 }))
+        }
+        "type" | "paste" => {
+            let text = obj
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or("expected a \"text\" string")?;
+            let input = if cmd == "type" {
+                FrameInput {
+                    text: text.to_owned(),
+                    ..Default::default()
+                }
+            } else {
+                FrameInput {
+                    paste: Some(text.to_owned()),
+                    ..Default::default()
+                }
+            };
+            frame(app, &input);
+            frame(app, &idle);
+            Ok(json!({ "frames": 2 }))
+        }
+        "key" => {
+            let name = obj
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or("expected a \"key\" string")?;
+            let input = if name == "Backspace" {
+                FrameInput {
+                    backspace: true,
+                    ..Default::default()
+                }
+            } else {
+                FrameInput {
+                    key: Some(parse_key(name).ok_or_else(|| format!("unknown key {name:?}"))?),
+                    ..Default::default()
+                }
+            };
+            frame(app, &input);
+            frame(app, &idle);
+            Ok(json!({ "frames": 2 }))
+        }
+        "screenshot" => {
+            let (w, h, rgb) = screenshot(app);
+            Ok(json!({ "width": w, "height": h, "format": "rgb8", "rgb": base64_encode(&rgb) }))
+        }
+        other => Err(format!("unknown command {other:?}")),
+    }
+}
+
+enum Target {
+    Node(AccessNode),
+    Point(Point),
+}
+impl Target {
+    fn point(&self) -> Point {
+        match self {
+            Target::Node(n) => center(n.rect),
+            Target::Point(p) => *p,
+        }
+    }
+}
+fn center(r: Rect) -> Point {
+    Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn target<P: Program>(app: &App<P>, obj: &Map<String, Value>) -> Result<Target, String> {
+    if let Some(v) = obj.get("node") {
+        let id = parse_node_id(v).ok_or("\"node\" must be a node id string from tree")?;
+        return app
+            .accessibility_tree()
+            .into_iter()
+            .find(|n| n.id == id)
+            .map(Target::Node)
+            .ok_or_else(|| format!("no node {id} in the current tree"));
+    }
+    if let Some(label) = obj.get("label") {
+        let label = label.as_str().ok_or("\"label\" must be a string")?;
+        let role = match obj.get("role") {
+            None => None,
+            Some(r) => Some(r.as_str().and_then(parse_role).ok_or(
+                "unknown \"role\"; use button, slider, textInput, progressBar, text or generic",
+            )?),
+        };
+        let nodes = app.accessibility_tree();
+        let matches = |n: &&AccessNode| n.label == label && role.is_none_or(|r| n.role == r);
+        // Prefer actionable nodes when a button and a text share a label.
+        return nodes
+            .iter()
+            .filter(matches)
+            .min_by_key(|n| n.role == AccessRole::Text)
+            .cloned()
+            .map(Target::Node)
+            .ok_or_else(|| format!("no node labelled {label:?}"));
+    }
+    let (Some(x), Some(y)) = (
+        obj.get("x").and_then(Value::as_f64),
+        obj.get("y").and_then(Value::as_f64),
+    ) else {
+        return Err(
+            "expected a target: {\"node\": id}, {\"label\": text} or {\"x\", \"y\"}".into(),
+        );
+    };
+    if !(x >= 0.0 && y >= 0.0 && x < f64::from(app.viewport.w) && y < f64::from(app.viewport.h)) {
+        return Err(format!(
+            "point ({x}, {y}) is outside the {}x{} viewport",
+            app.viewport.w, app.viewport.h
+        ));
+    }
+    Ok(Target::Point(Point::new(x as f32, y as f32)))
+}
+
+fn parse_node_id(v: &Value) -> Option<NodeId> {
+    match v {
+        Value::String(s) => s.parse().ok(),
+        Value::Number(n) => n.as_u64(),
+        _ => None,
+    }
+}
+
+/// Protocol name of an accessibility role.
+pub fn role_name(role: AccessRole) -> &'static str {
+    match role {
+        AccessRole::Button => "button",
+        AccessRole::Slider => "slider",
+        AccessRole::TextInput => "textInput",
+        AccessRole::ProgressBar => "progressBar",
+        AccessRole::Text => "text",
+        AccessRole::Generic => "generic",
+    }
+}
+fn parse_role(s: &str) -> Option<AccessRole> {
+    [
+        AccessRole::Button,
+        AccessRole::Slider,
+        AccessRole::TextInput,
+        AccessRole::ProgressBar,
+        AccessRole::Text,
+        AccessRole::Generic,
+    ]
+    .into_iter()
+    .find(|&r| role_name(r) == s)
+}
+fn parse_key(s: &str) -> Option<KeyAction> {
+    Some(match s {
+        "Left" => KeyAction::Left,
+        "Right" => KeyAction::Right,
+        "Home" => KeyAction::Home,
+        "End" => KeyAction::End,
+        "Delete" => KeyAction::Delete,
+        "Tab" => KeyAction::Tab,
+        "BackTab" => KeyAction::BackTab,
+        "Enter" => KeyAction::Enter,
+        "Space" => KeyAction::Space,
+        "PageUp" => KeyAction::PageUp,
+        "PageDown" => KeyAction::PageDown,
+        _ => return None,
+    })
+}
+
+/// The accessibility tree in protocol form.
+pub fn tree_json(nodes: &[AccessNode]) -> Value {
+    nodes
+        .iter()
+        .map(|n| {
+            json!({
+                "id": n.id.to_string(),
+                "parent": n.parent.map(|p| p.to_string()),
+                "role": role_name(n.role),
+                "label": n.label,
+                "rect": [n.rect.x, n.rect.y, n.rect.w, n.rect.h],
+                "focused": n.focused,
+                "disabled": n.disabled,
+                "focusable": n.focusable,
+            })
+        })
+        .collect()
+}
+
+/// Render the app's current scene with the CPU rasterizer and return
+/// `(width, height, rgb8)`. GPU hosts get the same scene, painted in software.
+pub fn screenshot<P: Program>(app: &App<P>) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (
+        app.viewport.w.max(0.0) as u32,
+        app.viewport.h.max(0.0) as u32,
+    );
+    if w == 0 || h == 0 || w.checked_mul(h).is_none_or(|n| n > 1 << 26) {
+        return (0, 0, Vec::new());
+    }
+    let mut r = CpuRenderer::new(w, h, app.renderer.clear);
+    let damage = Damage {
+        rects: vec![Rect::new(0.0, 0.0, w as f32, h as f32)],
+    };
+    r.render_with_sys(
+        app.scene(),
+        app.interner(),
+        &damage,
+        app.text_cache().system(),
+    );
+    let mut rgb = Vec::with_capacity(r.fb.len() * 3);
+    for p in &r.fb {
+        rgb.extend_from_slice(&p.to_be_bytes()[1..]);
+    }
+    (w, h, rgb)
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Standard base64 with padding.
+pub fn base64_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                s.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                s.push('=');
+            }
+        }
+    }
+    s
+}
+
+/// Decode standard base64 (padding optional). Returns `None` on bad input.
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim_end_matches('=').as_bytes();
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for &c in s {
+        let v = B64.iter().position(|&b| b == c)? as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_round_trips() {
+        for len in 0..12 {
+            let data: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            let enc = base64_encode(&data);
+            assert_eq!(enc.len() % 4, 0);
+            assert_eq!(base64_decode(&enc).unwrap(), data);
+        }
+        assert_eq!(base64_encode(b"Man"), "TWFu");
+        assert_eq!(base64_encode(b"Ma"), "TWE=");
+        assert!(base64_decode("!!").is_none());
+    }
+
+    #[test]
+    fn bind_refuses_non_loopback_addresses() {
+        assert!(Automation::bind("0.0.0.0:0", || {}).is_err());
+    }
+}

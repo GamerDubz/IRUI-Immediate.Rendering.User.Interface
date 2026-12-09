@@ -16,6 +16,17 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - `App::set_waker`, `App::run_effects`, `App::settle`,
   `App::effects_in_flight` and `App::subscriptions_running` for custom hosts
   and tests.
+- `automation` feature: run an app with `IRUI_AUTOMATION=1` and it serves a
+  loopback JSON-lines endpoint to click, type, press keys, scroll, focus, read
+  the accessibility tree and frame counters, and take screenshots. The winit
+  runners start it automatically; other hosts call `Automation::poll_with`.
+- The MCP server attaches to such an app (`irui mcp --attach ADDR` or the
+  `irui_attach` tool) with new `irui_tree`, `irui_click`, `irui_type`,
+  `irui_key`, `irui_scroll`, `irui_focus`, `irui_screenshot` (PNG) and
+  `irui_stats` tools. Unattached, the same tools drive the built-in counter.
+- Idle-cost tests (`tests/idle.rs`) and a real-window check
+  (`scripts/idle_e2e.py`, run in CI under Xvfb): untouched windows render 0
+  frames and use no measurable CPU; pointer motion that changes nothing paints nothing.
 - Bare-metal frame loop (`irui_backend_baremetal::screen`): a `no_std`
   immediate-mode builder with touch and button-focus input, layout and
   damage tracking, and framebuffer-free strip streaming

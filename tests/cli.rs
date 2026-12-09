@@ -403,12 +403,34 @@ fn mcp_stdio_negotiation_errors_batches_and_replay() {
             "irui_features",
             "irui_scene_texts",
             "irui_inspect",
-            "irui_replay"
+            "irui_replay",
+            "irui_attach",
+            "irui_detach",
+            "irui_tree",
+            "irui_stats",
+            "irui_screenshot",
+            "irui_click",
+            "irui_focus",
+            "irui_scroll",
+            "irui_type",
+            "irui_key"
         ]
     );
-    assert!(tools
-        .iter()
-        .all(|t| t["annotations"]["readOnlyHint"] == true));
+    // Reading tools are read-only; tools that send input to the app are not.
+    for t in tools {
+        let name = t["name"].as_str().unwrap();
+        let reads = !matches!(
+            name,
+            "irui_attach"
+                | "irui_detach"
+                | "irui_click"
+                | "irui_focus"
+                | "irui_scroll"
+                | "irui_type"
+                | "irui_key"
+        );
+        assert_eq!(t["annotations"]["readOnlyHint"], reads, "{name}");
+    }
     assert_eq!(
         r[3]["result"]["structuredContent"]["version"],
         irui::VERSION
