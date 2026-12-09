@@ -7,6 +7,11 @@ description = "IRUI Layer 4 CPU targets: tiny-skia and vello_cpu scene devices p
 license.workspace = true
 repository.workspace = true
 
+[package.metadata.docs.rs]
+# Document every feature-gated API; rustdoc labels each with the features it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # CPU framebuffer window runner (softbuffer present via winit).
 softbuffer = ["dep:softbuffer", "dep:winit", "irui-frontends/winit-input"]

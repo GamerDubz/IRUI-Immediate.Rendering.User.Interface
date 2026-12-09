@@ -3,6 +3,7 @@
 //! The wgpu instanced-quad renderer (`gpu`, usable offscreen/windowless)
 //! and its winit runner (`runner`), plus the vello scene backend
 //! (`vello_gpu_backend`). The `irui` facade re-exports these backends.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
 #[cfg(feature = "renderer")]

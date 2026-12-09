@@ -7,6 +7,11 @@ description = "IRUI Layer 1 front-end: the immediate/Elm Rust API (Ui/App/Progra
 license.workspace = true
 repository.workspace = true
 
+[package.metadata.docs.rs]
+# Document every feature-gated API; rustdoc labels each with the features it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # AccessKit conversion for CustomWidget::accessibility() (extend.rs).
 accesskit = ["dep:accesskit"]

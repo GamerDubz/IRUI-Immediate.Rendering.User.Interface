@@ -48,6 +48,14 @@ jobs:
           cargo +stable metadata --no-deps --format-version 1 |
             jq -e --arg version "${TAG#v}" '.packages | length > 0 and all(.[]; .version == $version)'
       - run: cargo +stable package --workspace
+      # Blocking on release tags: the version bump must match the API
+      # changes since the last crates.io release (docs/STABILITY.md).
+      - name: Check semver against the last published release
+        if: github.ref_type == 'tag'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig1-dev libwayland-dev
+          cargo +stable install --locked cargo-semver-checks@0.52.0
+          cargo +stable semver-checks --workspace
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.ref_type == 'tag'
         with:

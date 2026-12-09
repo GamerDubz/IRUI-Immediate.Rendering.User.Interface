@@ -6,6 +6,7 @@
 //! re-exports the Rust frontend.
 //! `FrameInput` lives here in `ui`, which is what lets `input` sit in
 //! this crate instead of cycling through the facade.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
 /// Crate version (kept in lockstep with the workspace crates; the

@@ -32,6 +32,7 @@
 //! Kind map: 0 Container, 1 Label, 2 Button, 3 TextInput, 4 Checkbox,
 //! 5 Slider, 6 Progress, 7 Image, 8 Custom. Unknown bytes are a
 //! decode error, never a guess.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 #![no_std]
 extern crate alloc;
