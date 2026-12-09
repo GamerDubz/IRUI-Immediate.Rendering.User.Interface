@@ -5,126 +5,33 @@
 
 use irui_core::core::*;
 use irui_core::render::{Batch, DisplayItem, GpuDevice};
+use std::fmt::Write as _;
 
 /// Terminal backend (Ratatui-style): renders the scene as ANSI escapes —
 /// rects become background-coloured cell runs, text is written as real
 /// terminal text at cell coordinates (cell ≈ 8×16px by default).
 #[derive(Clone, PartialEq)]
 struct TermCell {
-    ch: &'static str,
+    ch: char,
     fg: (u8, u8, u8),
     bg: Option<(u8, u8, u8)>,
 }
 impl Default for TermCell {
     fn default() -> Self {
         Self {
-            ch: " ",
+            ch: ' ',
             fg: (255, 255, 255),
             bg: None,
         }
     }
 }
 
-fn static_ch(ch: char) -> &'static str {
-    let static_ch: &'static str = match ch {
-        ' ' => " ",
-        '!' => "!",
-        '"' => "\"",
-        '#' => "#",
-        '$' => "$",
-        '%' => "%",
-        '&' => "&",
-        '\'' => "'",
-        '(' => "(",
-        ')' => ")",
-        '*' => "*",
-        '+' => "+",
-        ',' => ",",
-        '-' => "-",
-        '.' => ".",
-        '/' => "/",
-        '0' => "0",
-        '1' => "1",
-        '2' => "2",
-        '3' => "3",
-        '4' => "4",
-        '5' => "5",
-        '6' => "6",
-        '7' => "7",
-        '8' => "8",
-        '9' => "9",
-        ':' => ":",
-        ';' => ";",
-        '<' => "<",
-        '=' => "=",
-        '>' => ">",
-        '?' => "?",
-        '@' => "@",
-        'A' => "A",
-        'B' => "B",
-        'C' => "C",
-        'D' => "D",
-        'E' => "E",
-        'F' => "F",
-        'G' => "G",
-        'H' => "H",
-        'I' => "I",
-        'J' => "J",
-        'K' => "K",
-        'L' => "L",
-        'M' => "M",
-        'N' => "N",
-        'O' => "O",
-        'P' => "P",
-        'Q' => "Q",
-        'R' => "R",
-        'S' => "S",
-        'T' => "T",
-        'U' => "U",
-        'V' => "V",
-        'W' => "W",
-        'X' => "X",
-        'Y' => "Y",
-        'Z' => "Z",
-        '[' => "[",
-        '\\' => "\\",
-        ']' => "]",
-        '^' => "^",
-        '_' => "_",
-        '`' => "`",
-        'a' => "a",
-        'b' => "b",
-        'c' => "c",
-        'd' => "d",
-        'e' => "e",
-        'f' => "f",
-        'g' => "g",
-        'h' => "h",
-        'i' => "i",
-        'j' => "j",
-        'k' => "k",
-        'l' => "l",
-        'm' => "m",
-        'n' => "n",
-        'o' => "o",
-        'p' => "p",
-        'q' => "q",
-        'r' => "r",
-        's' => "s",
-        't' => "t",
-        'u' => "u",
-        'v' => "v",
-        'w' => "w",
-        'x' => "x",
-        'y' => "y",
-        'z' => "z",
-        '{' => "{",
-        '|' => "|",
-        '}' => "}",
-        '~' => "~",
-        _ => "?",
-    };
-    static_ch
+fn terminal_char(ch: char) -> char {
+    if ch == ' ' || ch.is_ascii_graphic() {
+        ch
+    } else {
+        '?'
+    }
 }
 
 pub struct TerminalDevice<W: std::io::Write> {
@@ -183,7 +90,7 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                     for y in y0..y1 {
                         for x in x0..x1 {
                             grid[idx(x, y, self.cols)] = TermCell {
-                                ch: " ",
+                                ch: ' ',
                                 fg: (255, 255, 255),
                                 bg: Some((color.r, color.g, color.b)),
                             };
@@ -200,49 +107,45 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                         // longer than a full row. (Was: clip at edge.)
                         let visual = visual_order(interner.resolve(t.text));
                         let text = visual.as_ref();
-                        let mut segments: Vec<&str> = Vec::new();
                         let mut prev = 0usize;
-                        for (i, _) in unicode_linebreak::linebreaks(text) {
-                            segments.push(&text[prev..i]);
-                            prev = i;
-                        }
-                        if prev < text.len() {
-                            segments.push(&text[prev..]);
-                        }
+                        let mut breaks = unicode_linebreak::linebreaks(text);
+                        let segments = std::iter::from_fn(|| {
+                            let end = breaks
+                                .next()
+                                .map(|(i, _)| i)
+                                .or_else(|| (prev < text.len()).then_some(text.len()))?;
+                            let segment = &text[prev..end];
+                            prev = end;
+                            Some(segment)
+                        });
+                        let width = (self.cols - x0) as usize;
                         let mut row = y0;
                         let mut col = x0;
                         'outer: for seg in segments {
-                            let mut rest = seg;
-                            if col > x0
-                                && rest.chars().count() > (self.cols - col) as usize
-                                && rest.chars().count() <= (self.cols - x0) as usize
-                            {
-                                row += 1;
-                                col = x0;
-                                if row >= self.rows {
-                                    break 'outer;
-                                }
-                            }
-                            while !rest.is_empty() {
-                                if col >= self.cols {
+                            if col > x0 {
+                                let len = seg.chars().take(width + 1).count();
+                                if len > (self.cols - col) as usize && len <= width {
                                     row += 1;
                                     col = x0;
                                     if row >= self.rows {
                                         break 'outer;
                                     }
                                 }
-                                let room = (self.cols - col) as usize;
-                                let byte_take: usize =
-                                    rest.chars().take(room).map(|c| c.len_utf8()).sum();
-                                for ch in rest[..byte_take].chars() {
-                                    grid[idx(col, row, self.cols)] = TermCell {
-                                        ch: static_ch(ch),
-                                        fg: (t.color.r, t.color.g, t.color.b),
-                                        bg: None,
-                                    };
-                                    col += 1;
+                            }
+                            for ch in seg.chars() {
+                                if col == self.cols {
+                                    row += 1;
+                                    col = x0;
+                                    if row >= self.rows {
+                                        break 'outer;
+                                    }
                                 }
-                                rest = &rest[byte_take..];
+                                grid[idx(col, row, self.cols)] = TermCell {
+                                    ch: terminal_char(ch),
+                                    fg: (t.color.r, t.color.g, t.color.b),
+                                    bg: None,
+                                };
+                                col += 1;
                             }
                         }
                     }
@@ -251,7 +154,7 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                     let (x0, y0, _, _) = self.cell_range(*rect);
                     if x0 < self.cols && y0 < self.rows {
                         grid[idx(x0, y0, self.cols)] = TermCell {
-                            ch: "[",
+                            ch: '[',
                             fg: (255, 255, 255),
                             bg: Some((80, 80, 120)),
                         };
@@ -270,12 +173,12 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                 let i = idx(x, y, self.cols);
                 if grid[i] != self.prev[i] {
                     let c = &grid[i];
-                    s.push_str(&format!("\x1b[{};{}H", y + 1, x + 1));
-                    match c.bg {
-                        Some((r, g, b)) => s.push_str(&format!("\x1b[48;2;{r};{g};{b}m")),
-                        None => s.push_str(&format!("\x1b[38;2;{};{};{}m", c.fg.0, c.fg.1, c.fg.2)),
-                    }
-                    s.push_str(c.ch);
+                    let _ = write!(s, "\x1b[{};{}H", y + 1, x + 1);
+                    let _ = match c.bg {
+                        Some((r, g, b)) => write!(s, "\x1b[48;2;{r};{g};{b}m"),
+                        None => write!(s, "\x1b[38;2;{};{};{}m", c.fg.0, c.fg.1, c.fg.2),
+                    };
+                    s.push(c.ch);
                 }
             }
         }
@@ -305,6 +208,18 @@ impl<W: std::io::Write> irui_core::backend::IRUIBackend for TerminalDevice<W> {
 mod tests {
     use super::*;
     use irui_core::render::TextItem;
+    #[test]
+    fn terminal_cells_preserve_printable_ascii_and_other_scalars_fall_back() {
+        for byte in 0..=255_u8 {
+            let ch = char::from(byte);
+            assert_eq!(
+                terminal_char(ch),
+                if (32..=126).contains(&byte) { ch } else { '?' }
+            );
+        }
+        assert_eq!(terminal_char('世'), '?');
+    }
+
     #[test]
     fn terminal_device_emits_ansi_with_text() {
         let mut inr = Interner::new();
