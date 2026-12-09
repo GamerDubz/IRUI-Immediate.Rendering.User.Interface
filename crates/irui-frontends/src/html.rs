@@ -16,6 +16,7 @@
 
 use crate::ui::Ui;
 use irui_core::core::{Color, Direction, Edges, FastMap, Style};
+use std::fmt::Write as _;
 
 /// One parsed HTML node.
 #[derive(Debug, Clone, PartialEq)]
@@ -832,30 +833,18 @@ fn style_from(
     rules: &[CssRule],
     ancestors: &[ElementPosition<'_>],
     parent_style: &Style,
-    media_width: Option<f32>,
 ) -> Style {
     let mut style = Style::default();
     if position.element.tag == "hr" {
         style.height = Some(1.0);
     }
-    let mut matching: Vec<(u32, u32, u32, usize)> = rules
-        .iter()
-        .enumerate()
-        .filter(|(_, rule)| {
-            rule.media.is_none_or(|m| m.matches(media_width))
-                && selector_matches(&rule.selector, position, ancestors)
-        })
-        .map(|(index, rule)| {
-            let (ids, classes, tags) = rule.selector.specificity();
-            (ids, classes, tags, index)
-        })
-        .collect();
-    matching.sort_unstable();
     let (mut fg_set, mut font_set) = (false, false);
-    for (_, _, _, index) in matching {
-        let (fg, font) = apply_decls(&mut style, &rules[index].decls);
-        fg_set |= fg;
-        font_set |= font;
+    for rule in rules {
+        if selector_matches(&rule.selector, position, ancestors) {
+            let (fg, font) = apply_decls(&mut style, &rule.decls);
+            fg_set |= fg;
+            font_set |= font;
+        }
     }
     if let Some(raw) = position.element.attr("style") {
         let (fg, font) = apply_decls(&mut style, &parse_decls(raw));
@@ -937,13 +926,15 @@ impl HtmlState {
         self.clicks.clear();
         let mut rules = Vec::new();
         collect_stylesheets(nodes, &mut rules, self);
+        rules.retain(|rule| rule.media.is_none_or(|m| m.matches(self.media_width)));
+        // Stable sort preserves source order at equal specificity.
+        rules.sort_by_cached_key(|rule| rule.selector.specificity());
         let mut ctx = RenderCtx {
             rules: &rules,
             ancestors: Vec::new(),
             parent_style: Style::default(),
-            media_width: self.media_width,
         };
-        render_nodes(ui, self, nodes, "", &mut ctx);
+        render_nodes(ui, self, nodes, &mut String::new(), &mut ctx);
     }
 
     pub fn take_clicks(&mut self) -> Vec<String> {
@@ -964,19 +955,20 @@ struct RenderCtx<'a> {
     rules: &'a [CssRule],
     ancestors: Vec<ElementPosition<'a>>,
     parent_style: Style,
-    media_width: Option<f32>,
 }
 
 fn render_nodes<'a, M>(
     ui: &mut Ui<'_, M>,
     state: &mut HtmlState,
     nodes: &'a [HtmlNode],
-    prefix: &str,
+    path: &mut String,
     ctx: &mut RenderCtx<'a>,
 ) {
+    let parent_len = path.len();
     for (index, node) in nodes.iter().enumerate() {
-        let path = format!("{prefix}/{index}");
-        render_node(ui, state, node, &path, ctx, &nodes[..index]);
+        let _ = write!(path, "/{index}");
+        render_node(ui, state, node, path, ctx, &nodes[..index]);
+        path.truncate(parent_len);
     }
 }
 
@@ -984,7 +976,7 @@ fn render_node<'a, M>(
     ui: &mut Ui<'_, M>,
     state: &mut HtmlState,
     node: &'a HtmlNode,
-    path: &str,
+    path: &mut String,
     ctx: &mut RenderCtx<'a>,
     prev_siblings: &'a [HtmlNode],
 ) {
@@ -1016,20 +1008,14 @@ fn render_element<'a, M>(
     ui: &mut Ui<'_, M>,
     state: &mut HtmlState,
     position: ElementPosition<'a>,
-    path: &str,
+    path: &mut String,
     ctx: &mut RenderCtx<'a>,
 ) {
     let element = position.element;
     if element.tag == "style" || element.tag == "link" {
         return;
     }
-    let style = style_from(
-        position,
-        ctx.rules,
-        &ctx.ancestors,
-        &ctx.parent_style,
-        ctx.media_width,
-    );
+    let style = style_from(position, ctx.rules, &ctx.ancestors, &ctx.parent_style);
     match element.tag.as_str() {
         "button" => {
             if ui.button_styled(&element.text_content(), style) {
@@ -1679,6 +1665,41 @@ mod tests {
         };
         assert_eq!(el.attr("title"), Some("&\""));
         assert_eq!(el.text_content(), "Fish & chips & peas < 12");
+    }
+
+    #[test]
+    fn cascade_keeps_equal_specificity_source_order_after_media_filter() {
+        let html = r#"<style>
+            span { color: red; }
+            @media (min-width: 500px) { span { color: blue; } }
+        </style><div><span>tie</span></div>"#;
+        let narrow = harness_at_width(html, Some(400.0));
+        let wide = harness_at_width(html, Some(600.0));
+        assert_eq!(
+            node_with_text(&narrow, "tie").style.fg,
+            Color::from_hex(0xff0000)
+        );
+        assert_eq!(
+            node_with_text(&wide, "tie").style.fg,
+            Color::from_hex(0x0000ff)
+        );
+    }
+
+    #[test]
+    fn input_paths_are_restored_after_nested_siblings() {
+        let mut app = harness("<div><div><input></div><input></div><input>");
+        for (path, text) in [("/0/0/0", "nested"), ("/0/1", "sibling"), ("/1", "root")] {
+            app.app.model.state.text_input_mut(path).push_str(text);
+        }
+        app.frame(&FrameInput::default());
+        let values: Vec<_> = app
+            .app
+            .arena_snapshot()
+            .into_iter()
+            .filter(|node| node.kind == Kind::TextInput)
+            .map(|node| node.text)
+            .collect();
+        assert_eq!(values, ["nested", "sibling", "root"]);
     }
 
     #[test]
