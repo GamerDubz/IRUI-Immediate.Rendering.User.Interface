@@ -98,6 +98,8 @@ define_class!(
 impl EventSink {
     fn new_sink() -> Retained<Self> {
         let this = Self::alloc().set_ivars(RefCell::new(EventState::default()));
+        // SAFETY: `this` was just allocated with initialized ivars, and NSObject's `init` is the
+        // designated initializer for this subclass.
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -109,6 +111,8 @@ fn key_of(view: &UIView) -> usize {
 /// Views are stored erased to `UIView`; the snapshot kind says which
 /// concrete control is really there, so this cast cannot lie.
 fn as_control<T: ClassType + Message>(view: &Retained<UIView>) -> Retained<T> {
+    // SAFETY: callers pass a view whose snapshot kind selects `T`, and the host only stores views
+    // created for that kind, so the view really is a `T`.
     unsafe { Retained::cast_unchecked::<T>(view.clone()) }
 }
 
@@ -123,12 +127,10 @@ fn field_text(field: &UITextField) -> String {
 /// Live UIKit widget tree owned by one top-level window.
 /// Create and use on the main thread, like the views it owns.
 pub struct UIKitHost {
-    #[allow(dead_code)]
     mtm: MainThreadMarker,
-    #[allow(dead_code)] // retained for the host's lifetime; never read directly
-    window: Retained<UIWindow>,
-    #[allow(dead_code)]
-    root_controller: Retained<UIViewController>,
+    // Held only to keep the window and its controller alive with the host.
+    _window: Retained<UIWindow>,
+    _root_controller: Retained<UIViewController>,
     sink: Retained<EventSink>,
     root: Retained<UIView>,
     map: FastMap<NodeId, Retained<UIView>>,
@@ -146,6 +148,8 @@ impl UIKitHost {
         );
         // initWithFrame: is behind an objc2-ui-kit feature; msg_send! needs none.
         let window: Retained<UIWindow> =
+            // SAFETY: called on the main thread (`mtm`); initWithFrame: is UIWindow's designated
+            // initializer and takes a CGRect.
             unsafe { msg_send![UIWindow::alloc(mtm), initWithFrame: frame] };
         let root_controller = UIViewController::new(mtm);
         let root = UIView::new(mtm);
@@ -154,8 +158,8 @@ impl UIKitHost {
         window.makeKeyAndVisible();
         Self {
             mtm,
-            window,
-            root_controller,
+            _window: window,
+            _root_controller: root_controller,
             sink,
             root,
             map: FastMap::default(),
@@ -302,7 +306,7 @@ impl UIKitHost {
     fn create_view(&self, node: &NodeSnapshot) -> Retained<UIView> {
         let mtm = self.mtm;
         let sink_obj: &AnyObject = &self.sink;
-        // SAFETY: the host owns the sink for as long as controls live;
+        // Target lifetime: the host owns the sink for as long as controls live;
         // addTarget does not retain its target (weak), hence the host
         // holding the only strong reference in `sink`.
         match node.kind {
@@ -310,6 +314,7 @@ impl UIKitHost {
             Kind::Label | Kind::Image => UILabel::new(mtm).into_super(),
             Kind::Button => {
                 let button = UIButton::buttonWithType(UIButtonType::System, mtm);
+                // SAFETY: see the target-lifetime note above; `clicked:` is implemented by EventSink.
                 unsafe {
                     button.addTarget_action_forControlEvents(
                         Some(sink_obj),
@@ -321,6 +326,7 @@ impl UIKitHost {
             }
             Kind::Checkbox => {
                 let switch = UISwitch::new(mtm);
+                // SAFETY: see the target-lifetime note above; `clicked:` is implemented by EventSink.
                 unsafe {
                     switch.addTarget_action_forControlEvents(
                         Some(sink_obj),
@@ -332,6 +338,8 @@ impl UIKitHost {
             }
             Kind::TextInput => {
                 let field = UITextField::new(mtm);
+                // SAFETY: see the target-lifetime note above; `textChanged:` is implemented by
+                // EventSink.
                 unsafe {
                     field.addTarget_action_forControlEvents(
                         Some(sink_obj),
@@ -345,6 +353,8 @@ impl UIKitHost {
                 let slider = UISlider::new(mtm);
                 slider.setMinimumValue(0.0);
                 slider.setMaximumValue(100.0);
+                // SAFETY: see the target-lifetime note above; `sliderMoved:` is implemented by
+                // EventSink.
                 unsafe {
                     slider.addTarget_action_forControlEvents(
                         Some(sink_obj),

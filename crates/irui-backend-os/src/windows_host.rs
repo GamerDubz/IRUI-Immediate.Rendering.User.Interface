@@ -60,6 +60,8 @@ struct UnattachedMenu(HMENU);
 
 impl Drop for UnattachedMenu {
     fn drop(&mut self) {
+        // SAFETY: the guard owns a menu handle created by CreateMenu/CreatePopupMenu that Win32 has not
+        // taken ownership of, so it is destroyed exactly once here.
         let _ = unsafe { DestroyMenu(self.0) };
     }
 }
@@ -80,6 +82,8 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn read_edit(hwnd: HWND) -> Option<String> {
+    // SAFETY: `hwnd` is a window handle; these calls only read its text into `buffer`, which is sized
+    // to `len + 1` UTF-16 units and outlives GetWindowTextW.
     unsafe {
         SetLastError(WIN32_ERROR(0));
         let len = GetWindowTextLengthW(hwnd);
@@ -100,6 +104,8 @@ fn read_edit(hwnd: HWND) -> Option<String> {
 
 fn register_class_once() {
     static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: runs once per process. `class` is NUL-terminated and outlives RegisterClassW, which
+    // copies the name; `wc` and `icc` are fully initialized locals.
     ONCE.call_once(|| unsafe {
         let class = wide(CLASS_NAME.trim_end_matches('\0'));
         let wc = WNDCLASSW {
@@ -217,6 +223,8 @@ impl Win32Host {
         register_class_once();
         let class = wide("IRUIProjectorWindow");
         let name = wide(title);
+        // SAFETY: `class` and `name` are NUL-terminated UTF-16 buffers that outlive the call, and the
+        // class was registered by register_class_once above.
         let root = unsafe {
             CreateWindowExW(
                 Default::default(),
@@ -234,6 +242,7 @@ impl Win32Host {
             )
         }
         .map_err(|e| format!("create root window: {e}"))?;
+        // SAFETY: `root` was just created successfully and is owned by this host.
         unsafe {
             let _ = ShowWindow(root, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
         }
@@ -257,8 +266,11 @@ impl Win32Host {
     /// Call after a native focus change and pass the result to the app's
     /// `set_focus_by_id`. No focus, foreign windows, and unmapped HWNDs return `None`.
     pub fn focused_node(&self) -> Option<NodeId> {
+        // SAFETY: GetFocus has no preconditions.
         let hwnd = unsafe { GetFocus() };
-        if hwnd.is_invalid() || !unsafe { IsChild(self.root, hwnd) }.as_bool() {
+        // SAFETY: IsChild accepts any handle and reports false for foreign or destroyed windows.
+        let is_ours = !hwnd.is_invalid() && unsafe { IsChild(self.root, hwnd) }.as_bool();
+        if !is_ours {
             return None;
         }
         self.map
@@ -275,6 +287,8 @@ impl Win32Host {
         }
         // Only a Tab key message targeting this live root or its children
         // reaches dialog processing; unrelated windows keep their own loop.
+        // SAFETY: `message` is a valid MSG borrowed for the call, and `root` stays alive for the host's
+        // lifetime.
         unsafe {
             (message.hwnd == self.root || IsChild(self.root, message.hwnd).as_bool())
                 && IsDialogMessageW(self.root, message).as_bool()
@@ -293,6 +307,7 @@ impl Win32Host {
     /// out controls: the menu changes the client area. Replacement is not supported.
     pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
         if self.with_input(|input| Some(input.menu.is_none())) != Some(true)
+            // SAFETY: `root` stays alive for the host's lifetime; GetMenu only reads its menu handle.
             || !unsafe { GetMenu(self.root) }.is_invalid()
         {
             return Err("a menu is already installed or the host is unavailable".into());
@@ -308,18 +323,26 @@ impl Win32Host {
             }
         }
 
+        // SAFETY: CreateMenu takes no arguments; the guard owns the handle until Win32 does.
         let bar = UnattachedMenu(unsafe { CreateMenu() }.map_err(|e| e.to_string())?);
+        // SAFETY: as above, for the popup menu.
         let popup = UnattachedMenu(unsafe { CreatePopupMenu() }.map_err(|e| e.to_string())?);
         for &(id, label) in commands {
             let label = wide(label);
+            // SAFETY: `popup` is a live menu owned by its guard and `label` is a NUL-terminated buffer
+            // that outlives the call.
             unsafe { AppendMenuW(popup.0, MF_STRING, usize::from(id), PCWSTR(label.as_ptr())) }
                 .map_err(|e| e.to_string())?;
         }
         let title = wide(title);
         let submenu = popup.0;
+        // SAFETY: `bar` and `submenu` are live menus and `title` is NUL-terminated. On success the bar
+        // owns the submenu, so its guard is forgotten below.
         unsafe { AppendMenuW(bar.0, MF_POPUP, submenu.0 as usize, PCWSTR(title.as_ptr())) }
             .map_err(|e| e.to_string())?;
         core::mem::forget(popup);
+        // SAFETY: `root` and `bar` are live; on success the window owns the bar, so its guard is
+        // forgotten below.
         unsafe { SetMenu(self.root, Some(bar.0)) }.map_err(|e| e.to_string())?;
         core::mem::forget(bar);
         self.with_input(|input| {
@@ -366,6 +389,8 @@ impl Win32Host {
             return Ok(());
         }
         let text = wide(value);
+        // SAFETY: `hwnd` is a projected child of this host and `text` is NUL-terminated and outlives
+        // the call.
         let result = unsafe { SetWindowTextW(hwnd, PCWSTR(text.as_ptr())) };
         self.with_input(|input| {
             input.edits.get_mut(&key)?.bound = result.is_ok() || was_bound;
@@ -403,6 +428,7 @@ impl Win32Host {
             let hwnd = input.slider_changed.pop_front()?;
             Some((hwnd, *input.sliders.get(&(hwnd.0 as usize))?))
         })?;
+        // SAFETY: `hwnd` came from this host's slider queue; TBM_GETPOS takes no pointer arguments.
         let pos = unsafe {
             windows::Win32::UI::WindowsAndMessaging::SendMessageW(hwnd, TBM_GETPOS, None, None).0
         };
@@ -424,6 +450,8 @@ impl Win32Host {
 
     fn apply_state(&self, hwnd: HWND, node: &NodeSnapshot) {
         let r = self.relative_rect(node);
+        // SAFETY: `hwnd` is a projected child of this host. The text buffers are NUL-terminated and
+        // outlive each call, and the messages sent pass only integer parameters.
         unsafe {
             let _ = MoveWindow(
                 hwnd,
@@ -513,6 +541,8 @@ impl NativeHost for Win32Host {
             Default::default()
         };
         let r = self.relative_rect(node);
+        // SAFETY: `class` and `text` are NUL-terminated buffers that outlive the call, and `parent` is
+        // the live root or a projected container of this host.
         let hwnd = unsafe {
             CreateWindowExW(
                 ex_style,
@@ -572,6 +602,8 @@ impl NativeHost for Win32Host {
                 input.slider_changed.retain(|&child| child != hwnd);
                 Some(())
             });
+            // SAFETY: `hwnd` was owned by this host's map and is removed from it and the input queues
+            // before it is destroyed.
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -582,6 +614,8 @@ impl NativeHost for Win32Host {
 impl Drop for Win32Host {
     fn drop(&mut self) {
         INPUT.with(|clicks| clicks.borrow_mut().remove(&(self.root.0 as usize)));
+        // SAFETY: the host owns `root`, and its input state was removed above, so no later message
+        // reaches stale state.
         unsafe {
             let _ = DestroyWindow(self.root);
         }
