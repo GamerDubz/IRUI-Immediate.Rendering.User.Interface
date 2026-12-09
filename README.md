@@ -18,6 +18,11 @@ renders through a GPU renderer, a software rasterizer or a terminal.
   `unsafe`, and builds for `wasm32-unknown-unknown` and bare-metal
   `thumbv7em-none-eabi`. Windows, GPUs, text shaping and accessibility are
   opt-in features.
+- **Runs on microcontrollers.** The bare-metal backend renders without a
+  framebuffer and sends only changed pixels to the display. The
+  [embedded demo](embedded/README.md) runs a touch-and-button thermostat on an
+  STM32F411 with a 240x320 ST7789 panel in 66 KB of flash and about 33 KB of
+  RAM.
 - **One scene, many targets.** GPU (wgpu, Vello), software, terminal and
   bare-metal backends draw the same batched scene. A web target projects it
   to the DOM, and Win32, AppKit, GTK and UIKit hosts map it onto native

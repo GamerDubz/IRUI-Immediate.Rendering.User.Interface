@@ -70,7 +70,6 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("ui-events-winit", cfg!(feature = "ui-events-winit")),
     ("taffy-layout", cfg!(feature = "taffy-layout")),
     ("softbuffer", cfg!(feature = "softbuffer")),
-    ("persistent-arena", cfg!(feature = "persistent-arena")),
     ("file-dialog", cfg!(feature = "file-dialog")),
 ];
 
@@ -159,11 +158,11 @@ pub use irui_backend_tui::run_tui;
 pub use irui_backend_tui::TerminalDevice;
 pub use irui_core::anim::{Easing, Keyframes, Spring};
 pub use irui_core::core::{
-    char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, shape_text, signal_version, track,
-    visual_order, wrap_lines, Align, Arena, BuildFastHasher, Clipboard, Color, DefaultTextSystem,
-    Direction, Edges, FastHasher, FastMap, FileDialog, GenHandle, Glyph, GlyphImage, InternId,
-    Interner, Justify, KeyAction, NodeId, OutlineCmd, Point, Rect, ShapedText, Signal, Size, Style,
-    TextCache, TextEditor, TextSystem,
+    char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, report_deps, shape_text,
+    signal_version, track, visual_order, wrap_lines, Align, Arena, BuildFastHasher, Clipboard,
+    Color, DefaultTextSystem, Direction, Edges, FastHasher, FastMap, FileDialog, GenHandle, Glyph,
+    GlyphImage, InternId, Interner, Justify, KeyAction, NodeId, OutlineCmd, Point, Rect,
+    ShapedText, Signal, Size, Style, TextCache, TextEditor, TextSystem,
 };
 pub use irui_core::executor::{Executor, TaskId};
 pub use irui_core::render::{
@@ -174,8 +173,6 @@ pub use irui_core::tree::{
     AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,
     NodeSnapshot, Retained, SpatialIndex, WidgetEvent, WidgetRegistry,
 };
-#[cfg(feature = "persistent-arena")]
-pub use irui_core::tree::{build_scene_persistent, PrevScene};
 pub use irui_frontends::effect::{AbortHandle, Command, Subscription};
 #[cfg(feature = "accesskit")]
 pub use irui_frontends::extend::{
@@ -185,8 +182,8 @@ pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, Vi
 #[cfg(feature = "ui-events")]
 pub use irui_frontends::input::UiEventsInput;
 pub use irui_frontends::ui::{
-    App, BoundValue, FlightRecord, FrameInput, FrameStats, Program, ScrollController, Stats,
-    TestHarness, Ui, ROOT_ID,
+    App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program, ScrollController,
+    Stats, TestHarness, Ui, ROOT_ID,
 };
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text::ParleyTextSystem;

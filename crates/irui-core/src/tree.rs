@@ -489,8 +489,16 @@ impl LayoutCtx<'_> {
         } else {
             0.0
         };
-        let (mut fixed, mut grow, mut cur, avail) =
-            (0.0f32, 0.0f32, node.first_child, Size::new(cm, cc));
+        let (mut fixed, mut grow, mut cur, avail) = (
+            0.0f32,
+            0.0f32,
+            node.first_child,
+            if row {
+                Size::new(cm, cc)
+            } else {
+                Size::new(cc, cm)
+            },
+        );
         while let Some(c) = cur {
             let ch = self.arena.get(c);
             cur = ch.next_sibling;
@@ -834,25 +842,6 @@ pub fn diff(
     d
 }
 
-/// Previous frame's scene data for `build_scene_persistent` (experimental,
-/// feature `persistent-arena`): per-node subtree hashes and rects, plus the
-/// previous frame's flat item buffer with per-node (start, len) ranges into
-/// it — recording ranges (not per-node item vecs) keeps reuse allocation-free
-/// on the record side.
-pub struct PrevScene<'a> {
-    /// Subtree hash of each node last frame.
-    pub subtree_hashes: &'a FastMap<NodeId, u64>,
-    /// Rectangle of each node last frame.
-    pub rects: &'a FastMap<NodeId, Rect>,
-    /// Last frame's scene items, flattened.
-    pub items_flat: &'a [DisplayItem],
-    /// Each node's `(start, len)` range in `items_flat`.
-    pub ranges: &'a FastMap<NodeId, (usize, usize)>,
-    /// Viewport the previous build pruned against; reuse is only valid
-    /// when the current build uses the same one (`None` = unpruned).
-    pub viewport: Option<Rect>,
-}
-
 struct SceneCtx<'a> {
     arena: &'a Arena<Node>,
     rects: &'a FastMap<NodeId, Rect>,
@@ -861,31 +850,13 @@ struct SceneCtx<'a> {
     hover: Option<Point>,
     items: &'a mut Vec<DisplayItem>,
     customs: Option<&'a WidgetRegistry>,
-    prev: Option<&'a PrevScene<'a>>,
     viewport: Option<Rect>,
 }
 
 impl SceneCtx<'_> {
-    fn walk(&mut self, idx: usize, mut rec: Option<&mut FastMap<NodeId, (usize, usize)>>) {
+    fn walk(&mut self, idx: usize) {
         let node = self.arena.get(idx);
-        let (rect, mark) = (self.rects[&node.id], self.items.len());
-        if let Some(prev) = self.prev {
-            if node.kind != Kind::Custom
-                && !(node.kind == Kind::Button && self.hover.is_some())
-                && prev.viewport == self.viewport
-                && prev.subtree_hashes.get(&node.id) == Some(&node.hash)
-                && prev.rects.get(&node.id) == Some(&rect)
-            {
-                if let Some(&(s, len)) = prev.ranges.get(&node.id) {
-                    self.items
-                        .extend(prev.items_flat[s..s + len].iter().cloned());
-                    if let Some(r) = rec.as_deref_mut() {
-                        r.insert(node.id, (mark, self.items.len() - mark));
-                    }
-                    return;
-                }
-            }
-        }
+        let rect = self.rects[&node.id];
         let vis = !matches!(node.kind, Kind::Container | Kind::Progress | Kind::Image)
             || self
                 .viewport
@@ -896,10 +867,7 @@ impl SceneCtx<'_> {
         let mut cur = node.first_child;
         while let Some(c) = cur {
             cur = self.arena.get(c).next_sibling;
-            self.walk(c, rec.as_deref_mut());
-        }
-        if let Some(r) = rec {
-            r.insert(node.id, (mark, self.items.len() - mark));
+            self.walk(c);
         }
     }
 
@@ -1084,8 +1052,6 @@ fn run_scene(
     hover: Option<Point>,
     items: &mut Vec<DisplayItem>,
     customs: Option<&WidgetRegistry>,
-    prev: Option<&PrevScene<'_>>,
-    record: Option<&mut FastMap<NodeId, (usize, usize)>>,
     viewport: Option<Rect>,
 ) {
     SceneCtx {
@@ -1096,10 +1062,9 @@ fn run_scene(
         hover,
         items,
         customs,
-        prev,
         viewport,
     }
-    .walk(idx, record);
+    .walk(idx);
 }
 
 /// Walk the laid-out tree into the pooled scene buffer. `ui_state` carries the
@@ -1113,9 +1078,7 @@ pub fn build_scene(
     hover: Option<Point>,
     items: &mut Vec<DisplayItem>,
 ) {
-    run_scene(
-        arena, idx, rects, interner, text, hover, items, None, None, None, None,
-    );
+    run_scene(arena, idx, rects, interner, text, hover, items, None, None);
 }
 /// `build_scene` with a custom-widget registry (for `Kind::Custom` subtrees).
 #[allow(clippy::too_many_arguments)]
@@ -1130,7 +1093,7 @@ pub fn build_scene_ex(
     customs: Option<&WidgetRegistry>,
 ) {
     run_scene(
-        arena, idx, rects, interner, text, hover, items, customs, None, None, None,
+        arena, idx, rects, interner, text, hover, items, customs, None,
     );
 }
 /// `build_scene_ex` with viewport culling for nodes confined to their
@@ -1156,47 +1119,9 @@ pub fn build_scene_ex_vp(
         hover,
         items,
         customs,
-        None,
-        None,
         Some(viewport),
     );
 }
-/// `build_scene_ex` with persistent-arena reuse (feature `persistent-arena`):
-/// a subtree whose hash and rect match `prev` clones its recorded item range
-/// instead of re-walking/re-measuring. `record` collects this frame's
-/// per-node (start, len) ranges into `items` for the next frame. Buttons are
-/// not skipped while hover is active (hover changes fill without changing
-/// the hash) and `Custom` nodes are never skipped (paint may exceed the
-/// `damage_key` contract).
-#[allow(clippy::too_many_arguments)]
-pub fn build_scene_persistent(
-    arena: &Arena<Node>,
-    idx: usize,
-    rects: &FastMap<NodeId, Rect>,
-    interner: &mut Interner,
-    text: &mut TextCache,
-    hover: Option<Point>,
-    items: &mut Vec<DisplayItem>,
-    customs: Option<&WidgetRegistry>,
-    prev: Option<&PrevScene<'_>>,
-    record: &mut FastMap<NodeId, (usize, usize)>,
-    viewport: Option<Rect>,
-) {
-    run_scene(
-        arena,
-        idx,
-        rects,
-        interner,
-        text,
-        hover,
-        items,
-        customs,
-        prev,
-        Some(record),
-        viewport,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1350,118 +1275,8 @@ mod tests {
     }
 
     #[test]
-    fn persistent_scene_and_viewport_pruning() {
-        let (mut cx, r) = (Cx::new(), Rect::new);
-        let root = cx.add(
-            1,
-            Kind::Container,
-            "",
-            Style::default()
-                .bg(Color::from_hex(0x111111))
-                .size(200.0, 100.0),
-        );
-        let labs: Vec<_> = ["aa", "bb", "cc"]
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                let c = cx.add(2 + i as u64, Kind::Label, t, Style::default());
-                cx.push(root, c);
-                c
-            })
-            .collect();
-        hash_subtree(&mut cx.a, root);
-        let vp1 = r(0.0, 0.0, 200.0, 100.0);
-        let r1 = cx.arr(root, vp1);
-        let h1: FastMap<_, _> = cx.a.iter_alive().map(|(_, n)| (n.id, n.hash)).collect();
-        let (mut rec1, mut it1) = (FastMap::default(), Vec::new());
-        build_scene_persistent(
-            &cx.a,
-            root,
-            &r1,
-            &mut cx.i,
-            &mut cx.t,
-            None,
-            &mut it1,
-            None,
-            None,
-            &mut rec1,
-            Some(vp1),
-        );
-        cx.a.get_mut(labs[1]).text = cx.i.get_or_intern("zz");
-        hash_subtree(&mut cx.a, root);
-        let prev = PrevScene {
-            subtree_hashes: &h1,
-            rects: &r1,
-            items_flat: &it1,
-            ranges: &rec1,
-            viewport: Some(vp1),
-        };
-        let (mut rec2, mut it2, mut fresh) = (FastMap::default(), Vec::new(), Vec::new());
-        build_scene_persistent(
-            &cx.a,
-            root,
-            &r1,
-            &mut cx.i,
-            &mut cx.t,
-            None,
-            &mut it2,
-            None,
-            Some(&prev),
-            &mut rec2,
-            Some(vp1),
-        );
-        build_scene_ex_vp(
-            &cx.a, root, &r1, &mut cx.i, &mut cx.t, None, &mut fresh, None, vp1,
-        );
-        assert_eq!(format!("{it2:?}"), format!("{fresh:?}"));
-
-        let sent = DisplayItem::Rect {
-            rect: r(1.0, 2.0, 3.0, 4.0),
-            color: Color::from_hex(0xff00ff),
-            radius: 0.0,
-            border: None,
-        };
-        it1[1] = sent.clone();
-        let prev = PrevScene {
-            subtree_hashes: &h1,
-            rects: &r1,
-            items_flat: &it1,
-            ranges: &rec1,
-            viewport: Some(vp1),
-        };
-        let (mut same, mut diff_vp, mut rec3) = (Vec::new(), Vec::new(), FastMap::default());
-        build_scene_persistent(
-            &cx.a,
-            root,
-            &r1,
-            &mut cx.i,
-            &mut cx.t,
-            None,
-            &mut same,
-            None,
-            Some(&prev),
-            &mut rec3,
-            Some(vp1),
-        );
-        build_scene_persistent(
-            &cx.a,
-            root,
-            &r1,
-            &mut cx.i,
-            &mut cx.t,
-            None,
-            &mut diff_vp,
-            None,
-            Some(&prev),
-            &mut rec3,
-            Some(r(0.0, 0.0, 50.0, 50.0)),
-        );
-        assert_eq!(format!("{:?}", same.get(1)), format!("{:?}", Some(&sent)));
-        assert_ne!(
-            format!("{:?}", diff_vp.get(1)),
-            format!("{:?}", Some(&sent))
-        );
-
+    fn scene_viewport_pruning() {
+        let r = Rect::new;
         let mut c2 = Cx::new();
         let bg = |c| Style::default().bg(Color::from_hex(c));
         let (rt, off, on) = (

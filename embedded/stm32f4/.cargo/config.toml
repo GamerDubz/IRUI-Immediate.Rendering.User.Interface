@@ -1,0 +1,8 @@
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+# `cargo run --release` flashes over an ST-Link / DAPLink probe and streams
+# logs (install with `cargo install probe-rs-tools`).
+runner = "probe-rs run --chip STM32F411CEUx"
+rustflags = ["-C", "link-arg=-Tlink.x"]

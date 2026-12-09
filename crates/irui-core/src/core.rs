@@ -833,6 +833,23 @@ pub fn track_into<T>(deps: &mut Vec<(u64, u64)>, f: impl FnOnce() -> T) -> T {
     *deps = TRACK_STACK.with(|s| s.borrow_mut().pop().unwrap());
     out
 }
+/// Adds already-recorded signal reads to the innermost [`track`] scope.
+///
+/// A cached view region that skips its closure calls this with the reads
+/// it recorded last time, so an enclosing scope still learns that it
+/// depends on those signals.
+#[cfg(feature = "std")]
+pub fn report_deps(deps: &[(u64, u64)]) {
+    TRACK_STACK.with(|s| {
+        if let Some(top) = s.borrow_mut().last_mut() {
+            for &(id, v) in deps {
+                if !top.iter().any(|&(i, _)| i == id) {
+                    top.push((id, v));
+                }
+            }
+        }
+    });
+}
 /// Whether any signal in a [`track`] snapshot has changed since it was taken.
 #[cfg(feature = "std")]
 pub fn deps_changed(deps: &[(u64, u64)]) -> bool {

@@ -239,8 +239,16 @@ ui.key(42); ui.button("target");   // next widget only
 - **Signal-bound widgets**: `label_signal` / `checkbox_signal` /
   `slider_signal` — retained nodes mutated in place from signals without
   `get()` reads in the view (fine-grained path).
-- **Memoized subtrees**: `ui.memo(key, inputs, |ui| ..)` — unchanged
-  inputs clone the template; the closure does not run.
+- **Fine-grained regions**: `ui.reactive(key, |ui| ..)` records the
+  signals the closure reads with `get()`. On later frames the closure
+  runs only if one of those signals changed or input reaches a widget
+  inside it (click, drag, wheel, accessibility action, keys while it has
+  focus); otherwise the previous nodes are reused. Read model fields
+  that change through `ui.memo(key, inputs, |ui| ..)` instead, which adds
+  an explicit `inputs` hash to the same rules. Regions nest, and an
+  unchanged outer region skips its inner ones. `Stats::memo_hits` and
+  `memo_misses` count reuses and rebuilds; see
+  `examples/bench_reactive.rs`.
 - **Focus**: text widgets auto-focus the first focusable, click-to-focus,
   Tab/BackTab cycles; editing only applies to the focused widget.
 - **Text editing**: `text_editor` (cursor, arrows/Home/End/Delete, IME

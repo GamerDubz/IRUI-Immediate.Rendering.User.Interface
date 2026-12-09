@@ -806,15 +806,13 @@ fn editor_ime_focus_direct_ui_and_memo() {
     ] {
         arena.reset();
         let root = arena.alloc(Node::new(1, Kind::Container));
-        let (mut c, mut acc, mut cap, mut bd, mut mo, mut mt, mut mh, mut mm) = (
+        let (mut c, mut acc, mut cap, mut bd, mut mo, mut mt) = (
             Default::default(),
             Default::default(),
             None,
             vec![],
             vec![],
-            Default::default(),
-            0,
-            0,
+            MemoCache::default(),
         );
         let mut ui = Ui::<()>::new(
             &mut arena,
@@ -830,8 +828,6 @@ fn editor_ime_focus_direct_ui_and_memo() {
             &mut focus,
             &mut focusables,
             &mut mt,
-            &mut mh,
-            &mut mm,
             root,
         );
         ui.key(1);
@@ -865,8 +861,6 @@ fn editor_ime_focus_direct_ui_and_memo() {
         &mut None,
         &mut vec![],
         &mut Default::default(),
-        &mut 0,
-        &mut 0,
         root,
     )
     .label_fmt(format_args!("direct {}", 42));
