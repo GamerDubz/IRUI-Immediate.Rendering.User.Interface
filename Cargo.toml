@@ -42,10 +42,14 @@ path = "src/bin/irui.rs"
 required-features = ["mcp"]
 
 [features]
-# Real window + GPU backend (winit + wgpu) over the batched scene. Off by
-# default so the core crate stays dependency-free and builds anywhere.
-# (facade wgpu/winit/pollster deps kept only for examples/vello_windowed.rs,
-# which uses them directly; the backend crates carry their own.)
+# A real window (`irui::run`) with live platform accessibility out of the
+# box. Headless, terminal, web and embedded users opt out with
+# `default-features = false`; the irui-core crate itself never has deps.
+default = ["window", "accesskit-winit"]
+# Real window + GPU backend (winit + wgpu) over the batched scene, with
+# HiDPI scale-factor handling. (facade wgpu/winit/pollster deps kept only for
+# examples/vello_windowed.rs, which uses them directly; the backend crates
+# carry their own.)
 window = ["dep:wgpu", "dep:winit", "dep:pollster", "irui-backend-gpu/window"]
 # Real text shaping/rasterization via cosmic-text (HarfBuzz-class shaping,
 # swash rasterization, system font fallback).

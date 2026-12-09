@@ -76,6 +76,19 @@ impl FrameInput {
             || self.key.is_some()
             || self.access_click.is_some()
     }
+    /// One-shot input (clicks, keys, text, scroll, accessibility actions),
+    /// as opposed to state that persists across frames (pointer position,
+    /// held button, IME preedit).
+    fn has_edge_events(&self) -> bool {
+        self.click_edge
+            || self.scroll_y != 0.0
+            || !self.text.is_empty()
+            || self.backspace
+            || self.paste.is_some()
+            || self.ime_commit.is_some()
+            || self.key.is_some()
+            || self.access_click.is_some()
+    }
     fn commits(&self) -> impl Iterator<Item = &str> {
         [
             self.paste.as_deref(),
@@ -947,6 +960,9 @@ struct AppInner {
     last_root_hash: Option<u64>,
     wake_at: Option<Instant>,
     motion_wake_at: Option<Instant>,
+    /// The last frame handled input or messages, so the view may have read
+    /// state before it changed: run one more frame to show the result.
+    settle: bool,
     last_root: usize,
     last_hover: Option<NodeId>,
     new_rects: FastMap<NodeId, Rect>,
@@ -954,6 +970,10 @@ struct AppInner {
     new_info: FastMap<NodeId, (Kind, InternId)>,
     new_order: Vec<NodeId>,
     batches: Vec<Batch>,
+    /// Physical pixels per logical pixel (HiDPI). 1.0 draws the scene as laid out.
+    scale: f32,
+    scaled_scene: Vec<DisplayItem>,
+    scaled_batches: Vec<Batch>,
     #[cfg(feature = "persistent-arena")]
     prev_flat: Vec<DisplayItem>,
     #[cfg(feature = "persistent-arena")]
@@ -963,6 +983,12 @@ struct AppInner {
     #[cfg(feature = "persistent-arena")]
     prev_subtree: FastMap<NodeId, u64>,
     prev_viewport: Option<Rect>,
+}
+
+impl AppInner {
+    fn settle_at(&self) -> Option<Instant> {
+        self.settle.then(Instant::now)
+    }
 }
 
 pub struct App<P: Program> {
@@ -981,6 +1007,7 @@ impl<P: Program> App<P> {
             interner: Interner::new(),
             fmt_buf: String::with_capacity(64),
             ui_stack: Vec::with_capacity(32),
+            scale: 1.0,
             ..Default::default()
         };
         Self {
@@ -1016,7 +1043,7 @@ impl<P: Program> App<P> {
     fns! {
         pub fn wake_in(&mut self, dur: Duration) { self.inner.wake_at = Some(Instant::now() + dur); }
         pub fn cancel_wake(&mut self) { self.inner.wake_at = None; }
-        pub fn wake_deadline(&self) -> Option<Instant> { self.inner.wake_at.into_iter().chain(self.inner.motion_wake_at).min() }
+        pub fn wake_deadline(&self) -> Option<Instant> { self.inner.wake_at.into_iter().chain(self.inner.motion_wake_at).chain(self.inner.settle_at()).min() }
         pub fn spawn_task(&mut self, name: impl Into<String>, f: impl FnMut() -> bool + 'static) -> TaskId { self.inner.executor.spawn(name, f) }
         pub fn executor(&self) -> &Executor { &self.inner.executor }
         pub fn set_focus_by_id(&mut self, id: Option<NodeId>) { if id.is_none_or(|id| self.inner.focusables.contains(&id)) { self.inner.focus = id; } }
@@ -1047,9 +1074,41 @@ impl<P: Program> App<P> {
         fn has_active_motion(&self) -> bool { self.inner.motion_states.values().any(|s| s.iter().any(|sp| !sp.is_settled())) }
     }
 
+    /// Set the HiDPI scale factor: physical pixels per logical pixel.
+    ///
+    /// `viewport`, layout, hit testing, input positions and the
+    /// accessibility tree stay in logical pixels. The CPU framebuffer, the
+    /// scene handed to the `GpuDevice` and [`App::last_damage_rects`] are in
+    /// physical pixels (`logical * scale`). Window hosts call this with the
+    /// platform scale factor, so a 2x display draws crisp text at the same
+    /// apparent size as a 1x display. Non-finite or non-positive values
+    /// reset the scale to 1.0.
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        if scale != self.inner.scale {
+            self.inner.scale = scale;
+            self.resize(self.viewport);
+        }
+    }
+
+    /// The HiDPI scale factor set by [`App::set_scale_factor`] (1.0 by default).
+    pub fn scale_factor(&self) -> f32 {
+        self.inner.scale
+    }
+
+    /// Resize the logical viewport. The CPU framebuffer becomes
+    /// `viewport * scale_factor()` physical pixels.
     pub fn resize(&mut self, viewport: Size) {
         self.viewport = viewport;
-        self.renderer.resize(viewport.w as u32, viewport.h as u32);
+        let s = self.inner.scale;
+        self.renderer.resize(
+            (viewport.w * s).round() as u32,
+            (viewport.h * s).round() as u32,
+        );
         let d = &mut self.inner;
         d.layout_cache.clear();
         d.retained = Retained::default();
@@ -1167,6 +1226,7 @@ impl<P: Program> App<P> {
         d.retained.rects = prev_rects;
 
         let had_msgs = !pending.is_empty();
+        self.inner.settle = had_msgs || input.has_edge_events();
         for m in pending {
             P::update(&mut self.model, m);
         }
@@ -1383,20 +1443,44 @@ impl<P: Program> App<P> {
                     Rect::new(x, y, r.right().ceil() - x, r.bottom().ceil() - y).intersect(vp_rect);
             }
         }
-        d.last_damage.extend_from_slice(&damage.rects);
         (stats.damage_rects, stats.damage_area) = (damage.rects.len(), damage.bounds().area());
 
         batch_into(&d.scene, &mut d.batches);
-        marks[2] = ts();
-        device.draw(&d.batches, &d.scene, &d.interner);
-        marks[3] = ts();
         let sys = d.text_cache.system();
-        if let Some(sys) = sys.filter(|_| track_ink) {
-            self.renderer
-                .render_with_ink(&d.scene, &d.interner, &damage, sys, &d.ink_damage);
+        if d.scale == 1.0 {
+            d.last_damage.extend_from_slice(&damage.rects);
+            marks[2] = ts();
+            device.draw(&d.batches, &d.scene, &d.interner);
+            marks[3] = ts();
+            if let Some(sys) = sys.filter(|_| track_ink) {
+                self.renderer
+                    .render_with_ink(&d.scene, &d.interner, &damage, sys, &d.ink_damage);
+            } else {
+                self.renderer
+                    .render_with_sys(&d.scene, &d.interner, &damage, sys);
+            }
         } else {
+            let s = d.scale;
+            let phys = Rect::new(0.0, 0.0, self.renderer.w as f32, self.renderer.h as f32);
+            for r in &mut damage.rects {
+                let (x, y) = ((r.x * s).floor(), (r.y * s).floor());
+                *r = Rect::new(
+                    x,
+                    y,
+                    (r.right() * s).ceil() - x,
+                    (r.bottom() * s).ceil() - y,
+                )
+                .intersect(phys);
+            }
+            damage.rects.retain(|r| !r.is_empty());
+            d.last_damage.extend_from_slice(&damage.rects);
+            scale_items_into(&d.scene, s, &mut d.scaled_scene);
+            batch_into(&d.scaled_scene, &mut d.scaled_batches);
+            marks[2] = ts();
+            device.draw(&d.scaled_batches, &d.scaled_scene, &d.interner);
+            marks[3] = ts();
             self.renderer
-                .render_with_sys(&d.scene, &d.interner, &damage, sys);
+                .render_with_sys(&d.scaled_scene, &d.interner, &damage, sys);
         }
 
         std::mem::swap(&mut d.retained.rects, &mut d.new_rects);
@@ -1751,6 +1835,118 @@ mod tests {
         app.wake_in(Duration::ZERO);
         assert!(app.wake_deadline().is_some());
         app.frame(&inp);
+        assert_eq!(app.wake_deadline(), None);
+    }
+
+    #[test]
+    fn hidpi_scale_draws_physical_pixels_but_lays_out_logical() {
+        struct Swatch;
+        impl Program for Swatch {
+            type Model = u32;
+            type Msg = ();
+            fn update(_: &mut u32, _: ()) {}
+            fn view(n: &mut u32, ui: &mut Ui<'_, ()>) {
+                let s = Style::default()
+                    .size(20.0, 10.0)
+                    .bg(Color::from_hex(0xff0000));
+                ui.column(s, |_| {});
+                if ui.button("Tap") {
+                    *n += 1;
+                }
+            }
+        }
+        let mut app = App::<Swatch>::new(0, Size::new(100.0, 60.0));
+        assert_eq!(app.scale_factor(), 1.0);
+        app.set_scale_factor(2.0);
+        assert_eq!(app.scale_factor(), 2.0);
+        assert_eq!((app.renderer.w, app.renderer.h), (200, 120));
+        app.frame(&FrameInput::default());
+        // Layout, scene and hit testing stay logical.
+        assert_eq!(app.viewport, Size::new(100.0, 60.0));
+        let swatch = app.scene().iter().find_map(|i| match i {
+            DisplayItem::Rect { rect, color, .. } if *color == Color::from_hex(0xff0000) => {
+                Some(*rect)
+            }
+            _ => None,
+        });
+        assert_eq!(swatch.map(|r| (r.w, r.h)), Some((20.0, 10.0)));
+        // The framebuffer is painted at 2x: the 20x10 swatch covers 40x20 pixels.
+        let red = Color::from_hex(0xff0000);
+        let r = swatch.unwrap();
+        let (px, py) = ((r.x * 2.0) as u32, (r.y * 2.0) as u32);
+        assert_eq!(app.renderer.pixel(px + 39, py + 19), red);
+        assert_ne!(app.renderer.pixel(px + 41, py + 19), red);
+        assert!(app
+            .last_damage_rects()
+            .iter()
+            .all(|d| d.right() <= 200.0 && d.bottom() <= 120.0));
+        assert!(app.last_damage_rects().iter().any(|d| d.w > 100.0));
+        // Clicks arrive in logical pixels.
+        let b = app.find_rect("Tap").unwrap();
+        let at = Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0);
+        for f in [
+            FrameInput {
+                mouse: Some(at),
+                click_edge: true,
+                mouse_down: true,
+                ..Default::default()
+            },
+            FrameInput {
+                mouse: Some(at),
+                ..Default::default()
+            },
+        ] {
+            app.frame(&f);
+        }
+        assert_eq!(app.model, 1);
+        // Invalid scales fall back to 1.0.
+        for bad in [0.0, -1.0, f32::NAN] {
+            app.set_scale_factor(bad);
+            assert_eq!((app.scale_factor(), app.renderer.w), (1.0, 100));
+        }
+    }
+
+    #[test]
+    fn click_schedules_one_settle_frame_so_the_window_shows_the_result() {
+        struct Counter;
+        impl Program for Counter {
+            type Model = i32;
+            type Msg = ();
+            fn update(_: &mut i32, _: ()) {}
+            fn view(n: &mut i32, ui: &mut Ui<'_, ()>) {
+                ui.label(&format!("Clicked {n} times"));
+                if ui.button("Click me") {
+                    *n += 1;
+                }
+            }
+        }
+        let mut app = App::<Counter>::new(0, Size::new(200.0, 80.0));
+        app.frame(&FrameInput::default());
+        assert_eq!(app.wake_deadline(), None);
+        let b = app.find_rect("Click me").unwrap();
+        let at = Some(Point::new(b.x + 4.0, b.y + 4.0));
+        // A press and release in one frame, as a fast click arrives.
+        app.frame(&FrameInput {
+            mouse: at,
+            click_edge: true,
+            ..Default::default()
+        });
+        // The label was built before the click handler ran...
+        assert!(app.scene_texts().iter().any(|t| t == "Clicked 0 times"));
+        // ...so the app asks the host for one more frame right away.
+        assert!(app.wake_deadline().is_some_and(|t| t <= Instant::now()));
+        app.frame(&FrameInput {
+            mouse: at,
+            ..Default::default()
+        });
+        assert!(app.scene_texts().iter().any(|t| t == "Clicked 1 times"));
+        // Then it goes idle: holding the pointer still asks for nothing.
+        assert_eq!(app.wake_deadline(), None);
+        app.frame(&FrameInput {
+            mouse: at,
+            mouse_down: true,
+            ..Default::default()
+        });
         assert_eq!(app.wake_deadline(), None);
     }
 

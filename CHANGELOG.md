@@ -6,13 +6,31 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Added
 
+- `cargo add irui` now opens a real window: the `window` and `accesskit-winit`
+  features are on by default, and the README quickstart runs a clickable
+  counter with `irui::run` (`examples/quickstart.rs`). Use
+  `default-features = false` for headless, terminal or embedded builds.
+- HiDPI: windows follow the platform scale factor. Layout, input and the
+  accessibility tree stay in logical pixels while drawing happens at physical
+  resolution. `App::set_scale_factor`, `App::scale_factor` and
+  `irui_core::render::scale_items_into` expose this to custom hosts.
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
 
 ### Changed
 
+- Window sizes passed to `run`, `run_windowed` and `run_windowed_cpu` are
+  logical pixels; `WinitBackend::on_resize` receives the physical surface size.
 - The framework comparison benchmarks and their patched third-party crates moved to
   [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench). The glyph atlas packing benchmark stays in `bench/glyph-atlas`.
+
+### Fixed
+
+- A click in a windowed app now shows its result immediately. The view could
+  read state before the click handler changed it, and the window kept showing
+  the old value until the next input.
+- With `accesskit-winit`, the first frame was painted while the window was
+  hidden and the visible window stayed blank until the first input.
 
 ## [0.1.1] — 2026-12-09
 

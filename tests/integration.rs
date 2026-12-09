@@ -966,6 +966,14 @@ fn harness_window_custom_widget_and_virtual_list() {
                 && upd.nodes[0].1.role() == accesskit::Role::Window
                 && upd.nodes.iter().any(|(id, _)| *id == upd.focus)
         );
+        assert!(upd.nodes[0].1.transform().is_none());
+        h.app.set_scale_factor(2.0);
+        let upd = build_accesskit_tree_update(&h.app);
+        assert_eq!(
+            upd.nodes[0].1.transform(),
+            Some(&accesskit::Affine::scale(2.0))
+        );
+        h.app.set_scale_factor(1.0);
     }
 
     struct Dial {

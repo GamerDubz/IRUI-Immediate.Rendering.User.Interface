@@ -133,7 +133,9 @@ arrive even outside its rect until `ev.released`.
 
 ## 6. Real window + GPU — `examples/windowed.rs`
 
-The minimal entry point is `irui::run(model, title, size)` (see
+`window` is a default feature, so these need no extra flags unless you
+built with `default-features = false`. Sizes are logical pixels: the window
+follows the display's scale factor. The minimal entry point is `irui::run(model, title, size)` (see
 `examples/happy_path.rs`): with `softbuffer` also enabled it probes
 for a GPU at startup and falls back to the CPU runner automatically;
 with only `window`, it runs the wgpu runner directly.
