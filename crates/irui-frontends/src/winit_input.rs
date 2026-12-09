@@ -159,7 +159,7 @@ pub trait WinitBackend<P: Program, E: 'static> {
         window: &Arc<winit::window::Window>,
         app: &mut App<P>,
         smoke: bool,
-    ) -> Result<(), String>;
+    ) -> Result<(), Box<dyn std::error::Error>>;
     fn on_user_event(&mut self, event: E, app: Option<&mut App<P>>) -> bool;
     fn on_window_event(&mut self, _w: &winit::window::Window, _ev: &WindowEvent) {}
     fn on_resize(&mut self, _size: Size) {}
@@ -326,6 +326,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         waker_registered: bool,
         proxy: Option<EventLoopProxy<E>>,
         backend: B,
+        init_error: Option<Box<dyn std::error::Error>>,
     }
     impl<P: Program, E: Send + 'static, B: WinitBackend<P, E>> ApplicationHandler<E> for Loop<P, E, B> {
         fn user_event(&mut self, _: &ActiveEventLoop, ev: E) {
@@ -403,7 +404,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                 &mut app,
                 self.deadline.is_some(),
             ) {
-                eprintln!("irui: {e}");
+                self.init_error = Some(e);
                 el.exit();
                 return;
             }
@@ -465,6 +466,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         waker_registered: false,
         proxy: None,
         backend,
+        init_error: None,
     };
     let el = EventLoop::<E>::with_user_event().build()?;
     runner.proxy = Some(el.create_proxy());
@@ -472,6 +474,9 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         el.set_control_flow(ControlFlow::Poll);
     }
     el.run_app(&mut runner)?;
+    if let Some(e) = runner.init_error {
+        return Err(e);
+    }
     if let (Some(path), Some(app)) = (runner.trace_path, runner.app) {
         use std::io::{BufWriter, Write};
         let mut f = BufWriter::new(std::fs::File::create_new(path)?);

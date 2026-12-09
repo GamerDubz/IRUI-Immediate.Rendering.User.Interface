@@ -162,12 +162,10 @@ pub fn run_windowed_cpu<P: Program>(
             window: &Arc<Window>,
             app: &mut App<P>,
             _: bool,
-        ) -> Result<(), String> {
+        ) -> Result<(), Box<dyn std::error::Error>> {
             let phys = window.inner_size();
-            let ctx = softbuffer::Context::new(window.clone())
-                .map_err(|e| format!("softbuffer context failed: {e:?}"))?;
-            let mut surface = softbuffer::Surface::new(&ctx, window.clone())
-                .map_err(|e| format!("softbuffer surface failed: {e:?}"))?;
+            let ctx = softbuffer::Context::new(window.clone())?;
+            let mut surface = softbuffer::Surface::new(&ctx, window.clone())?;
             let _ = surface.resize(
                 NonZeroU32::new(phys.width.max(1)).unwrap(),
                 NonZeroU32::new(phys.height.max(1)).unwrap(),

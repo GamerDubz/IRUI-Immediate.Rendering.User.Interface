@@ -185,15 +185,70 @@ impl ControlEvents {
     }
 }
 
+/// Why a native host call was refused.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum HostError {
+    /// The menu title is empty or contains NUL, or there are not 1–64 commands.
+    InvalidMenu,
+    /// A menu command ID is zero or repeated, or its label is empty or contains NUL.
+    InvalidMenuCommand,
+    /// This host already has a menu (or, on Win32, the host window is gone).
+    MenuAlreadyInstalled,
+    /// No projected control has this node ID.
+    UnknownNode(NodeId),
+    /// The node exists but is not a text input.
+    NotTextInput(NodeId),
+    /// Native text controls cannot hold a NUL character.
+    NulInText,
+    /// The Win32 call failed.
+    #[cfg(all(windows, feature = "windows"))]
+    Win32(windows::core::Error),
+}
+
+impl core::fmt::Display for HostError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidMenu => f.write_str("expected a menu title and 1–64 commands"),
+            Self::InvalidMenuCommand => {
+                f.write_str("menu commands require distinct nonzero IDs and valid labels")
+            }
+            Self::MenuAlreadyInstalled => f.write_str("a menu is already installed"),
+            Self::UnknownNode(id) => write!(f, "unknown node {id}"),
+            Self::NotTextInput(id) => write!(f, "node {id} is not a text input"),
+            Self::NulInText => f.write_str("native text values cannot contain NUL"),
+            #[cfg(all(windows, feature = "windows"))]
+            Self::Win32(e) => write!(f, "Win32 call failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            #[cfg(all(windows, feature = "windows"))]
+            Self::Win32(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "windows"))]
+impl From<windows::core::Error> for HostError {
+    fn from(e: windows::core::Error) -> Self {
+        Self::Win32(e)
+    }
+}
+
 #[allow(dead_code)]
-pub(crate) fn validate_menu(title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
+pub(crate) fn validate_menu(title: &str, commands: &[(u16, &str)]) -> Result<(), HostError> {
     let ok = |s: &str| !s.is_empty() && !s.contains('\0');
     if !ok(title) || commands.is_empty() || commands.len() > MAX_PENDING {
-        return Err("expected a menu title and 1–64 commands".into());
+        return Err(HostError::InvalidMenu);
     }
     for (i, &(id, label)) in commands.iter().enumerate() {
         if id == 0 || !ok(label) || commands[..i].iter().any(|&(p, _)| p == id) {
-            return Err("menu commands require distinct nonzero IDs and valid labels".into());
+            return Err(HostError::InvalidMenuCommand);
         }
     }
     Ok(())

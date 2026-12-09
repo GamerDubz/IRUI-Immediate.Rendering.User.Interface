@@ -4,14 +4,14 @@
 //! the tiny-skia CPU device (device-level composition for offscreen /
 //! embedded hosts). [`run_windowed_auto`] probes GPU availability
 //! with a 1×1 offscreen renderer *before* opening a window — the
-//! wgpu runner swallows init failure as a clean loop exit with the
-//! model consumed, so it cannot be the fallback trigger. Documented
+//! wgpu runner reports init failure only after the model has been
+//! consumed, so it cannot be the fallback trigger. Documented
 //! limit: a surface that fails *after* a successful probe still ends
 //! via the wgpu runner's own error path; the probe covers the
 //! "GPU unavailable" case (no adapter/device) that fallback exists for.
 
 #[cfg(all(feature = "window", any(feature = "tiny-skia", feature = "softbuffer")))]
-use irui_backend_gpu::gpu::WgpuRenderer;
+use irui_backend_gpu::{gpu::WgpuRenderer, GpuError};
 use irui_core::Size;
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 use {
@@ -39,7 +39,7 @@ impl FallbackDevice {
     }
     /// Split out so the fallback branch is testable without forcing
     /// a hardware failure.
-    pub fn from_gpu_result(gpu: Result<WgpuRenderer, String>, w: u32, h: u32) -> Self {
+    pub fn from_gpu_result(gpu: Result<WgpuRenderer, GpuError>, w: u32, h: u32) -> Self {
         match gpu {
             Ok(d) => Self::Gpu(Box::new(d)),
             Err(_) => Self::Cpu(Box::new(TinySkiaDevice::new(w, h))),
@@ -68,15 +68,15 @@ impl GpuDevice for FallbackDevice {
 
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 impl IRUIBackend for FallbackDevice {
-    type Error = String;
+    type Error = GpuError;
     type Input = FrameInput;
-    fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), String> {
+    fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), GpuError> {
         match self {
             Self::Gpu(d) => d.render_frame(frame),
             Self::Cpu(d) => d.render_frame(frame).map_err(|e| match e {}),
         }
     }
-    fn poll_events(&mut self, out: &mut Vec<Self::Input>) -> Result<(), String> {
+    fn poll_events(&mut self, out: &mut Vec<Self::Input>) -> Result<(), GpuError> {
         match self {
             Self::Gpu(d) => d.poll_events(out),
             Self::Cpu(d) => d.poll_events(out).map_err(|e| match e {}),
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn fallback_renders_cpu_and_optional_gpu() {
-        let mut dev = FallbackDevice::from_gpu_result(Err("no gpu".into()), 32, 32);
+        let mut dev = FallbackDevice::from_gpu_result(Err(GpuError::NoSurfaceFormat), 32, 32);
         assert!(!dev.is_gpu());
         let inr = Interner::new();
         let items = [DisplayItem::Rect {

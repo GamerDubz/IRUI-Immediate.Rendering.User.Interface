@@ -4,6 +4,7 @@
 //! quad + per-instance data, Glacex-style), text samples a glyph atlas
 //! backed by a built-in 5×7 font or an on-demand Unicode coverage cache.
 
+use crate::GpuError;
 use irui_core::core::*;
 use irui_core::render::*;
 use wgpu::{
@@ -363,7 +364,7 @@ pub(crate) fn request_device(
     adapter: &wgpu::Adapter,
     label: &str,
     features: wgpu::Features,
-) -> Result<(Device, Queue), String> {
+) -> Result<(Device, Queue), GpuError> {
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some(label),
         required_features: features,
@@ -372,14 +373,17 @@ pub(crate) fn request_device(
         trace: wgpu::Trace::Off,
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
     }))
-    .map_err(|e| format!("request_device failed: {e:?}"))
+    .map_err(GpuError::RequestDevice)
 }
 
-pub(crate) fn request_offscreen(label: &str, ts: bool) -> Result<(Device, Queue, String), String> {
+pub(crate) fn request_offscreen(
+    label: &str,
+    ts: bool,
+) -> Result<(Device, Queue, String), GpuError> {
     let adapter = pollster::block_on(
         offscreen_instance().request_adapter(&wgpu::RequestAdapterOptions::default()),
     )
-    .map_err(|e| format!("request_adapter failed: {e:?}"))?;
+    .map_err(GpuError::RequestAdapter)?;
     let feats = if ts {
         adapter.features() & wgpu::Features::TIMESTAMP_QUERY
     } else {
@@ -421,15 +425,15 @@ pub(crate) fn request_surface(
     ts: bool,
     width: u32,
     height: u32,
-    pick: impl FnOnce(&[TextureFormat]) -> Result<TextureFormat, String>,
-) -> Result<(Device, Queue, SurfaceConfiguration, String), String> {
+    pick: impl FnOnce(&[TextureFormat]) -> Option<TextureFormat>,
+) -> Result<(Device, Queue, SurfaceConfiguration, String), GpuError> {
     let adapter = pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
         compatible_surface: Some(surface),
         ..Default::default()
     }))
-    .map_err(|e| format!("request_adapter (surface) failed: {e:?}"))?;
+    .map_err(GpuError::RequestAdapter)?;
     let caps = surface.get_capabilities(&adapter);
-    let fmt = pick(&caps.formats)?;
+    let fmt = pick(&caps.formats).ok_or(GpuError::NoSurfaceFormat)?;
     let feats = if ts {
         adapter.features() & wgpu::Features::TIMESTAMP_QUERY
     } else {
@@ -791,7 +795,7 @@ impl WgpuRenderer {
     }
 
     /// Offscreen renderer (no surface): draws into a texture you can read back.
-    pub fn new_offscreen(w: u32, h: u32) -> Result<Self, String> {
+    pub fn new_offscreen(w: u32, h: u32) -> Result<Self, GpuError> {
         let (dev, q, name) = request_offscreen("irui-gpu", true)?;
         let fmt = TextureFormat::Rgba8UnormSrgb;
         let mut r = Self::finish(dev.clone(), q, fmt, Size::new(w as f32, h as f32), name);
@@ -811,10 +815,9 @@ impl WgpuRenderer {
         surface: Surface<'static>,
         w: u32,
         h: u32,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, GpuError> {
         let (dev, q, cfg, name) = request_surface(inst, &surface, "irui-gpu", true, w, h, |fs| {
-            Ok(fs
-                .iter()
+            fs.iter()
                 .copied()
                 .find(|f| {
                     matches!(
@@ -822,7 +825,7 @@ impl WgpuRenderer {
                         TextureFormat::Bgra8UnormSrgb | TextureFormat::Rgba8UnormSrgb
                     )
                 })
-                .unwrap_or(fs[0]))
+                .or_else(|| fs.first().copied())
         })?;
         let mut r = Self::finish(dev, q, cfg.format, Size::new(w as f32, h as f32), name);
         (r.surface, r.config) = (Some(surface), Some(cfg));
@@ -1021,8 +1024,8 @@ impl WgpuRenderer {
     }
 
     /// Read back the offscreen target as RGBA8 rows (tightly packed).
-    pub fn read_offscreen(&self) -> Result<(u32, u32, Vec<u8>), String> {
-        let tex = self.offscreen.as_ref().ok_or("not an offscreen renderer")?;
+    pub fn read_offscreen(&self) -> Result<(u32, u32, Vec<u8>), GpuError> {
+        let tex = self.offscreen.as_ref().ok_or(GpuError::NotOffscreen)?;
         let (w, h) = (tex.width(), tex.height());
         Ok((
             w,
@@ -1061,7 +1064,7 @@ impl GpuDevice for WgpuRenderer {
     }
 }
 
-irui_core::impl_gpu_backend!(WgpuRenderer, String, irui_frontends::ui::FrameInput);
+irui_core::impl_gpu_backend!(WgpuRenderer, GpuError, irui_frontends::ui::FrameInput);
 
 #[cfg(test)]
 pub(crate) fn test_offscreen(w: u32, h: u32) -> Option<WgpuRenderer> {

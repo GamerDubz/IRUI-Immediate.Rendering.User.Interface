@@ -2,6 +2,7 @@
 //! feeding `FrameInput` with IME and optional AccessKit and clipboard support.
 
 use crate::gpu::WgpuRenderer;
+use crate::GpuError;
 use irui_core::core::*;
 use irui_frontends::ui::{App, Program};
 use irui_frontends::winit_input::{run_winit_loop, WinitBackend, WinitInput};
@@ -38,14 +39,13 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
         window: &Arc<Window>,
         app: &mut App<P>,
         smoke: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let phys = window.inner_size();
         let inst = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surf = inst
             .create_surface(window.clone())
-            .map_err(|e| format!("create_surface failed: {e:?}"))?;
-        let mut r = WgpuRenderer::for_surface(&inst, surf, phys.width, phys.height)
-            .map_err(|e| format!("wgpu init failed: {e}"))?;
+            .map_err(GpuError::CreateSurface)?;
+        let mut r = WgpuRenderer::for_surface(&inst, surf, phys.width, phys.height)?;
         r.resize(Size::new(phys.width as f32, phys.height as f32));
         println!(
             "irui windowed: adapter={:?} surface={}x{} deadline={smoke}",
