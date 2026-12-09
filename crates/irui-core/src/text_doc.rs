@@ -13,6 +13,19 @@ use alloc::borrow::Cow;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+/// Identity of one version of a document's contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocumentRevision(usize);
+
+impl DocumentRevision {
+    /// A fresh revision for a new document or after changing its text.
+    pub fn fresh() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// A place in a document: line index and byte offset within that line.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -32,6 +45,8 @@ impl Pos {
 
 /// Text stored as lines.
 pub trait Document {
+    /// The current text revision. Change it after any content mutation.
+    fn revision(&self) -> DocumentRevision;
     /// Number of lines; at least 1 (an empty document has one empty line).
     fn line_count(&self) -> usize;
     /// Line `i` without its line break; empty when out of range.
@@ -72,12 +87,22 @@ pub trait Document {
 /// Lines in a ring buffer: an editable document, or with
 /// [`with_max_lines`](Self::with_max_lines) an append-only log that drops
 /// its oldest lines.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Lines {
+    revision: DocumentRevision,
     lines: VecDeque<String>,
     max_lines: Option<usize>,
     dropped: u64,
     read_only: bool,
+}
+
+impl PartialEq for Lines {
+    fn eq(&self, other: &Self) -> bool {
+        self.lines == other.lines
+            && self.max_lines == other.max_lines
+            && self.dropped == other.dropped
+            && self.read_only == other.read_only
+    }
 }
 
 impl Default for Lines {
@@ -90,6 +115,7 @@ impl Lines {
     /// An empty document (one empty line).
     pub fn new() -> Self {
         Self {
+            revision: DocumentRevision::fresh(),
             lines: VecDeque::from([String::new()]),
             max_lines: None,
             dropped: 0,
@@ -105,7 +131,10 @@ impl Lines {
     /// Keep at most `n` lines, dropping the oldest on append.
     pub fn with_max_lines(mut self, n: usize) -> Self {
         self.max_lines = Some(n.max(1));
-        self.trim();
+        if self.lines.len() > n.max(1) {
+            self.trim();
+            self.revision = DocumentRevision::fresh();
+        }
         self
     }
     /// Refuse edits through [`Document::replace`] (appends still work).
@@ -126,6 +155,9 @@ impl Lines {
         }
         self.lines.extend(parts.map(String::from));
         self.trim();
+        if !text.is_empty() {
+            self.revision = DocumentRevision::fresh();
+        }
     }
     /// Append one complete line (adds the line break for you).
     pub fn push_line(&mut self, line: &str) {
@@ -133,6 +165,7 @@ impl Lines {
         last.push_str(line);
         self.lines.push_back(String::new());
         self.trim();
+        self.revision = DocumentRevision::fresh();
     }
     fn trim(&mut self) {
         if let Some(max) = self.max_lines {
@@ -156,6 +189,9 @@ impl Lines {
 }
 
 impl Document for Lines {
+    fn revision(&self) -> DocumentRevision {
+        self.revision
+    }
     fn line_count(&self) -> usize {
         self.lines.len()
     }
@@ -201,6 +237,7 @@ impl Document for Lines {
                 self.lines.extend(after);
             }
         }
+        self.revision = DocumentRevision::fresh();
         true
     }
 }
@@ -263,6 +300,7 @@ pub struct DocEdit {
     goal: Option<usize>,
     undo: Vec<Rec>,
     redo: Vec<Rec>,
+    revision: Option<DocumentRevision>,
     group: Option<Group>,
 }
 
@@ -300,7 +338,17 @@ impl DocEdit {
     pub fn clear_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.revision = None;
         self.group = None;
+    }
+
+    fn discard_stale_history(&mut self, doc: &dyn Document) {
+        if self
+            .revision
+            .is_some_and(|revision| revision != doc.revision())
+        {
+            self.clear_history();
+        }
     }
 
     /// `p` moved onto the document: valid line, char boundary.
@@ -459,10 +507,12 @@ impl DocEdit {
         with: &str,
         group: Group,
     ) -> bool {
+        self.discard_stale_history(doc);
         let removed = doc.text_range(from, to);
         if !doc.replace(from, to, with) {
             return false;
         }
+        self.revision = Some(doc.revision());
         let before = (self.cursor, self.anchor);
         self.cursor = end_of_insert(from, with);
         self.anchor = None;
@@ -577,6 +627,7 @@ impl DocEdit {
     }
 
     fn undo_step(&mut self, doc: &mut dyn Document, undo: bool) -> bool {
+        self.discard_stale_history(doc);
         let Some(r) = (if undo {
             self.undo.pop()
         } else {
@@ -597,6 +648,7 @@ impl DocEdit {
             self.clear_history();
             return false;
         }
+        self.revision = Some(doc.revision());
         (self.cursor, self.anchor) = pos;
         self.group = None;
         self.goal = None;
@@ -668,6 +720,17 @@ mod tests {
         assert_eq!(ed.cursor(), Pos::new(1, 0));
         ed.lines_dropped(5);
         assert_eq!(ed.cursor(), Pos::default());
+    }
+
+    #[test]
+    fn undo_after_cut_does_not_edit_a_replacement_document() {
+        let mut edit = DocEdit::default();
+        let mut doc = Lines::from_text("original");
+        edit.select_all(&doc);
+        assert_eq!(edit.cut(&mut doc).as_deref(), Some("original"));
+        doc = Lines::from_text("replacement");
+        assert!(!edit.undo(&mut doc));
+        assert_eq!(doc.text(), "replacement");
     }
 
     #[test]

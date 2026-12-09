@@ -144,6 +144,7 @@ pub struct EditState {
     anchor: Option<usize>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
+    edited_text: Option<String>,
     group: Option<Group>,
     goal_col: Option<usize>,
 }
@@ -402,7 +403,18 @@ impl EditState {
     pub fn clear_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.edited_text = None;
         self.group = None;
+    }
+
+    fn discard_stale_history(&mut self, text: &str) {
+        if self
+            .edited_text
+            .as_deref()
+            .is_some_and(|edited| edited != text)
+        {
+            self.clear_history();
+        }
     }
 
     /// Clamp the caret and anchor to `text`.
@@ -507,8 +519,12 @@ impl EditState {
 
     fn apply(&mut self, buf: &mut dyn TextBuffer, range: Range<usize>, with: &str, group: Group) {
         let before = (self.cursor, self.anchor);
-        let removed = String::from(&buf.text()[range.clone()]);
+        let text = buf.text();
+        self.discard_stale_history(&text);
+        let removed = String::from(&text[range.clone()]);
+        drop(text);
         buf.replace(range.clone(), with);
+        self.edited_text = Some(buf.text().into_owned());
         self.cursor = range.start + with.len();
         self.anchor = None;
         self.goal_col = None;
@@ -635,6 +651,8 @@ impl EditState {
     }
 
     fn step(&mut self, buf: &mut dyn TextBuffer, undo: bool) -> bool {
+        let text = buf.text();
+        self.discard_stale_history(&text);
         let Some(e) = (if undo {
             self.undo.pop()
         } else {
@@ -647,7 +665,6 @@ impl EditState {
         } else {
             (&e.removed, &e.inserted, e.after)
         };
-        let text = buf.text();
         let r = e.at..e.at + cur.len();
         // The buffer was changed by someone else: the history no longer fits.
         if text.get(r.clone()) != Some(cur.as_str()) {
@@ -657,6 +674,7 @@ impl EditState {
         }
         drop(text);
         buf.replace(r, new);
+        self.edited_text = Some(buf.text().into_owned());
         (self.cursor, self.anchor) = pos;
         self.group = None;
         self.goal_col = None;
@@ -861,6 +879,24 @@ mod tests {
         st.delete(&mut b, false, &SEG);
         assert_eq!(b, "a");
         assert_eq!(st.selected_text("ab"), None);
+    }
+
+    #[test]
+    fn undo_and_redo_ignore_history_after_app_replaces_text() {
+        let mut state = EditState::new(0);
+        let mut text = String::from("original");
+        state.select_all(&text);
+        assert_eq!(state.cut(&mut text).as_deref(), Some("original"));
+        text = String::from("replacement");
+        assert!(!state.undo(&mut text));
+        assert_eq!(text, "replacement");
+
+        state.select_all(&text);
+        assert!(state.insert(&mut text, "new"));
+        assert!(state.undo(&mut text));
+        text.push('!');
+        assert!(!state.redo(&mut text));
+        assert_eq!(text, "replacement!");
     }
 
     #[test]

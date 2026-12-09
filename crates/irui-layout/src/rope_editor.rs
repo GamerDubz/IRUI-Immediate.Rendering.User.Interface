@@ -3,7 +3,7 @@
 //! edits on large documents. Convert with `to_string` via `text()`.
 
 use irui_core::core::KeyAction;
-use irui_core::text_doc::Pos;
+use irui_core::text_doc::{DocumentRevision, Pos};
 use ropey::Rope;
 use std::borrow::Cow;
 
@@ -11,6 +11,7 @@ use std::borrow::Cow;
 #[derive(Debug, Clone)]
 pub struct RopeEditor {
     rope: Rope,
+    revision: DocumentRevision,
     /// Cursor position as a byte offset.
     pub cursor: usize,
 }
@@ -21,6 +22,7 @@ impl RopeEditor {
         let cursor = text.len();
         Self {
             rope: Rope::from_str(&text),
+            revision: DocumentRevision::fresh(),
             cursor,
         }
     }
@@ -41,12 +43,18 @@ impl RopeEditor {
         let i = self.cursor_char();
         self.cursor = self.rope.char_to_byte(i) + s.len();
         self.rope.insert(i, s);
+        if !s.is_empty() {
+            self.revision = DocumentRevision::fresh();
+        }
     }
     /// Deletes the character before the cursor.
     pub fn backspace(&mut self) {
         let i = self.cursor_char();
         let prev = i.saturating_sub(1);
-        self.rope.remove(prev..i);
+        if prev != i {
+            self.rope.remove(prev..i);
+            self.revision = DocumentRevision::fresh();
+        }
         self.cursor = self.rope.char_to_byte(prev);
     }
     /// Deletes the character after the cursor.
@@ -55,6 +63,7 @@ impl RopeEditor {
         self.cursor = self.rope.char_to_byte(i);
         if i < self.rope.len_chars() {
             self.rope.remove(i..i + 1);
+            self.revision = DocumentRevision::fresh();
         }
     }
     #[cfg(feature = "grapheme")]
@@ -63,7 +72,10 @@ impl RopeEditor {
             self.rope.byte_to_char(range.start),
             self.rope.byte_to_char(range.end),
         );
-        self.rope.remove(s..e);
+        if s != e {
+            self.rope.remove(s..e);
+            self.revision = DocumentRevision::fresh();
+        }
         self.cursor = range.start;
     }
     /// Moves the cursor one character left.
@@ -115,6 +127,7 @@ impl irui_core::text_edit::TextBuffer for RopeEditor {
         );
         self.rope.remove(s..e);
         self.rope.insert(s, with);
+        self.revision = DocumentRevision::fresh();
     }
 }
 
@@ -123,6 +136,9 @@ impl irui_core::text_edit::TextBuffer for RopeEditor {
 /// counts (`\n`, `\r\n`, and with its default features other Unicode breaks);
 /// lines are returned without them.
 impl irui_core::text_doc::Document for RopeEditor {
+    fn revision(&self) -> DocumentRevision {
+        self.revision
+    }
     fn line_count(&self) -> usize {
         self.rope.len_lines()
     }
@@ -145,6 +161,7 @@ impl irui_core::text_doc::Document for RopeEditor {
         let (s, e) = (at(from), at(to));
         self.rope.remove(s..e);
         self.rope.insert(s, with);
+        self.revision = DocumentRevision::fresh();
         self.cursor = self.cursor.min(self.rope.len_bytes());
         true
     }
