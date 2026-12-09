@@ -240,7 +240,7 @@ impl Program for TasksApp {
                     format_args!("{left} left"),
                     Style::default().fg(t.text_muted).grow(1.0),
                 );
-                ui.toggle("Light", &mut m.light);
+                ui.toggle(&mut m.light, "Light");
                 ui.tooltip("Switch between the dark and light theme");
             },
         );
@@ -256,7 +256,12 @@ impl Program for TasksApp {
                 );
                 let enter = ui.last_focused() && ui.input().key == Some(KeyAction::Enter);
                 let can_add = !m.draft.trim().is_empty();
-                if (ui.button_enabled("Add", can_add) || enter) && can_add {
+                if (ui
+                    .add(Button::new("Add").enabled(can_add).focusable(true))
+                    .clicked()
+                    || enter)
+                    && can_add
+                {
                     ui.pending.push(Msg::Add);
                 }
             },
@@ -314,7 +319,7 @@ impl Program for TasksApp {
                         ui.tooltip("Drag to reorder");
                         let mut done = item.done;
                         let fg = if done { t.text_muted } else { t.text };
-                        if ui.checkbox_styled(&item.text, &mut done, Style::default().fg(fg)) {
+                        if ui.checkbox_styled(&mut done, &item.text, Style::default().fg(fg)) {
                             ui.pending.push(Msg::Toggle(item.id));
                         }
                         ui.spacer(Style::default().grow(1.0));
@@ -323,7 +328,7 @@ impl Program for TasksApp {
                             .fg(t.text_muted)
                             .padding(Edges::symmetric(8.0, 4.0));
                         ui.key(item.id);
-                        if ui.button_styled("Delete", del) {
+                        if ui.add(Button::new("Delete").style(del)).clicked() {
                             ui.pending.push(Msg::Delete(item.id));
                         }
                     });
@@ -363,10 +368,13 @@ impl Program for TasksApp {
                     Style::default().gap(t.space_md).justify(Justify::End),
                     |ui| {
                         let cancel = Style::default().bg(t.surface_raised).fg(t.text);
-                        if ui.button_styled("Cancel", cancel) {
+                        if ui.add(Button::new("Cancel").style(cancel)).clicked() {
                             ui.pending.push(Msg::CancelClear);
                         }
-                        if ui.button_styled("Clear", Style::default().bg(t.danger)) {
+                        if ui
+                            .add(Button::new("Clear").style(Style::default().bg(t.danger)))
+                            .clicked()
+                        {
                             ui.pending.push(Msg::ClearDone);
                         }
                     },
