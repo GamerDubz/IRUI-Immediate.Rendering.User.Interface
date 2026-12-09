@@ -405,9 +405,8 @@ impl LayoutCtx<'_> {
         } else {
             0.0
         };
-        // `avail` is width x height; `cm`/`cc` are main/cross axis.
         let (mut fixed, mut grow, mut cur, avail) =
-            (0.0f32, 0.0f32, node.first_child, Size::new(ct.w, ct.h));
+            (0.0f32, 0.0f32, node.first_child, Size::new(cm, cc));
         while let Some(c) = cur {
             let ch = self.arena.get(c);
             cur = ch.next_sibling;
