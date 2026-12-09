@@ -357,7 +357,6 @@ impl Win32Host {
 
     /// Resize the window so its client area is `size` logical pixels.
     pub fn set_client_size(&mut self, size: Size) {
-        let dpi = (self.scale * USER_DEFAULT_DPI as f32).round() as u32;
         let mut r = RECT {
             left: 0,
             top: 0,
@@ -367,6 +366,8 @@ impl Win32Host {
         // SAFETY: the host owns `root`; `r` outlives both calls.
         unsafe {
             let menu = !GetMenu(self.root).is_invalid();
+            // Windows sizes the non-client area at the window's actual DPI.
+            let dpi = GetDpiForWindow(self.root);
             let _ = AdjustWindowRectExForDpi(
                 &mut r,
                 WS_OVERLAPPEDWINDOW,
