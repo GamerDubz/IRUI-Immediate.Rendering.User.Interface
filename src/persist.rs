@@ -223,12 +223,15 @@ fn temporary_write(path: &Path, bytes: &[u8]) -> std::io::Result<tempfile::Named
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    temporary_write(path, bytes)?.persist(path)?;
+    // Close the temp handle before publishing it, so Windows can replace it again.
+    temporary_write(path, bytes)?
+        .into_temp_path()
+        .persist(path)?;
     Ok(())
 }
 
 fn backup_corrupt(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut temp = temporary_write(path, bytes)?;
+    let mut temp = temporary_write(path, bytes)?.into_temp_path();
     let mut index = 0;
     loop {
         let backup = if index == 0 {
@@ -242,7 +245,7 @@ fn backup_corrupt(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
                 if std::fs::read(&backup).is_ok_and(|previous| previous == bytes) {
                     return Ok(());
                 }
-                temp = e.file;
+                temp = e.path;
                 index += 1;
             }
             Err(e) => return Err(e.error),
