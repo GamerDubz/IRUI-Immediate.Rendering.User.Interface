@@ -220,9 +220,9 @@ impl AbortHandle {
 
 /// Run `job` on a new thread; the returned future resolves to its result, or
 /// to `Err` with the panic payload if it panicked.
-fn blocking<T: Send + 'static>(
+async fn blocking<T: Send + 'static>(
     job: impl FnOnce() -> T + Send + 'static,
-) -> impl Future<Output = std::thread::Result<T>> {
+) -> std::thread::Result<T> {
     struct Slot<T> {
         value: Option<std::thread::Result<T>>,
         waker: Option<Waker>,
@@ -257,7 +257,7 @@ fn blocking<T: Send + 'static>(
             w.wake();
         }
     });
-    Join(slot)
+    Join(slot).await
 }
 
 /// Long-lived message sources that stay active while
@@ -623,6 +623,19 @@ mod tests {
     }
 
     #[test]
+    fn discarded_blocking_command_never_starts() {
+        let (sent, received) = std::sync::mpsc::channel();
+        let cmd = Command::spawn_blocking(move || sent.send(()).unwrap(), |()| 42);
+        let (cmd, abort) = cmd.abortable();
+        abort.abort();
+        Runtime::default().spawn(cmd);
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
     fn blocking_job_wakes_host() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         let woke = Arc::new(AtomicUsize::new(0));
@@ -641,7 +654,7 @@ mod tests {
             },
             |v: i32| v,
         ));
-        assert_eq!(drain(&mut rt), []);
+        assert!(drain(&mut rt).is_empty());
         go.send(()).unwrap();
         let started = Instant::now();
         let mut got = drain(&mut rt);
