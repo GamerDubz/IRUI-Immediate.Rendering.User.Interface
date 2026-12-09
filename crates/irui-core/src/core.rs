@@ -577,31 +577,31 @@ pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec
         }
         let mut cur = String::new();
         for word in paragraph.split(' ') {
-            let candidate = if cur.is_empty() {
-                word.to_owned()
-            } else {
-                format!("{cur} {word}")
-            };
-            if measure(&candidate) <= max_w || cur.is_empty() {
-                if measure(&candidate) > max_w && cur.is_empty() {
-                    // Single over-long word: break by characters.
-                    let mut chunk = String::new();
+            let prefix = cur.len();
+            if prefix != 0 {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+            if measure(&cur) <= max_w || prefix == 0 {
+                if measure(&cur) > max_w && prefix == 0 {
+                    cur = String::new();
                     for ch in word.chars() {
-                        let next: String = chunk.chars().chain(core::iter::once(ch)).collect();
-                        if measure(&next) <= max_w || chunk.is_empty() {
-                            chunk = next;
-                        } else {
-                            lines.push(chunk);
-                            chunk = ch.to_string();
+                        let end = cur.len();
+                        cur.push(ch);
+                        if !(measure(&cur) <= max_w || end == 0) {
+                            cur.truncate(end);
+                            lines.push(cur);
+                            cur = ch.to_string();
                         }
                     }
-                    cur = chunk;
-                } else {
-                    cur = candidate;
                 }
             } else {
-                lines.push(core::mem::take(&mut cur));
-                cur = word.to_owned();
+                cur.truncate(prefix);
+                // A rejected long word must not leave its capacity in this line.
+                if cur.capacity() > prefix.saturating_mul(2).saturating_add(32) {
+                    cur.shrink_to_fit();
+                }
+                lines.push(core::mem::replace(&mut cur, word.to_owned()));
             }
         }
         lines.push(cur);
@@ -1112,6 +1112,29 @@ impl<T: Clone + PartialEq> Signal<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_wrap_does_not_keep_rejected_word_capacity_in_short_lines() {
+        let long = "é".repeat(4096);
+        let lines = wrap_lines(&format!("a {long}"), 2.0, |s| s.chars().count() as f32);
+        assert_eq!(lines, ["a", long.as_str()]);
+        assert!(lines[0].capacity() <= 34);
+    }
+
+    #[test]
+    fn word_wrap_keeps_measurement_inputs_and_multibyte_splits() {
+        use core::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        let lines = wrap_lines("ééé x  z\n", 2.0, |sample| {
+            calls.borrow_mut().push(sample.to_owned());
+            sample.chars().count() as f32
+        });
+        assert_eq!(lines, ["éé", "é", "x ", "z", ""]);
+        assert_eq!(
+            calls.into_inner(),
+            ["ééé", "ééé", "é", "éé", "ééé", "é x", "x ", "x ", "x  z"]
+        );
+    }
 
     #[cfg(not(feature = "std"))]
     #[test]
