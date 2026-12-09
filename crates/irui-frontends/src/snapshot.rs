@@ -257,8 +257,10 @@ impl Image {
         }
         Some(
             self.rgba
-                .chunks_exact(4)
-                .zip(other.rgba.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(other.rgba.as_chunks::<4>().0.iter())
                 .filter(|(a, b)| {
                     a.iter()
                         .zip(b.iter())
@@ -271,7 +273,13 @@ impl Image {
     /// A diff image: changed pixels red, unchanged ones dimmed.
     pub fn diff_image(&self, other: &Image, channel: u8) -> Image {
         let mut rgba = Vec::with_capacity(self.rgba.len());
-        for (a, b) in self.rgba.chunks_exact(4).zip(other.rgba.chunks_exact(4)) {
+        for (a, b) in self
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(other.rgba.as_chunks::<4>().0.iter())
+        {
             if a.iter()
                 .zip(b.iter())
                 .any(|(x, y)| x.abs_diff(*y) > channel)
@@ -777,7 +785,7 @@ mod tests {
         let msg = panics(|| assert_image_snapshot_in(&dir, false, "px", &h2.screenshot(), exact));
         assert!(msg.contains("pixels differ"), "{msg}");
         let diff = Image::from_png(&std::fs::read(dir.join("px.diff.png")).unwrap()).unwrap();
-        assert!(diff.rgba.chunks_exact(4).any(|p| p == [255, 0, 0, 255]));
+        assert!(diff.rgba.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
         // A generous tolerance accepts it.
         let loose = Tolerance {
             channel: 0,
