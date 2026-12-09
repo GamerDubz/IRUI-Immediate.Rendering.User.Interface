@@ -2010,51 +2010,38 @@ impl<P: Program> App<P> {
                 && self.prev_viewport == Some(content_viewport)
                 && self.scene_ranges.len() == self.arena.alive()
                 && forced_all.is_empty();
-            if can_patch {
-                if let Some(bv) = patch_scene_slots(
-                    &self.arena,
-                    &self.prev_slots,
-                    &self.dirty_slots,
-                    &mut self.interner,
-                    &mut self.text_cache,
-                    input.mouse,
-                    &mut self.scene,
-                    &self.scene_ranges,
-                    Some(&self.customs),
-                    &mut self.patch_scratch,
-                    content_viewport,
-                ) {
-                    // Expand touched chunk Y bounds conservatively so culling stays exact.
-                    if !self.scene_chunk_y.is_empty() {
-                        for &idx in &self.dirty_slots {
-                            let (start, len) = self.scene_ranges[idx];
-                            let s = start as usize;
-                            for i in s..s + len as usize {
-                                let (y0, y1) = item_y_span(&self.scene[i]);
-                                let c = &mut self.scene_chunk_y[i / SCENE_CHUNK_SIZE];
-                                c.0 = c.0.min(y0);
-                                c.1 = c.1.max(y1);
-                            }
-                        }
-                    }
-                    (bv, true)
-                } else {
-                    self.scene.clear();
-                    self.scene_ranges.resize(self.arena.alive(), (0, 0));
-                    build_scene_slots(
+            let patched = can_patch
+                .then(|| {
+                    patch_scene_slots(
                         &self.arena,
-                        root,
                         &self.prev_slots,
+                        &self.dirty_slots,
                         &mut self.interner,
                         &mut self.text_cache,
                         input.mouse,
                         &mut self.scene,
-                        &mut self.scene_ranges,
+                        &self.scene_ranges,
                         Some(&self.customs),
+                        &mut self.patch_scratch,
                         content_viewport,
-                    );
-                    (false, false)
+                    )
+                })
+                .flatten();
+            if let Some(bv) = patched {
+                // Expand touched chunk Y bounds conservatively so culling stays exact.
+                if !self.scene_chunk_y.is_empty() {
+                    for &idx in &self.dirty_slots {
+                        let (start, len) = self.scene_ranges[idx];
+                        let s = start as usize;
+                        for i in s..s + len as usize {
+                            let (y0, y1) = item_y_span(&self.scene[i]);
+                            let c = &mut self.scene_chunk_y[i / SCENE_CHUNK_SIZE];
+                            c.0 = c.0.min(y0);
+                            c.1 = c.1.max(y1);
+                        }
+                    }
                 }
+                (bv, true)
             } else if used_incremental {
                 self.scene.clear();
                 self.scene_ranges.resize(self.arena.alive(), (0, 0));
