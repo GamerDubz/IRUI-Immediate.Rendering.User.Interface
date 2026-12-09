@@ -240,10 +240,9 @@ mod tests {
         let mut insts = Vec::new();
         let one = [mk(&mut inr, &full.to_string(), Point::new(0.0, 0.0), 128.0)];
         atlas.build(&mut insts, &one, &inr, false);
-        assert_eq!(
-            (insts.len(), insts[0].rect[2..], atlas.entries.len()),
-            (1, [128.0, 128.0], 1)
-        );
+        assert_eq!(insts.len(), 1);
+        assert_eq!(insts[0].rect[2..], [128.0, 128.0]);
+        assert_eq!(atlas.entries.len(), 1);
         for i in 0x2000..0x2000 + MAX_ENTRIES as u32 + 16 {
             assert!(atlas.glyph(char::from_u32(i).unwrap(), 14.0).is_none());
         }

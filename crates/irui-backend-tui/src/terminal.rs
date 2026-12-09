@@ -74,6 +74,9 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
             match item {
                 DisplayItem::Rect { rect, color, .. } => {
                     let (x0, y0, x1, y1) = self.cell_range(*rect);
+                    if x0 >= x1 {
+                        continue;
+                    }
                     let cell = TermCell {
                         ch: ' ',
                         fg: (255, 255, 255),
@@ -178,6 +181,24 @@ mod tests {
             size: 14.0,
             color: Color::WHITE,
         })
+    }
+
+    #[test]
+    fn inverted_rect_does_not_change_terminal_output() {
+        let interner = Interner::new();
+        let rect = DisplayItem::Rect {
+            rect: Rect::new(24.0, 0.0, -16.0, 16.0),
+            color: Color::WHITE,
+            radius: 0.0,
+            border: None,
+        };
+        let mut empty = TerminalDevice::new(Vec::new(), 12, 4);
+        empty.draw(&[], &[], &interner);
+
+        let mut terminal = TerminalDevice::new(Vec::new(), 12, 4);
+        terminal.draw(&[], &[rect], &interner);
+
+        assert_eq!(terminal.out, empty.out);
     }
 
     #[test]

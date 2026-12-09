@@ -5,11 +5,13 @@ use irui_core::tree::{children, measure_ex, LayoutCache, Node, WidgetRegistry};
 
 fn to_taffy_style(style: &Style) -> taffy::Style {
     use taffy::prelude::*;
-    let mut ts = taffy::Style::default();
-    ts.display = if style.grid_cols.is_some() {
-        Display::Grid
-    } else {
-        Display::Flex
+    let mut ts = taffy::Style {
+        display: if style.grid_cols.is_some() {
+            Display::Grid
+        } else {
+            Display::Flex
+        },
+        ..Default::default()
     };
     if let Some(cols) = style.grid_cols {
         ts.grid_template_columns = vec![

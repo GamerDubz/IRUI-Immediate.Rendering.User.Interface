@@ -126,9 +126,10 @@ impl AppKitHost {
             .or_else(|| {
                 self.state(|s| {
                     s.edits.values().find_map(|e| {
-                        let ed: &NSResponder =
-                            &as_ctrl::<NSTextField>(self.map.get(&e.id)?).currentEditor()?;
-                        std::ptr::eq(ed, &*resp).then_some(e.id)
+                        let field = as_ctrl::<NSTextField>(self.map.get(&e.id)?);
+                        let editor = field.currentEditor()?;
+                        let editor: &NSResponder = &editor;
+                        std::ptr::eq(editor, &*resp).then_some(e.id)
                     })
                 })
             })

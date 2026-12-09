@@ -184,9 +184,12 @@ impl Win32Host {
     }
 
     pub fn focused_node(&self) -> Option<NodeId> {
-        // SAFETY: GetFocus has no preconditions; IsChild safely checks any handle.
+        // SAFETY: GetFocus queries the calling thread's focused window.
         let h = unsafe { GetFocus() };
-        if h.is_invalid() || !unsafe { IsChild(self.root, h) }.as_bool() {
+        if h.is_invalid()
+            // SAFETY: The host owns root and h is the window handle returned by GetFocus.
+            || !unsafe { IsChild(self.root, h) }.as_bool()
+        {
             return None;
         }
         self.map.iter().find_map(|(&id, &w)| (w == h).then_some(id))
@@ -204,8 +207,8 @@ impl Win32Host {
     }
 
     pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
-        // SAFETY: `self.root` is live; GetMenu only reads its menu handle.
         if self.with_input(|i| Some(!i.menu_installed)) != Some(true)
+            // SAFETY: The host owns root and GetMenu only reads its menu handle.
             || !unsafe { GetMenu(self.root) }.is_invalid()
         {
             return Err("a menu is already installed or the host is unavailable".into());
@@ -213,16 +216,20 @@ impl Win32Host {
         validate_menu(title, commands)?;
         // SAFETY: UnattachedMenu owns handles until Win32 takes ownership via AppendMenuW/SetMenu.
         let bar = UnattachedMenu(unsafe { CreateMenu() }.map_err(|e| e.to_string())?);
+        // SAFETY: CreatePopupMenu takes no arguments and the guard owns the new handle.
         let popup = UnattachedMenu(unsafe { CreatePopupMenu() }.map_err(|e| e.to_string())?);
         for &(id, label) in commands {
             let w = wide(label);
+            // SAFETY: The guard owns popup and w is NUL-terminated for the duration of the call.
             unsafe { AppendMenuW(popup.0, MF_STRING, usize::from(id), PCWSTR(w.as_ptr())) }
                 .map_err(|e| e.to_string())?;
         }
         let wt = wide(title);
+        // SAFETY: Both menus are live and wt is NUL-terminated. On success, bar owns popup.
         unsafe { AppendMenuW(bar.0, MF_POPUP, popup.0 .0 as usize, PCWSTR(wt.as_ptr())) }
             .map_err(|e| e.to_string())?;
         core::mem::forget(popup);
+        // SAFETY: root is owned by the host and bar is live. On success, root owns bar.
         unsafe { SetMenu(self.root, Some(bar.0)) }.map_err(|e| e.to_string())?;
         core::mem::forget(bar);
         self.with_input(|i| {
