@@ -56,6 +56,8 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   - `irui::persist` (feature `persist`): atomic JSON state files in the
     platform config folder that skip unchanged writes.
 - `Ui::input()` exposes the frame's raw input to widgets outside `ui.rs`.
+- Migration guides for egui and Iced users (`docs/migrating/`) with side-by-side
+  code, and the ports `examples/from_egui.rs` and `examples/from_iced.rs`.
 - egui- and Iced-shaped widget builders in `irui::widget`: `ui.add(Button::new("Save")).clicked()`,
   `Slider::new(&mut age, 0..=120).text("age")` over any integer or float range,
   `Checkbox::new(&mut on, "Label")`, `TextEdit::singleline(&mut s).hint_text(..)`,
