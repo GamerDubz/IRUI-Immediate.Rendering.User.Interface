@@ -4,15 +4,26 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-09
+
+### Fixed
+
+- Cargo packages declare `MIT OR Apache-2.0` and include both license texts.
+- Updated the workspace and benchmark lockfiles to Serde 1.0.230.
+
+### Changed
+
+- Publishing a GitHub release automatically uploads the workspace crates through crates.io Trusted Publishing.
+- The README quickstart and CLI examples use the published crates.
+
+## [0.1.0] — 2026-12-09
+
 ### Removed
 
 - Legacy compatibility aliases. Use the advertised `irui_*` MCP tools,
   `IRUI_SMOKE_SECONDS` for window smoke tests, and the `IruiWake` event type.
 
 ### Fixed
-
-- Updated the workspace and benchmark lockfiles to use non-yanked Serde releases.
-- Cargo packages declare `MIT OR Apache-2.0` and include both license texts.
 
 - IME preedit and commits follow the focused text field when click or Tab
   changes focus in the same frame. Multiline text areas display composition

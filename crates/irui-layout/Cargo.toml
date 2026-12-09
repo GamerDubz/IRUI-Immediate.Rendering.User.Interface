@@ -1,6 +1,6 @@
 [package]
 name = "irui-layout"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "IRUI Layer 3: swappable layout/text solver plugins (taffy whole-tree solver, cosmic-text shaping, parley measurement, ropey editor buffer) over irui-core types."
 license.workspace = true
@@ -21,7 +21,7 @@ kasuari-layout = ["dep:kasuari"]
 grapheme = ["dep:unicode-segmentation"]
 
 [dependencies]
-irui-core = { path = "../irui-core", version = "0.1.0" }
+irui-core = { path = "../irui-core", version = "0.1.1" }
 cosmic-text = { version = "0.19", optional = true }
 parley = { version = "0.14", optional = true }
 ropey = { version = "1.6", optional = true }
