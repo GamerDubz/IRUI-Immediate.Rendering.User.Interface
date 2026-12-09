@@ -62,7 +62,24 @@ pub struct FrameInput {
     pub ime_commit: Option<String>,
     pub key: Option<KeyAction>,
     pub access_click: Option<NodeId>,
+    /// Set a widget's value from outside the pointer and keyboard path: a
+    /// native control a host projects the widget onto, or an assistive
+    /// technology's "set value" action. `text_input` takes `Text` and
+    /// `slider` takes `Number` in `0.0..=1.0`; other targets ignore it.
+    pub access_value: Option<(NodeId, AccessValue)>,
 }
+
+/// Text colour (`0xRRGGBB`) of an empty text field's placeholder. Native
+/// hosts use it to tell a placeholder from typed text in a snapshot.
+pub const PLACEHOLDER_FG: u32 = 0x8a8a95;
+
+/// A value for [`FrameInput::access_value`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccessValue {
+    Text(String),
+    Number(f64),
+}
+
 impl FrameInput {
     pub fn has_events(&self) -> bool {
         self.click_edge
@@ -75,6 +92,7 @@ impl FrameInput {
             || self.ime_commit.is_some()
             || self.key.is_some()
             || self.access_click.is_some()
+            || self.access_value.is_some()
     }
     /// One-shot input (clicks, keys, text, scroll, accessibility actions),
     /// as opposed to state that persists across frames (pointer position,
@@ -88,6 +106,7 @@ impl FrameInput {
             || self.ime_commit.is_some()
             || self.key.is_some()
             || self.access_click.is_some()
+            || self.access_value.is_some()
     }
     fn commits(&self) -> impl Iterator<Item = &str> {
         [
@@ -591,7 +610,13 @@ impl<'a, M> Ui<'a, M> {
     #[track_caller]
     pub fn slider(&mut self, value: f64, mut style: Style) -> (bool, f64) {
         let (mut v, mut changed) = (value.clamp(0.0, 1.0), false);
-        if self.input.mouse_down {
+        if let Some((id, AccessValue::Number(nv))) = &self.input.access_value {
+            if *id == self.node_id_peek(Kind::Slider) && nv.is_finite() {
+                let nv = nv.clamp(0.0, 1.0);
+                changed = (nv - v).abs() > f64::EPSILON;
+                v = nv;
+            }
+        } else if self.input.mouse_down {
             let id = self.node_id_peek(Kind::Slider);
             if let (Some(r), Some(m)) = (self.prev_rect(id), self.input.mouse) {
                 if r.inflate(6.0).contains(m) {
@@ -634,6 +659,12 @@ impl<'a, M> Ui<'a, M> {
         let id = self.node_id_peek(Kind::TextInput);
         let focused = self.focus_register(id);
         let mut changed = false;
+        if let Some((target, AccessValue::Text(t))) = &self.input.access_value {
+            if *target == id && buf != t {
+                buf.clone_from(t);
+                changed = true;
+            }
+        }
         if focused {
             if self.input.backspace {
                 #[cfg(feature = "grapheme")]
@@ -674,7 +705,7 @@ impl<'a, M> Ui<'a, M> {
             self.push_node(
                 Kind::TextInput,
                 ph,
-                style.fg(Color::from_hex(0x8a8a95)),
+                style.fg(Color::from_hex(PLACEHOLDER_FG)),
                 0.0,
                 false,
             );

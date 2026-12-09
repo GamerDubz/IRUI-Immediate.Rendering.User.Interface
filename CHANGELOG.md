@@ -14,6 +14,13 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   accessibility tree stay in logical pixels while drawing happens at physical
   resolution. `App::set_scale_factor`, `App::scale_factor` and
   `irui_core::render::scale_items_into` expose this to custom hosts.
+- The Win32 host is complete: `irui::run_native` (feature `win32`) and
+  `irui_backend_os::windows_host::{run, Win32App}` run a message loop that
+  turns native button, checkbox, text field and slider events into frames,
+  follows per-monitor DPI (v2) with the system message font, resizes with the
+  window, and wakes on signals and timers. See `examples/win32_native.rs`.
+- `FrameInput::access_value` sets a text field's or slider's value from a
+  native control or an assistive technology.
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
 
@@ -29,6 +36,7 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - A click in a windowed app now shows its result immediately. The view could
   read state before the click handler changed it, and the window kept showing
   the old value until the next input.
+- The Win32 host no longer shows a text field's placeholder as its text.
 - With `accesskit-winit`, the first frame was painted while the window was
   hidden and the visible window stayed blank until the first input.
 

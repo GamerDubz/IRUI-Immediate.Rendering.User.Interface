@@ -91,6 +91,12 @@ pub(crate) struct ControlEvents {
     pub(crate) menu_actions: FastMap<usize, u16>,
     pub(crate) menu_pending: VecDeque<u16>,
     pub(crate) menu_installed: bool,
+    /// The user asked to close the window (WM_CLOSE / close button).
+    pub(crate) close_requested: bool,
+    /// The window's client size or DPI changed since the last pump.
+    pub(crate) resized: bool,
+    /// A wakeup (signal write, timer, background task) was posted.
+    pub(crate) woke: bool,
 }
 
 #[allow(dead_code)]

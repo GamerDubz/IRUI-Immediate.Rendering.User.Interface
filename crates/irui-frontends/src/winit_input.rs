@@ -160,6 +160,7 @@ impl WinitInput {
             ime_commit: f.ime_commit.take(),
             key: f.key.take(),
             access_click,
+            access_value: None,
         };
         if let Some(p) = pointer {
             if out.scroll_y == 0.0 {

@@ -109,6 +109,10 @@ tui = ["irui-backend-tui/crossterm"]
 persistent-arena = ["irui-core/persistent-arena", "irui-frontends/persistent-arena"]
 # Native file dialogs via rfd (FileDialog seam on App).
 file-dialog = ["dep:rfd"]
+# Native Win32 host: real Win32 controls, message loop, per-monitor DPI and
+# UI Automation through the controls (`irui::run_native`). Windows only;
+# a no-op on other targets.
+win32 = ["dep:irui-backend-os", "irui-backend-os/windows"]
 
 [dependencies]
 # Layer 2 core; dependency-free itself, see crates/irui-core.
@@ -122,6 +126,8 @@ irui-backend-gpu = { path = "crates/irui-backend-gpu", version = "0.1.1" }
 irui-backend-cpu = { path = "crates/irui-backend-cpu", version = "0.1.1" }
 # Layer 4 terminal target, see crates/irui-backend-tui.
 irui-backend-tui = { path = "crates/irui-backend-tui", version = "0.1.1" }
+# Layer 4 native OS hosts, see crates/irui-backend-os (feature `win32`).
+irui-backend-os = { path = "crates/irui-backend-os", version = "0.1.1", optional = true }
 serde_json = { version = "1.0.157", optional = true }
 png = { version = "0.18.1", optional = true }
 resvg = { version = "0.51", default-features = false, optional = true }
@@ -137,6 +143,10 @@ rfd = { version = "0.18", optional = true }
 [[example]]
 name = "bench_shaped_draw"
 required-features = ["shaped-text"]
+
+[[example]]
+name = "win32_native"
+required-features = ["win32"]
 
 [[example]]
 name = "frame_history"

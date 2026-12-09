@@ -21,8 +21,8 @@ renders through a GPU renderer, a software rasterizer or a terminal.
   off with `default-features = false`.
 - **One scene, many targets.** GPU (wgpu, Vello), software, terminal and
   bare-metal backends draw the same batched scene. A web target projects it
-  to the DOM, and Win32, AppKit, GTK and UIKit hosts map it onto native
-  controls.
+  to the DOM, and a native Win32 host maps it onto real Windows controls
+  (AppKit, GTK and UIKit hosts are experimental).
 - **Testable without a screen.** Drive clicks and keys headlessly, query
   the accessibility tree and compare rendered pixels in ordinary unit tests.
 
@@ -116,6 +116,7 @@ need. Commonly used features:
 | `softbuffer` | A CPU-rendered window for machines without a usable GPU |
 | `accesskit`, `accesskit-winit` (default) | Accessibility tree conversion and live platform accessibility |
 | `clipboard`, `file-dialog` | OS clipboard and native file dialogs |
+| `win32` | [Native Windows controls](#native-windows-controls) via `irui::run_native` |
 | `tui` | A terminal runner over the same scene |
 | `svg-icons`, `png-output` | Small rasterized SVG icons; PNG screenshots for the CLI |
 | `mcp` | The `irui` CLI and its read-only [MCP server](docs/cli.md) |
@@ -176,6 +177,23 @@ operate the width buttons, select a cell, or page through the grid.
 The example keeps selection by record ID across sorts and builds only 10 rows
 at a time. For a headless preview, run it with `--no-default-features` to write
 `target/data-grid.ppm`.
+
+## Native Windows controls
+
+On Windows, the `win32` feature runs the same app on real Win32 controls
+instead of a GPU-drawn window: `irui::run_native` takes the same arguments
+as `irui::run`. Buttons, checkboxes, text fields, sliders, progress bars and
+labels become native controls, so the app gets the system font and keyboard
+behavior, and screen readers reach it through UI Automation. The window is
+per-monitor DPI aware and sleeps until input or a wakeup.
+
+```sh
+cargo run --features win32 --example win32_native
+```
+
+Custom widgets and drawn-only styling have no native counterpart and are
+not shown; use `irui::run` when the app needs them. The AppKit, GTK and
+UIKit hosts in `irui-backend-os` project the tree but have no event loop yet.
 
 ## Platform and text behavior
 

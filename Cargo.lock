@@ -1598,6 +1598,7 @@ dependencies = [
  "arboard",
  "irui-backend-cpu",
  "irui-backend-gpu",
+ "irui-backend-os",
  "irui-backend-tui",
  "irui-core",
  "irui-frontends",
