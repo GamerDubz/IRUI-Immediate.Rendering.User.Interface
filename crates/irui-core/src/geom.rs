@@ -1,5 +1,9 @@
-//! Pure geometry, colour and style types (`no_std`-ready).
+//! Pure geometry, colour and style types (no_std-ready: core-only dependencies).
+//! Extracted from core.rs as the first step of the irui-core split (ADR 0005).
 
+/// `floor` without libm (not in core on this toolchain): exact for
+/// pixel-space magnitudes (`as i32` saturates beyond ±2.1e9, far past
+/// any layout coordinate).
 pub(crate) fn floorf(x: f32) -> f32 {
     let t = x as i32 as f32;
     t - f32::from(t > x)
@@ -8,6 +12,7 @@ pub(crate) fn ceilf(x: f32) -> f32 {
     let f = floorf(x);
     f + f32::from(f != x)
 }
+/// Round half away from zero, matching `f32::round`.
 pub(crate) fn roundf(x: f32) -> f32 {
     if x >= 0.0 {
         floorf(x + 0.5)
@@ -20,70 +25,108 @@ macro_rules! methods {
     ($(impl $ty:ty { $($item:item)* })*) => { $(impl $ty { $($item)* })* };
 }
 
+/// A position in logical pixels, with y growing downward.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
+    /// Horizontal position.
     pub x: f32,
+    /// Vertical position.
     pub y: f32,
 }
+/// A width and height in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Size {
+    /// Width.
     pub w: f32,
+    /// Height.
     pub h: f32,
 }
+/// An axis-aligned rectangle: top-left corner plus size.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
+    /// Left edge.
     pub x: f32,
+    /// Top edge.
     pub y: f32,
+    /// Width. Zero or negative means empty.
     pub w: f32,
+    /// Height. Zero or negative means empty.
     pub h: f32,
 }
+/// Per-side lengths, used for padding and margins.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Edges {
+    /// Top side.
     pub top: f32,
+    /// Right side.
     pub right: f32,
+    /// Bottom side.
     pub bottom: f32,
+    /// Left side.
     pub left: f32,
 }
+/// An 8-bit sRGB colour with straight (not premultiplied) alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Color {
+    /// Red channel.
     pub r: u8,
+    /// Green channel.
     pub g: u8,
+    /// Blue channel.
     pub b: u8,
+    /// Alpha channel; 255 is opaque.
     pub a: u8,
 }
 
+/// OKLCH chroma below which a colour counts as grey: sRGB greys measure under
+/// 4e-7 (rounding), the least saturated non-grey (254, 255, 255) about 1e-3.
 #[cfg(feature = "std")]
 const ACHROMATIC_CHROMA: f32 = 1e-4;
 
 methods! {
     impl Point {
+        /// The origin, (0, 0).
         pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+        /// A point at `(x, y)`.
         pub fn new(x: f32, y: f32) -> Self { Self { x, y } }
     }
     impl Size {
+        /// A zero-sized size.
         pub const ZERO: Self = Self { w: 0.0, h: 0.0 };
+        /// A size of `w` × `h`.
         pub fn new(w: f32, h: f32) -> Self { Self { w, h } }
     }
     impl Rect {
+        /// The empty rectangle at the origin.
         pub const EMPTY: Self = Self { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+        /// A rectangle with top-left corner `(x, y)` and size `w` × `h`.
         pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self { Self { x, y, w, h } }
+        /// A rectangle from its top-left corner and size.
         pub fn from_origin_size(o: Point, s: Size) -> Self { Self::new(o.x, o.y, s.w, s.h) }
+        /// The x coordinate of the right edge.
         pub fn right(&self) -> f32 { self.x + self.w }
+        /// The y coordinate of the bottom edge.
         pub fn bottom(&self) -> f32 { self.y + self.h }
+        /// Whether the rectangle has no area (zero or negative width or height).
         pub fn is_empty(&self) -> bool { self.w <= 0.0 || self.h <= 0.0 }
+        /// Whether `p` lies inside, counting the left and top edges but not the right and bottom ones.
         pub fn contains(&self, p: Point) -> bool {
             p.x >= self.x && p.x < self.right() && p.y >= self.y && p.y < self.bottom()
         }
+        /// This rectangle grown by `d` on every side (shrunk when `d` is negative).
         pub fn inflate(&self, d: f32) -> Rect {
             Self::new(self.x - d, self.y - d, self.w + 2.0 * d, self.h + 2.0 * d)
         }
+        /// Width times height, treating negative sizes as zero.
         pub fn area(&self) -> f32 { self.w.max(0.0) * self.h.max(0.0) }
+        /// The smallest rectangle covering both. An empty side is ignored.
         pub fn union(&self, o: Rect) -> Rect {
             if self.is_empty() { return o; }
             if o.is_empty() { return *self; }
             let (x, y) = (self.x.min(o.x), self.y.min(o.y));
             Self::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
         }
+        /// The overlap of both rectangles, or an empty rectangle when they do not overlap.
         pub fn intersect(&self, o: Rect) -> Rect {
             let (x, y) = (self.x.max(o.x), self.y.max(o.y));
             let (r, b) = (self.right().min(o.right()), self.bottom().min(o.bottom()));
@@ -91,26 +134,41 @@ methods! {
         }
     }
     impl Edges {
+        /// Zero on every side.
         pub const ZERO: Self = Self { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 };
+        /// The same length on every side.
         pub fn all(v: f32) -> Self { Self::symmetric(v, v) }
+        /// `h` on the left and right, `v` on the top and bottom.
         pub fn symmetric(h: f32, v: f32) -> Self { Self { top: v, bottom: v, left: h, right: h } }
+        /// Left plus right.
         pub fn horizontal(&self) -> f32 { self.left + self.right }
+        /// Top plus bottom.
         pub fn vertical(&self) -> f32 { self.top + self.bottom }
     }
     impl Color {
+        /// Fully transparent black.
         pub const TRANSPARENT: Self = Self::rgba(0, 0, 0, 0);
+        /// Opaque black.
         pub const BLACK: Self = Self::rgb(0, 0, 0);
+        /// Opaque white.
         pub const WHITE: Self = Self::rgb(255, 255, 255);
+        /// An opaque colour from red, green and blue.
         pub const fn rgb(r: u8, g: u8, b: u8) -> Self { Self { r, g, b, a: 255 } }
+        /// A colour from red, green, blue and alpha.
         pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self { Self { r, g, b, a } }
+        /// An opaque colour from `0xRRGGBB`.
         pub fn from_hex(h: u32) -> Self { Self::rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
+        /// This colour with its alpha replaced.
         pub fn with_alpha(&self, a: u8) -> Self { Self { a, ..*self } }
+        /// Packed 0xAARRGGBB as stored in the CPU framebuffer.
         pub fn to_argb(&self) -> u32 {
             ((self.a as u32) << 24) | ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
         }
+        /// Unpacks `0xAARRGGBB`, the inverse of [`Color::to_argb`].
         pub fn from_argb(v: u32) -> Self {
             Self::rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8)
         }
+        /// Linear blend in sRGB space: `t = 0` gives `self`, `t = 1` gives `o`.
         pub fn lerp(&self, o: Color, t: f32) -> Color {
             let c = |a: u8, b: u8| roundf(a as f32 + (b as f32 - a as f32) * t).clamp(0.0, 255.0) as u8;
             Self::rgba(c(self.r, o.r), c(self.g, o.g), c(self.b, o.b), c(self.a, o.a))
@@ -120,6 +178,7 @@ methods! {
 
 #[cfg(feature = "std")]
 impl Color {
+    /// Converts to OKLab `[L, a, b]`, a perceptually uniform space for blending and contrast.
     #[allow(clippy::inconsistent_digit_grouping, clippy::excessive_precision)]
     pub fn to_oklab(&self) -> [f32; 3] {
         let lin = |v: u8| {
@@ -140,6 +199,7 @@ impl Color {
             0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
         ]
     }
+    /// Converts from OKLab `[L, a, b]` with the given alpha, clamping to the sRGB gamut.
     #[allow(clippy::inconsistent_digit_grouping, clippy::excessive_precision)]
     pub fn from_oklab([l, a_, b_]: [f32; 3], a: u8) -> Color {
         let l_ = l + 0.3963377774 * a_ + 0.2158037573 * b_;
@@ -162,6 +222,10 @@ impl Color {
             a,
         )
     }
+    /// OKLCH channels `[L, C, H]`: lightness 0..1, chroma ≥ 0, hue in CSS
+    /// degrees normalized to 0..360. Achromatic colours report hue 0
+    /// (CSS "powerless hue" serialized), like [`lerp_oklch`](Self::lerp_oklch)
+    /// treats them internally. std-only (libm via OKLab).
     pub fn to_oklch(&self) -> [f32; 3] {
         let [l, a, b] = self.to_oklab();
         let c = (a * a + b * b).sqrt();
@@ -175,10 +239,15 @@ impl Color {
             },
         ]
     }
+    /// Build from OKLCH `[L, C, H]` (hue degrees, any sign or magnitude —
+    /// wraps). Negative chroma clamps to 0; out-of-gamut channels clamp
+    /// through the sRGB conversion. Inverse of [`to_oklch`](Self::to_oklch).
     pub fn from_oklch([l, c, h]: [f32; 3], alpha: u8) -> Color {
         let (c, h) = (c.max(0.0), h.to_radians());
         Self::from_oklab([l, c * h.cos(), c * h.sin()], alpha)
     }
+    /// Perceptually-uniform interpolation via OKLCH (avoids muddy midpoints
+    /// of naive RGB lerp). std-only: powf/cbrt/atan2/cos/sin are libm.
     pub fn lerp_oklch(&self, o: Color, t: f32) -> Color {
         let ([l1, c1, mut h1], [l2, c2, mut h2]) = (self.to_oklch(), o.to_oklch());
         if c1 < ACHROMATIC_CHROMA {
@@ -192,6 +261,10 @@ impl Color {
             .clamp(0.0, 255.0) as u8;
         Self::from_oklch([l1 + (l2 - l1) * t, c1 + (c2 - c1) * t, h1 + dh * t], a)
     }
+    /// Parse a CSS `oklch()` token: `oklch(L C H)` or with alpha
+    /// `oklch(L C H / A)`. L accepts 0..1 or percent, C a plain number or
+    /// percent (100% = 0.4, per CSS Color 4), H degrees with optional
+    /// `deg` suffix, A 0..1 or percent. Returns `None` on any mismatch.
     pub fn parse_oklch(token: &str) -> Option<Color> {
         let inner = token.trim().strip_prefix("oklch(")?.strip_suffix(')')?;
         let (ch, al) = inner
@@ -223,42 +296,72 @@ impl Color {
     }
 }
 
+/// The main axis a container lays its children along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
+    /// Left to right.
     Row,
+    /// Top to bottom (the default).
     Column,
 }
+/// Where children sit on the cross axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {
+    /// At the start (top or left).
     Start,
+    /// Centred.
     Center,
+    /// At the end (bottom or right).
     End,
+    /// Stretched to fill the container (the default).
     Stretch,
 }
+/// How leftover space on the main axis is shared out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Justify {
+    /// Children packed at the start (the default).
     Start,
+    /// Children centred.
     Center,
+    /// Children packed at the end.
     End,
+    /// Equal gaps between children, none at the ends.
     SpaceBetween,
 }
 
+/// Layout and paint properties for one node. Build one with the chained setters, starting from `Style::default()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Style {
+    /// Background fill; `None` draws nothing.
     pub bg: Option<Color>,
+    /// Text and foreground colour.
     pub fg: Color,
+    /// One-pixel border colour; `None` draws no border.
     pub border: Option<Color>,
+    /// Space between the border and the children.
     pub padding: Edges,
+    /// Space outside the border.
     pub margin: Edges,
+    /// Space between neighbouring children.
     pub gap: f32,
+    /// The main axis for children.
     pub direction: Direction,
+    /// Cross-axis alignment of children.
     pub align: Align,
+    /// Main-axis distribution of children.
     pub justify: Justify,
+    /// Share of the parent's leftover main-axis space; 0 means none.
     pub grow: f32,
+    /// Fixed width; `None` sizes to content.
     pub width: Option<f32>,
+    /// Fixed height; `None` sizes to content.
     pub height: Option<f32>,
+    /// Text size in logical pixels.
     pub font_size: f32,
+    /// Corner radius for the background and border.
     pub radius: f32,
+    /// Equal-track grid column count (Taffy-style grid, simplified): when
+    /// set on a container, children flow row-major into `cols` equal tracks.
     pub grid_cols: Option<usize>,
 }
 
@@ -285,33 +388,52 @@ impl Default for Style {
 }
 
 macro_rules! style_set {
-    ($($name:ident($($v:ident: $ty:ty),*) => $($field:ident = $expr:expr),+);* $(;)?) => {
-        $(pub fn $name(mut self, $($v: $ty),*) -> Self { $(self.$field = $expr;)+ self })*
+    ($($(#[$m:meta])* $name:ident($($v:ident: $ty:ty),*) => $($field:ident = $expr:expr),+);* $(;)?) => {
+        $($(#[$m])* pub fn $name(mut self, $($v: $ty),*) -> Self { $(self.$field = $expr;)+ self })*
     };
 }
 
 impl Style {
     style_set! {
+        /// Sets the background fill.
         bg(v: Color) => bg = Some(v);
+        /// Sets the text and foreground colour.
         fg(v: Color) => fg = v;
+        /// Sets the padding on each side.
         padding(v: Edges) => padding = v;
+        /// Sets the same padding on every side.
         padding_all(v: f32) => padding = Edges::all(v);
+        /// Sets the margin on each side.
         margin(v: Edges) => margin = v;
+        /// Sets the space between neighbouring children.
         gap(v: f32) => gap = v;
+        /// Sets the main axis for children.
         direction(v: Direction) => direction = v;
+        /// Sets cross-axis alignment of children.
         align(v: Align) => align = v;
+        /// Sets main-axis distribution of children.
         justify(v: Justify) => justify = v;
+        /// Sets this node's share of the parent's leftover space.
         grow(v: f32) => grow = v;
+        /// Fixes the width.
         width(v: f32) => width = Some(v);
+        /// Fixes the height.
         height(v: f32) => height = Some(v);
+        /// Sets the text size in logical pixels.
         font_size(v: f32) => font_size = v;
+        /// Sets the corner radius.
         radius(v: f32) => radius = v;
+        /// Draws a one-pixel border in this colour.
         border(v: Color) => border = Some(v);
+        /// Lays children out in this many equal columns (at least 1).
         grid_cols(v: usize) => grid_cols = Some(v.max(1));
+        /// Lays children out left to right.
         row() => direction = Direction::Row;
+        /// Fixes both width and height.
         size(w: f32, h: f32) => width = Some(w), height = Some(h);
     }
 
+    /// Fast structural hash; part of the per-node diff key.
     #[inline]
     pub fn hash(&self) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -342,18 +464,21 @@ impl Style {
     }
 }
 
+/// FNV-1a hash of `bytes`, continuing from `seed`.
 #[inline]
 pub fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(seed, |h, &b| {
         (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
+/// Mixes `v` into hash `h`. Cheap, and good enough for structural hashing.
 #[inline(always)]
 pub fn mix_u64(mut h: u64, v: u64) -> u64 {
     h = (h ^ v.wrapping_add(0x9e37_79b9_7f4a_7c15)).wrapping_mul(0x0000_0100_0000_01b3);
     h ^ (h >> 29)
 }
 
+/// Stable node identity within a frame's structure (path + kind + text).
 pub type NodeId = u64;
 
 #[cfg(all(test, feature = "std"))]

@@ -14,6 +14,7 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 #[cfg_attr(not(feature = "std"), macro_use)]
 extern crate alloc;

@@ -2,11 +2,13 @@
 
 use crate::core::Clipboard;
 
+/// [`Clipboard`] backed by the OS clipboard through arboard.
 pub struct ArboardClipboard {
     inner: arboard::Clipboard,
 }
 
 impl ArboardClipboard {
+    /// Opens the OS clipboard, or `None` if it is unavailable (for example, no display).
     pub fn new() -> Option<Self> {
         arboard::Clipboard::new().ok().map(|inner| Self { inner })
     }

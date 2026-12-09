@@ -1,4 +1,16 @@
-//! AppKit native host (feature `appkit`, macOS targets only).
+//! AppKit native host (feature `appkit`, macOS targets only):
+//! maps arena snapshots onto live AppKit controls — changed properties
+//! only (the projector diffs; this host just applies), mirroring
+//! the Win32 host's contract. After a runloop turn,
+//! drain button and checkbox activations for `FrameInput::access_click`,
+//! committed text edits, and slider values to the app model, and mirror
+//! [`AppKitHost::focused_node`] into app focus.
+//!
+//! shortcut: text edits drain on commit (Enter or focus loss), not per
+//! keystroke like Win32 `EN_CHANGE`; switch the event sink to
+//! `NSTextFieldDelegate` when per-keystroke delivery is needed.
+//! Runtime behaviour is exercised on macOS; everywhere else this module
+//! is only type-checked (`cargo check --target x86_64-apple-darwin`).
 
 use crate::{validate_menu, ControlEvents, NativeHost};
 use irui_core::core::{FastMap, NodeId, Rect};
@@ -77,6 +89,7 @@ pub struct AppKitHost {
 }
 
 impl AppKitHost {
+    /// Creates and shows an `NSWindow` of `width` × `height`. Call on the main thread.
     pub fn new(title: &str, width: u32, height: u32) -> Self {
         let mtm = MainThreadMarker::new().expect("AppKit host must be created on the main thread");
         let _ = NSApplication::sharedApplication(mtm);
@@ -107,16 +120,22 @@ impl AppKitHost {
         }
     }
 
+    /// The native view projected for `id`, if any.
     pub fn view_of(&self, id: NodeId) -> Option<&Retained<NSView>> {
         self.map.get(&id)
     }
+    /// Take the oldest pending button-class activation after a runloop turn.
     pub fn next_button_click(&mut self) -> Option<NodeId> {
         self.state(|s| s.next_click())
     }
+    /// Take the oldest menu command after a runloop turn. Only this host's
+    /// registered menu IDs are returned.
     pub fn next_menu_command(&mut self) -> Option<u16> {
         self.state(|s| s.next_menu())
     }
 
+    /// Report this host's first-responder control. Call after a native
+    /// focus change and pass the result to the app's `set_focus_by_id`.
     pub fn focused_node(&self) -> Option<NodeId> {
         let resp = self.window.firstResponder()?;
         let key = resp.as_ref() as *const NSResponder as usize;
@@ -135,6 +154,8 @@ impl AppKitHost {
             })
     }
 
+    /// Drain the latest committed text for one bound NSTextField. Changes
+    /// coalesce per control until drained, like the Win32 host.
     pub fn next_text_edit(&mut self) -> Option<(NodeId, String)> {
         let id = self.state(|s| s.next_edit())?;
         Some((
@@ -144,6 +165,7 @@ impl AppKitHost {
                 .to_string(),
         ))
     }
+    /// Drain the latest native value (0..1) for one changed NSSlider.
     pub fn next_slider_value(&mut self) -> Option<(NodeId, f64)> {
         let id = self.state(|s| s.next_slider())?;
         Some((
@@ -155,6 +177,9 @@ impl AppKitHost {
         ))
     }
 
+    /// Install one menu, mirroring the Win32 host: labels must be nonempty
+    /// and NUL-free, and the 1–64 command IDs distinct and nonzero.
+    /// Replacement is not supported. Commands arrive as menu item tags.
     pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
         if self.menu.is_some() {
             return Err("a menu is already installed".into());
@@ -203,6 +228,10 @@ impl AppKitHost {
         Ok(())
     }
 
+    /// Bind an NSTextField to its raw app value, not its snapshot display
+    /// text. Call after the first snapshot and again when the app changes
+    /// the value. Echoing the current value leaves caret and selection
+    /// alone; a different value replaces the contents.
     pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
         let view = self.map.get(&id).ok_or("unknown node")?;
         let key = key_of(view);
@@ -223,6 +252,9 @@ impl AppKitHost {
         f(&mut self.sink.ivars().borrow_mut())
     }
 
+    /// Frame in the superview's coordinate space: snapshot rects are
+    /// top-left-origin absolute; mirror the Win32 parent-relative layout
+    /// and flip y into AppKit's bottom-left origin.
     fn frame_for(&self, node: &NodeSnapshot) -> NSRect {
         let (px, py, ph) = node
             .parent
