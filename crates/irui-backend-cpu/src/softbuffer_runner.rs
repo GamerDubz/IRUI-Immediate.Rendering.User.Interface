@@ -218,6 +218,9 @@ pub fn run_windowed_cpu<P: Program>(
         fn paste(&self) -> Option<String> {
             RunnerExtras::paste()
         }
+        fn copy(&self, text: &str) {
+            RunnerExtras::copy(text);
+        }
     }
 
     run_winit_loop::<P, RunnerEvent, _>(

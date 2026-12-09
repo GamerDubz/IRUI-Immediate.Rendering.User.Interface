@@ -52,6 +52,24 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - `CpuRenderer::render_strips_in` renders strips for one pixel rectangle.
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
+- Text fields are now full editors: a drawn caret, selection (Shift+arrows,
+  click, drag, Shift+click), word movement and deletion, select all, copy, cut,
+  paste, and undo/redo with typing merged per word. `text_area` and
+  `text_editor` take Enter and Up/Down. Long single-line text scrolls to keep
+  the caret visible. The engine is `irui::text_edit::EditState`, usable on its own.
+- `Ui::text_view`: a virtualized editor and log viewer over any
+  `text_doc::Document` (the built-in `Lines`, optionally capped as a log
+  that drops its oldest lines, or `RopeEditor` with the `rope` feature). Only
+  visible rows become nodes, so a 1,000,000-line document costs the same per
+  frame as a short one (`examples/bench_text_view.rs`). Line numbers,
+  follow-tail, wheel/Page/arrow navigation, multi-line selection, copy, and for
+  editors typing with auto-indent and undo/redo. Long lines are windowed
+  around the caret.
+- `App` rebuilds its string interner after 32 MiB of interned text
+  (`Stats::interner_compactions`); before, every distinct string ever shown
+  stayed in memory.
+- `TestHarness` can drive text fields: `press_with`, `backspace`, `command`,
+  `paste`, `ime_preedit`, `ime_commit`.
 - docs.rs builds every crate with all features and labels each feature-gated
   item with the feature it needs. CI builds the docs the same way.
 - `irui::prelude`: one curated import for apps (`use irui::prelude::*`) with the
@@ -102,6 +120,14 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   `PrevScene`. It saved 5 to 8% of scene building at best, and it reused stale
   items for containers holding a hovered button, so hover highlights never
   appeared. `Ui::reactive` and `Ui::memo` skip the view work instead.
+
+### Fixed
+
+- IME input works in winit windows: IME was never enabled, so composition
+  events never arrived. It is now on while a text field has focus, and the
+  candidate window follows the caret. A composition replaces the selection and
+  keys go to the IME while it is open.
+- Copy and cut reach the OS clipboard (`clipboard` feature); before only paste did.
 
 ## [0.1.1] — 2026-12-09
 

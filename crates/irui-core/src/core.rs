@@ -174,6 +174,11 @@ impl Default for Interner {
     }
 }
 impl Interner {
+    /// Bytes of interned text held. Every distinct string ever interned
+    /// stays until the owner rebuilds the interner.
+    pub fn byte_len(&self) -> usize {
+        self.buf.len()
+    }
     /// An empty interner.
     pub fn new() -> Self {
         let mut s = Self::default();
@@ -727,6 +732,10 @@ pub enum KeyAction {
     PageUp,
     /// Scroll or move down a page.
     PageDown,
+    /// Cursor up a line (multi-line fields, lists).
+    Up,
+    /// Cursor down a line (multi-line fields, lists).
+    Down,
 }
 
 /// Cursor-based multi-line text buffer for editor widgets (a `String` with a

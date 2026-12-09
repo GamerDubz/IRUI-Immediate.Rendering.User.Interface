@@ -3,7 +3,9 @@
 //! edits on large documents. Convert with `to_string` via `text()`.
 
 use irui_core::core::KeyAction;
+use irui_core::text_doc::Pos;
 use ropey::Rope;
+use std::borrow::Cow;
 
 /// Multi-line editor buffer on a rope, for documents too large for [`irui_core::core::TextEditor`].
 #[derive(Debug, Clone)]
@@ -102,6 +104,59 @@ impl RopeEditor {
     }
 }
 
+impl irui_core::text_edit::TextBuffer for RopeEditor {
+    fn text(&self) -> Cow<'_, str> {
+        Cow::Owned(String::from(&self.rope))
+    }
+    fn replace(&mut self, range: core::ops::Range<usize>, with: &str) {
+        let (s, e) = (
+            self.rope.byte_to_char(range.start),
+            self.rope.byte_to_char(range.end),
+        );
+        self.rope.remove(s..e);
+        self.rope.insert(s, with);
+    }
+}
+
+/// Line access for `Ui::text_view`: O(log n) per line and per edit, so
+/// multi-million-line files stay responsive. Line breaks are whatever ropey
+/// counts (`\n`, `\r\n`, and with its default features other Unicode breaks);
+/// lines are returned without them.
+impl irui_core::text_doc::Document for RopeEditor {
+    fn line_count(&self) -> usize {
+        self.rope.len_lines()
+    }
+    fn line(&self, i: usize) -> Cow<'_, str> {
+        if i >= self.rope.len_lines() {
+            return Cow::Borrowed("");
+        }
+        let l = self.rope.line(i);
+        let s: Cow<'_, str> = l.into();
+        match s {
+            Cow::Borrowed(b) => Cow::Borrowed(b.trim_end_matches(is_break)),
+            Cow::Owned(o) => Cow::Owned(o.trim_end_matches(is_break).into()),
+        }
+    }
+    fn replace(&mut self, from: Pos, to: Pos, with: &str) -> bool {
+        let at = |p: Pos| {
+            let start = self.rope.line_to_char(p.line);
+            start + self.rope.line(p.line).byte_to_char(p.col)
+        };
+        let (s, e) = (at(from), at(to));
+        self.rope.remove(s..e);
+        self.rope.insert(s, with);
+        self.cursor = self.cursor.min(self.rope.len_bytes());
+        true
+    }
+}
+
+fn is_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
 impl Default for RopeEditor {
     fn default() -> Self {
         Self::new(String::new())
@@ -152,5 +207,24 @@ mod tests {
         assert_eq!(ed.cursor, ed.rope.len_bytes());
         ed.delete();
         assert_eq!(ed.line_count(), 2);
+    }
+
+    #[test]
+    fn rope_document_lines_and_edits() {
+        use irui_core::text_doc::{DocEdit, Document};
+        let mut ed = RopeEditor::new("ab\r\ncé\nlast".into());
+        assert_eq!(ed.line_count(), 3);
+        assert_eq!(
+            (ed.line(0), ed.line(1), ed.line(9)),
+            ("ab".into(), "cé".into(), "".into())
+        );
+        assert!(ed.replace(Pos::new(0, 1), Pos::new(1, 3), "X\nY"));
+        assert_eq!(ed.text(), "aX\nY\nlast");
+        let mut e = DocEdit::default();
+        e.select_all(&ed);
+        e.paste(&mut ed, "new");
+        assert_eq!(ed.text(), "new");
+        e.undo(&mut ed);
+        assert_eq!(ed.text(), "aX\nY\nlast");
     }
 }

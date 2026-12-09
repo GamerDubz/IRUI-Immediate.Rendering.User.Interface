@@ -89,6 +89,9 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
     fn paste(&self) -> Option<String> {
         RunnerExtras::paste()
     }
+    fn copy(&self, text: &str) {
+        RunnerExtras::copy(text);
+    }
 }
 
 /// Open a real window and run the Elm loop until closed. Coordinates are

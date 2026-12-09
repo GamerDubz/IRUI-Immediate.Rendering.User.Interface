@@ -116,7 +116,7 @@ pub use irui_layout::shaping;
 
 pub mod prelude;
 
-pub use irui_core::{anim, core, executor, geom, theme};
+pub use irui_core::{anim, core, executor, geom, text_doc, text_edit, theme};
 #[cfg(feature = "automation")]
 pub use irui_frontends::automation;
 pub use irui_frontends::{effect, extend, ui};
@@ -183,11 +183,13 @@ pub use irui_core::executor::{Executor, TaskId};
 pub use irui_core::render::{
     batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem,
 };
+pub use irui_core::text_doc::{DocEdit, Document, Lines, Pos};
+pub use irui_core::text_edit::{EditCommand, EditState, KeyMods, TextBuffer};
 pub use irui_core::theme::{Theme, ThemeMode};
 pub use irui_core::tree::{
     arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,
     AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,
-    NodeSnapshot, Retained, SpatialIndex, WidgetEvent, WidgetRegistry,
+    NodeSnapshot, Retained, SpatialIndex, TextCaret, WidgetEvent, WidgetRegistry,
 };
 pub use irui_frontends::effect::{AbortHandle, Command, Subscription};
 #[cfg(feature = "accesskit")]
@@ -198,8 +200,8 @@ pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, Vi
 #[cfg(feature = "ui-events")]
 pub use irui_frontends::input::UiEventsInput;
 pub use irui_frontends::ui::{
-    AccessValue, App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program,
-    ScrollController, Stats, TestHarness, Ui, ROOT_ID,
+    AccessValue, App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program, ScrollController,
+    Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES, ROOT_ID,
 };
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text::ParleyTextSystem;

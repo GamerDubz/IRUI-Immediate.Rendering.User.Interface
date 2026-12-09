@@ -8,12 +8,18 @@ use irui_core::anim::Spring;
 use irui_core::core::*;
 use irui_core::executor::{Executor, TaskId};
 use irui_core::render::*;
+use irui_core::text_edit::{
+    EditCommand, EditState, FieldGeom, KeyMods, Motion, Segmenter, TextBuffer,
+};
 use irui_core::tree::*;
 use std::any::Any;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+mod text_view;
+pub use text_view::TextView;
 
 /// Node ID of the root container every view builds into.
 pub const ROOT_ID: NodeId = 0xffff_ffff_ffff_fffe;
@@ -84,10 +90,16 @@ pub struct FrameInput {
     pub paste: Option<String>,
     /// IME pre-edit composition string (display only until commit).
     pub ime_composition: Option<String>,
+    /// The IME's caret inside `ime_composition`, as a byte offset.
+    pub ime_cursor: Option<usize>,
     /// IME committed string to insert at the cursor.
     pub ime_commit: Option<String>,
     /// Discrete key for this frame.
     pub key: Option<KeyAction>,
+    /// Shift and word modifiers held with `key`, `backspace` or a click.
+    pub mods: KeyMods,
+    /// Select all, copy, cut, undo or redo shortcut.
+    pub command: Option<EditCommand>,
     /// An assistive-technology Click action directed to a node by identity.
     pub access_click: Option<NodeId>,
     /// Set a widget's value from outside the pointer and keyboard path: a
@@ -122,6 +134,7 @@ impl FrameInput {
             || self.ime_composition.is_some()
             || self.ime_commit.is_some()
             || self.key.is_some()
+            || self.command.is_some()
             || self.access_click.is_some()
             || self.access_value.is_some()
     }
@@ -138,16 +151,6 @@ impl FrameInput {
             || self.key.is_some()
             || self.access_click.is_some()
             || self.access_value.is_some()
-    }
-    fn commits(&self) -> impl Iterator<Item = &str> {
-        [
-            self.paste.as_deref(),
-            self.ime_commit.as_deref(),
-            Some(self.text.as_str()),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
     }
 }
 
@@ -313,6 +316,10 @@ pub struct Ui<'a, M> {
     /// structural hash is unchanged (custom-widget internal state changes).
     pub force_damage: Vec<NodeId>,
     ext: widgets::WidgetState,
+    edit_states: FastMap<NodeId, EditState>,
+    clipboard_out: Option<String>,
+    ime_area: Option<Rect>,
+    text_cache: Option<&'a TextCache>,
 }
 
 #[inline(always)]
@@ -323,55 +330,98 @@ fn location_hash(loc: &'static std::panic::Location<'static>) -> u64 {
     )
 }
 
-trait Editable {
-    fn apply_key_ed(&mut self, k: KeyAction);
-    fn backspace_ed(&mut self);
-    fn insert_ed(&mut self, s: &str);
-    fn cursor_ed(&self) -> usize;
-    fn text_ed(&self) -> String;
+/// A buffer a text widget edits, plus how it behaves.
+trait EditTarget: TextBuffer {
+    /// Enter inserts a newline, Up/Down move between lines.
+    const MULTILINE: bool;
+    /// The buffer's own caret, for types that carry one.
+    fn caret(&self) -> Option<usize> {
+        None
+    }
+    fn set_caret(&mut self, _at: usize) {}
 }
 
-macro_rules! impl_editable {
-    ($ty:ty, $text:expr) => {
-        impl Editable for $ty {
-            fn apply_key_ed(&mut self, k: KeyAction) {
-                #[cfg(feature = "grapheme")]
-                {
-                    use irui_layout::grapheme::GraphemeEdit;
-                    match k {
-                        KeyAction::Left => self.move_left_grapheme(),
-                        KeyAction::Right => self.move_right_grapheme(),
-                        KeyAction::Delete => self.delete_grapheme(),
-                        _ => self.apply_key(k),
-                    }
-                }
-                #[cfg(not(feature = "grapheme"))]
-                self.apply_key(k);
-            }
-            fn backspace_ed(&mut self) {
-                #[cfg(feature = "grapheme")]
-                <$ty as irui_layout::grapheme::GraphemeEdit>::backspace_grapheme(self);
-                #[cfg(not(feature = "grapheme"))]
-                self.backspace();
-            }
-            fn insert_ed(&mut self, s: &str) {
-                self.insert_str(s);
-            }
-            fn cursor_ed(&self) -> usize {
-                self.cursor
-            }
-            fn text_ed(&self) -> String {
-                ($text)(self)
-            }
-        }
-    };
+impl EditTarget for String {
+    const MULTILINE: bool = false;
 }
-impl_editable!(TextEditor, |e: &TextEditor| e.text.clone());
+
+/// `text_area`'s view of a `String`: same buffer, multi-line behaviour.
+struct Area<'s>(&'s mut String);
+impl TextBuffer for Area<'_> {
+    fn text(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(self.0)
+    }
+    fn replace(&mut self, range: std::ops::Range<usize>, with: &str) {
+        self.0.replace_range(range, with);
+    }
+}
+impl EditTarget for Area<'_> {
+    const MULTILINE: bool = true;
+}
+
+impl EditTarget for TextEditor {
+    const MULTILINE: bool = true;
+    fn caret(&self) -> Option<usize> {
+        Some(self.cursor)
+    }
+    fn set_caret(&mut self, at: usize) {
+        self.cursor = at;
+    }
+}
+
 #[cfg(feature = "rope")]
-impl_editable!(
-    irui_layout::rope_editor::RopeEditor,
-    |e: &irui_layout::rope_editor::RopeEditor| e.text()
-);
+impl EditTarget for irui_layout::rope_editor::RopeEditor {
+    const MULTILINE: bool = true;
+    fn caret(&self) -> Option<usize> {
+        Some(self.cursor)
+    }
+    fn set_caret(&mut self, at: usize) {
+        self.cursor = at;
+    }
+}
+
+/// Caret stops: grapheme clusters with the `grapheme` feature, else chars.
+struct Seg;
+impl Segmenter for Seg {
+    fn prev(&self, text: &str, at: usize) -> usize {
+        #[cfg(feature = "grapheme")]
+        return irui_layout::grapheme::prev_grapheme_boundary(text, at);
+        #[cfg(not(feature = "grapheme"))]
+        irui_core::text_edit::CharSegmenter.prev(text, at)
+    }
+    fn next(&self, text: &str, at: usize) -> usize {
+        #[cfg(feature = "grapheme")]
+        return irui_layout::grapheme::next_grapheme_boundary(text, at);
+        #[cfg(not(feature = "grapheme"))]
+        irui_core::text_edit::CharSegmenter.next(text, at)
+    }
+}
+
+/// Measures field text exactly like the scene builder does.
+fn field_measure(cache: Option<&TextCache>, fs: f32) -> impl Fn(&str) -> Size + '_ {
+    let sys = cache.and_then(|c| c.system());
+    move |s: &str| sys.map_or_else(|| measure_text_size(s, fs), |t| t.measure(s, fs))
+}
+
+/// Keep what a field can hold: single-line fields turn line breaks into
+/// spaces; every field drops other control characters except tabs.
+fn sanitize(s: &str, multiline: bool) -> std::borrow::Cow<'_, str> {
+    let keep = |c: char| c == '\t' || (c == '\n' && multiline) || !c.is_control();
+    if s.chars().all(keep) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let s = s.replace("\r\n", "\n");
+    std::borrow::Cow::Owned(
+        s.chars()
+            .filter_map(|c| match c {
+                '\n' | '\r' if !multiline => Some(' '),
+                '\r' => Some('\n'),
+                c if keep(c) => Some(c),
+                _ => None,
+            })
+            .collect(),
+    )
+}
 
 impl<'a, M> Ui<'a, M> {
     /// Builds one view. Pass the last view's focusable IDs in `focusables`
@@ -446,6 +496,10 @@ impl<'a, M> Ui<'a, M> {
             pending: Vec::new(),
             force_damage: Vec::new(),
             ext: Default::default(),
+            edit_states: FastMap::default(),
+            clipboard_out: None,
+            ime_area: None,
+            text_cache: None,
         }
     }
 
@@ -575,7 +629,7 @@ impl<'a, M> Ui<'a, M> {
         /// A multi-line editor over a rope buffer, for large documents.
         #[cfg(feature = "rope")] #[track_caller] pub fn text_rope_editor(&mut self, ed: &mut irui_layout::rope_editor::RopeEditor, ph: &str, s: Style) -> bool { self.edit_widget(ed, ph, s) }
         /// A multi-line text field over `buf`. Returns `true` when it changes.
-        #[track_caller] pub fn text_area(&mut self, buf: &mut String, ph: &str, s: Style) -> bool { self.text_input(buf, ph, s) }
+        #[track_caller] pub fn text_area(&mut self, buf: &mut String, ph: &str, s: Style) -> bool { self.edit_field(&mut Area(buf), ph, s).0 }
     }
 
     /// The first focusable widget takes focus when there is no previous owner.
@@ -966,89 +1020,166 @@ impl<'a, M> Ui<'a, M> {
         (changed, v)
     }
 
-    #[track_caller]
-    fn edit_widget<E: Editable>(&mut self, ed: &mut E, placeholder: &str, style: Style) -> bool {
-        let id = self.node_id_peek(Kind::TextInput);
-        let focused = self.focus_register(id);
-        let before = (ed.text_ed(), ed.cursor_ed());
-        if focused {
-            if let Some(k) = self.input.key {
-                ed.apply_key_ed(k);
-            }
-            if self.input.backspace {
-                ed.backspace_ed();
-            }
-            for s in self.input.commits() {
-                ed.insert_ed(s);
-            }
-        }
-        let text = ed.text_ed();
-        let changed = (text.as_str(), ed.cursor_ed()) != (before.0.as_str(), before.1);
-        self.push_text_field(&text, ed.cursor_ed(), placeholder, style, focused);
-        changed
-    }
-
-    /// Single-line text input. Keyboard editing applies only while this
-    /// widget has focus (click-to-focus, Tab cycling, first focusable
-    /// auto-focuses — see `focus_register`).
+    /// Single-line text field over a `String`. Caret, selection and undo
+    /// history live in the `App`, keyed by the field's id. Returns `true`
+    /// when the text changed.
     #[track_caller]
     pub fn text_input(&mut self, buf: &mut String, placeholder: &str, style: Style) -> bool {
-        let id = self.node_id_peek(Kind::TextInput);
-        let focused = self.focus_register(id);
-        let mut changed = false;
-        if let Some((target, AccessValue::Text(t))) = &self.input.access_value {
-            if *target == id && buf != t {
-                buf.clone_from(t);
-                changed = true;
-            }
-        }
-        if focused {
-            if self.input.backspace {
-                #[cfg(feature = "grapheme")]
-                {
-                    let prev = irui_layout::grapheme::prev_grapheme_boundary(buf, buf.len());
-                    changed = prev < buf.len();
-                    buf.truncate(prev);
-                }
-                #[cfg(not(feature = "grapheme"))]
-                {
-                    changed = buf.pop().is_some();
-                }
-            }
-            for s in self.input.commits() {
-                buf.push_str(s);
-                changed = true;
-            }
-        }
-        self.push_text_field(buf, buf.len(), placeholder, style, focused);
-        changed
+        self.edit_field(buf, placeholder, style).0
     }
 
     #[track_caller]
-    fn push_text_field(
+    fn edit_widget<B: EditTarget>(&mut self, buf: &mut B, placeholder: &str, style: Style) -> bool {
+        let (changed, moved) = self.edit_field(buf, placeholder, style);
+        changed || moved
+    }
+
+    /// The shared text-field engine: pointer, keys, shortcuts, typed text,
+    /// paste and IME go through one [`EditState`]. Returns (text changed,
+    /// caret or selection moved).
+    #[track_caller]
+    fn edit_field<B: EditTarget>(
         &mut self,
-        text: &str,
-        cursor: usize,
-        ph: &str,
+        buf: &mut B,
+        placeholder: &str,
         style: Style,
-        focused: bool,
-    ) {
-        let comp = self.input.ime_composition.as_deref().unwrap_or("");
-        if focused && !comp.is_empty() {
-            let c = text.floor_char_boundary(cursor);
-            let preview = format!("{}{comp}{}", &text[..c], &text[c..]);
-            self.push_node(Kind::TextInput, &preview, style, 0.0, false);
-        } else if text.is_empty() {
-            self.push_node(
-                Kind::TextInput,
-                ph,
-                style.fg(self.ext.theme.text_muted),
-                0.0,
-                false,
-            );
-        } else {
-            self.push_node(Kind::TextInput, text, style, 0.0, false);
+    ) -> (bool, bool) {
+        let id = self.node_id_peek(Kind::TextInput);
+        let focused = self.focus_register(id);
+        let inp = self.input;
+        let mut st = self.edit_states.remove(&id).unwrap_or_else(|| {
+            let mut st = EditState::new(buf.caret().unwrap_or(usize::MAX));
+            st.clamp(&buf.text());
+            st
+        });
+        if let Some(c) = buf.caret().filter(|&c| c != st.cursor()) {
+            st.set_cursor(&buf.text(), c, false); // moved by the app
         }
+        st.clamp(&buf.text());
+        let before = (st.cursor(), st.anchor());
+        let comp = inp.ime_composition.as_deref().filter(|s| !s.is_empty());
+        let mut changed = false;
+        let mods = inp.mods;
+        let prev = self.prev_rect(id);
+        if focused {
+            // Pointer: click places the caret (shift-click extends), drag selects.
+            let pressed = inp.click_edge && prev.zip(inp.mouse).is_some_and(|(r, m)| r.contains(m));
+            let dragging = !inp.click_edge && inp.mouse_down && *self.capture == Some(id);
+            if let (true, Some(r), Some(m)) = (pressed || dragging, prev, inp.mouse) {
+                let text = buf.text();
+                let measure = field_measure(self.text_cache, style.font_size);
+                let g = FieldGeom::new(r, &style, &text, Some(st.cursor()), &measure);
+                let at = g.hit(&text, m.x, m.y, &measure);
+                st.set_cursor(&text, at, dragging || mods.shift);
+                if pressed {
+                    *self.capture = Some(id);
+                }
+            }
+            if comp.is_none() {
+                if let Some(cmd) = inp.command {
+                    match cmd {
+                        EditCommand::SelectAll => st.select_all(&buf.text()),
+                        EditCommand::Copy => {
+                            self.clipboard_out = st
+                                .selected_text(&buf.text())
+                                .map(Into::into)
+                                .or(self.clipboard_out.take());
+                        }
+                        EditCommand::Cut => {
+                            if let Some(t) = st.cut(buf) {
+                                (self.clipboard_out, changed) = (Some(t), true);
+                            }
+                        }
+                        EditCommand::Undo => changed |= st.undo(buf),
+                        EditCommand::Redo => changed |= st.redo(buf),
+                    }
+                }
+                if let Some(k) = inp.key {
+                    let motion = match k {
+                        KeyAction::Left => Some(Motion::Left),
+                        KeyAction::Right => Some(Motion::Right),
+                        KeyAction::Home if mods.word || !B::MULTILINE => Some(Motion::Start),
+                        KeyAction::End if mods.word || !B::MULTILINE => Some(Motion::EndOfText),
+                        KeyAction::Home => Some(Motion::Home),
+                        KeyAction::End => Some(Motion::End),
+                        KeyAction::Up if B::MULTILINE => Some(Motion::Up),
+                        KeyAction::Down if B::MULTILINE => Some(Motion::Down),
+                        KeyAction::Up | KeyAction::PageUp => Some(Motion::Start),
+                        KeyAction::Down | KeyAction::PageDown => Some(Motion::EndOfText),
+                        _ => None,
+                    };
+                    if let Some(m) = motion {
+                        st.move_caret(&buf.text(), m, mods, &Seg);
+                    }
+                    match k {
+                        KeyAction::Delete => changed |= st.delete(buf, mods.word, &Seg),
+                        KeyAction::Enter if B::MULTILINE => changed |= st.insert(buf, "\n"),
+                        _ => {}
+                    }
+                }
+                if inp.backspace {
+                    changed |= st.backspace(buf, mods.word, &Seg);
+                }
+            }
+            if let Some(p) = &inp.paste {
+                changed |= st.paste(buf, &sanitize(p, B::MULTILINE));
+            }
+            if let Some(c) = &inp.ime_commit {
+                changed |= st.paste(buf, &sanitize(c, B::MULTILINE));
+            }
+            if comp.is_none() && !inp.text.is_empty() {
+                changed |= st.insert(buf, &sanitize(&inp.text, B::MULTILINE));
+            }
+            buf.set_caret(st.cursor());
+        }
+        if *self.capture == Some(id) && !inp.mouse_down {
+            *self.capture = None;
+        }
+        let moved = (st.cursor(), st.anchor()) != before;
+        let text = buf.text();
+        let (shown, caret) = match (focused, comp) {
+            (true, Some(c)) => {
+                let (p, at, r) = st.preedit_preview(&text, c, inp.ime_cursor);
+                let caret = TextCaret {
+                    cursor: at as u32,
+                    anchor: at as u32,
+                    preedit_start: r.start as u32,
+                    preedit_end: r.end as u32,
+                    ..Default::default()
+                };
+                (std::borrow::Cow::Owned(p), Some(caret))
+            }
+            (true, None) => {
+                let caret = TextCaret {
+                    cursor: st.cursor() as u32,
+                    anchor: st.anchor().unwrap_or(st.cursor()) as u32,
+                    ..Default::default()
+                };
+                (text, Some(caret))
+            }
+            (false, _) => (text, None),
+        };
+        if let (Some(c), Some(r)) = (caret, prev) {
+            let measure = field_measure(self.text_cache, style.font_size);
+            let g = FieldGeom::new(r, &style, &shown, Some(c.cursor as usize), &measure);
+            self.ime_area = Some(g.caret_rect(&shown, c.cursor as usize, &measure));
+        }
+        let idx = if shown.is_empty() {
+            let ph = style.fg(Color::from_hex(0x8a8a95));
+            self.push_node(Kind::TextInput, placeholder, ph, 0.0, false)
+        } else {
+            self.push_node(Kind::TextInput, &shown, style, 0.0, false)
+        };
+        drop(shown);
+        self.arena.get_mut(idx).caret = caret.map(|c| {
+            if buf.text().is_empty() && comp.is_none() {
+                TextCaret::default()
+            } else {
+                c
+            }
+        });
+        self.edit_states.insert(id, st);
+        (changed, moved)
     }
 
     /// Host a foreign/custom widget (measured, painted, evented through the
@@ -1342,7 +1473,14 @@ pub struct Stats {
     pub memo_hits: u64,
     /// Memoized subtrees that had to be rebuilt.
     pub memo_misses: u64,
+    /// Times the string interner was rebuilt after passing
+    /// `INTERNER_COMPACT_BYTES`.
+    pub interner_compactions: u64,
 }
+
+/// Interned text above which `App` rebuilds its interner (see
+/// `Stats::interner_compactions`).
+pub const INTERNER_COMPACT_BYTES: usize = 32 << 20;
 
 #[derive(Default)]
 struct AppInner {
@@ -1357,6 +1495,9 @@ struct AppInner {
     hit_index: SpatialIndex,
     hit_index_valid: bool,
     clipboard: Option<Box<dyn Clipboard>>,
+    edit_states: FastMap<NodeId, EditState>,
+    copied: Option<String>,
+    ime_area: Option<Rect>,
     file_dialog: Option<Box<dyn FileDialog>>,
     perfetto: Option<crate::perfetto::Trace>,
     flight: VecDeque<FlightRecord>,
@@ -1452,6 +1593,22 @@ impl<P: Program> App<P> {
         }
     }
 
+    /// Drop every interned string and the caches keyed by them. The next
+    /// frame rebuilds from scratch.
+    fn compact_interner(&mut self) {
+        let d = &mut self.inner;
+        d.interner = Interner::new();
+        d.text_cache.clear();
+        d.memo.clear();
+        d.ink_damage = InkDamage::default();
+        d.layout_cache.clear();
+        d.retained = Retained::default();
+        d.scene.clear();
+        (d.last_root_hash, d.hit_index_valid) = (None, false);
+        d.deps.clear();
+        self.stats.interner_compactions += 1;
+    }
+
     /// Install a shaping backend (e.g. cosmic-text); forces a full relayout.
     pub fn set_text_system(&mut self, sys: Rc<dyn TextSystem>) {
         let d = &mut self.inner;
@@ -1504,6 +1661,14 @@ impl<P: Program> App<P> {
         pub fn paste_from_clipboard(&mut self) -> Option<String> { self.inner.clipboard.as_mut().and_then(|c| c.get_text()) }
         /// Copies `text` to the installed clipboard. Returns whether it worked.
         pub fn copy_to_clipboard(&mut self, text: &str) -> bool { self.inner.clipboard.as_mut().is_some_and(|c| c.set_text(text)) }
+        /// Text a field copied or cut this frame, for hosts that own the OS
+        /// clipboard. Empty when a [`Clipboard`] was installed with `set_clipboard`.
+        pub fn take_copied_text(&mut self) -> Option<String> { self.inner.copied.take() }
+        /// Caret rectangle of the focused text field, for the IME candidate
+        /// window. `None` when no text field has focus: hosts turn IME off.
+        pub fn ime_cursor_area(&self) -> Option<Rect> { self.inner.ime_area }
+        /// Caret and selection of the focused text field, as last drawn.
+        pub fn text_caret(&self) -> Option<TextCaret> { self.inner.arena.iter_alive().find_map(|(_, n)| n.caret) }
         /// Installs the native file-dialog implementation.
         pub fn set_file_dialog(&mut self, fd: Box<dyn FileDialog>) { self.inner.file_dialog = Some(fd); }
         /// Blocking platform open-file dialog; `None` if unset or cancelled.
@@ -1685,6 +1850,11 @@ impl<P: Program> App<P> {
             ext.drag = None;
         }
         ext.prev_mouse_down = input.mouse_down;
+        if let Some(cb) = &mut self.inner.clipboard {
+            if let Some(t) = self.inner.copied.take() {
+                cb.set_text(&t);
+            }
+        }
         self.inner.motion_wake_at = self
             .has_active_motion()
             .then(|| Instant::now() + Duration::from_millis(16));
@@ -1725,6 +1895,13 @@ impl<P: Program> App<P> {
             d.wake_at = None;
         }
         d.executor.step_all();
+        if d.interner.byte_len() > INTERNER_COMPACT_BYTES {
+            // Changing text (a scrolled log, a ticking clock) interns new
+            // strings every frame. Start over before that grows without
+            // bound; one full repaint pays for it.
+            self.compact_interner();
+        }
+        let d = &mut self.inner;
         d.arena.reset();
         let root = d.arena.alloc(Node::new(ROOT_ID, Kind::Container));
         d.last_root = root;
@@ -1763,6 +1940,8 @@ impl<P: Program> App<P> {
             ui.viewport = Some(self.viewport);
             ui.ext = std::mem::take(&mut d.ext);
             ui.ext.floating.clear();
+            ui.edit_states = std::mem::take(&mut d.edit_states);
+            ui.text_cache = Some(&d.text_cache);
             track_into(&mut d.deps, || P::view(&mut self.model, &mut ui));
             if let Some(idx) = ui.focused_button {
                 let n = ui.arena.get_mut(idx);
@@ -1772,6 +1951,13 @@ impl<P: Program> App<P> {
             }
             if ui.focus.is_some_and(|id| !ui.focusables.contains(&id)) {
                 *ui.focus = None;
+            }
+            let live = &ui.focusables;
+            ui.edit_states.retain(|id, _| live.contains(id));
+            d.edit_states = std::mem::take(&mut ui.edit_states);
+            d.ime_area = ui.ime_area;
+            if let Some(t) = ui.clipboard_out.take() {
+                d.copied = Some(t);
             }
             (d.loc_counts, d.fmt_buf, d.ui_stack) = (ui.loc_counts, ui.fmt_buf, ui.stack);
             d.ext = std::mem::take(&mut ui.ext);
@@ -2253,6 +2439,18 @@ impl<P: Program> TestHarness<P> {
         pub fn type_text(&mut self, s: &str) { self.app.frame(&FrameInput { text: s.to_owned(), ..Default::default() }); }
         /// Presses one key.
         pub fn press(&mut self, key: KeyAction) { self.app.frame(&FrameInput { key: Some(key), ..Default::default() }); }
+        /// Press `key` with Shift and/or the word modifier held.
+        pub fn press_with(&mut self, key: KeyAction, mods: KeyMods) { self.app.frame(&FrameInput { key: Some(key), mods, ..Default::default() }); }
+        /// Presses Backspace.
+        pub fn backspace(&mut self) { self.app.frame(&FrameInput { backspace: true, ..Default::default() }); }
+        /// Select all, copy, cut, undo or redo, as the platform shortcut would.
+        pub fn command(&mut self, cmd: EditCommand) { self.app.frame(&FrameInput { command: Some(cmd), ..Default::default() }); }
+        /// Pastes `s` into the focused field.
+        pub fn paste(&mut self, s: &str) { self.app.frame(&FrameInput { paste: Some(s.to_owned()), ..Default::default() }); }
+        /// Show an IME composition (empty string closes it).
+        pub fn ime_preedit(&mut self, s: &str) { self.app.frame(&FrameInput { ime_composition: (!s.is_empty()).then(|| s.to_owned()), ..Default::default() }); }
+        /// Commits IME text `s`.
+        pub fn ime_commit(&mut self, s: &str) { self.app.frame(&FrameInput { ime_commit: Some(s.to_owned()), ..Default::default() }); }
         /// Text of every text item in the scene.
         pub fn texts(&self) -> Vec<String> { self.app.scene_texts() }
         /// kittest-style access to the live accessibility tree: find a node by

@@ -113,6 +113,36 @@ pub struct WidgetEvent {
 /// Custom widgets for the current frame, keyed by node.
 pub type WidgetRegistry = FastMap<NodeId, Box<dyn CustomWidget>>;
 
+/// Caret, selection and IME preedit of a focused text field, as byte
+/// offsets into the node's text. The scene builder draws them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TextCaret {
+    /// Caret byte offset.
+    pub cursor: u32,
+    /// Selection anchor byte offset (equal to `cursor` when nothing is selected).
+    pub anchor: u32,
+    /// Start of the IME preedit (underlined).
+    pub preedit_start: u32,
+    /// End of the IME preedit.
+    pub preedit_end: u32,
+    /// Draw the selection but no caret (a line of a multi-line selection
+    /// that the caret is not on).
+    pub hide_caret: bool,
+    /// The selection continues past the end of this line.
+    pub select_eol: bool,
+}
+impl TextCaret {
+    fn hash(&self) -> u64 {
+        mix_u64(
+            mix_u64(
+                ((self.cursor as u64) << 32) | self.anchor as u64,
+                ((self.preedit_start as u64) << 32) | self.preedit_end as u64,
+            ),
+            (self.hide_caret as u64) | ((self.select_eol as u64) << 1),
+        )
+    }
+}
+
 /// One node of the retained tree. Children form a singly linked list through arena indices.
 #[derive(Debug, Clone)]
 pub struct Node {
@@ -153,6 +183,8 @@ pub struct Node {
     pub motion_key: u64,
     /// Number of nodes in this subtree (including self), filled by `hash_subtree`.
     pub subtree_size: u32,
+    /// Set on a focused `TextInput`.
+    pub caret: Option<TextCaret>,
 }
 impl Node {
     /// A childless node with default style and no content.
@@ -176,6 +208,7 @@ impl Node {
             custom_hash: 0,
             motion_key: 0,
             subtree_size: 1,
+            caret: None,
         }
     }
 }
@@ -253,6 +286,9 @@ pub fn hash_subtree(arena: &mut Arena<Node>, idx: usize) -> u64 {
             }
             if n.custom_hash != 0 {
                 h = mix_u64(h, n.custom_hash);
+            }
+            if let Some(c) = &n.caret {
+                h = mix_u64(h, c.hash() | 1);
             }
             let own = mix_u64(h, n.style.hash());
             if n.first_child.is_none() {
@@ -877,6 +913,115 @@ impl SceneCtx<'_> {
         }
     }
 
+    /// Text, selection, IME underline and caret of a `TextInput`. Long
+    /// single-line text is windowed to the box (no clip primitive needed).
+    fn emit_field_text(&mut self, node: &Node, rect: Rect) {
+        use crate::text_edit::{nearest_boundary, FieldGeom};
+        let st = &node.style;
+        let fs = st.font_size;
+        let sys = self.text.system();
+        let measure = |s: &str| sys.map_or_else(|| measure_text_size(s, fs), |t| t.measure(s, fs));
+        let full = self.interner.resolve(node.text);
+        let caret = node.caret;
+        let g = FieldGeom::new(rect, st, full, caret.map(|c| c.cursor as usize), &measure);
+        let w = |s: &str| measure(s).w;
+        let mut out: Vec<DisplayItem> = Vec::new();
+        let mut text_items: Vec<(f32, f32, &str)> = Vec::new();
+        let (sel_color, pre_color) = (Color::rgba(46, 139, 255, 110), st.fg);
+        let (lo, hi) = caret.map_or((0, 0), |c| {
+            (
+                c.cursor.min(c.anchor) as usize,
+                c.cursor.max(c.anchor) as usize,
+            )
+        });
+        let (ps, pe) = caret.map_or((0, 0), |c| {
+            (c.preedit_start as usize, c.preedit_end as usize)
+        });
+        let (left, right) = (g.x, g.x + g.inner_w);
+        let mut ls = 0usize;
+        for (i, line) in full.split('\n').enumerate() {
+            let le = ls + line.len();
+            let y = g.y + i as f32 * g.line_h;
+            // Visible window of this line.
+            let (b0, b1) = if g.multiline || (g.scroll == 0.0 && w(line) <= g.inner_w) {
+                (0, line.len())
+            } else {
+                let b0 = nearest_boundary(line, g.scroll, &measure);
+                let b0 = if w(&line[..b0]) < g.scroll {
+                    line[b0..].chars().next().map_or(b0, |c| b0 + c.len_utf8())
+                } else {
+                    b0
+                };
+                let b1 = nearest_boundary(line, g.scroll + g.inner_w, &measure);
+                let b1 = if w(&line[..b1]) > g.scroll + g.inner_w {
+                    line[..b1].char_indices().next_back().map_or(b0, |(i, _)| i)
+                } else {
+                    b1
+                };
+                (b0, b1.max(b0))
+            };
+            let xat = |b: usize| (g.x + w(&line[..b]) - g.scroll).clamp(left, right);
+            let span = |s: usize, e: usize| {
+                let (s, e) = (s.max(ls).min(le) - ls, e.max(ls).min(le) - ls);
+                (s < e).then(|| (xat(s), xat(e)))
+            };
+            if hi > lo && lo <= le && hi > ls {
+                let (x0, mut x1) =
+                    span(lo, hi).unwrap_or((xat(lo.max(ls) - ls), xat(lo.max(ls) - ls)));
+                if hi > le {
+                    x1 += fs * 0.3; // the selected newline
+                }
+                out.push(DisplayItem::Rect {
+                    rect: Rect::new(x0, y, x1 - x0, g.line_h),
+                    color: sel_color,
+                    radius: 0.0,
+                    border: None,
+                });
+            }
+            if let Some((x0, x1)) = span(ps, pe) {
+                out.push(DisplayItem::Rect {
+                    rect: Rect::new(x0, y + g.line_h - 2.0, x1 - x0, 1.0),
+                    color: pre_color,
+                    radius: 0.0,
+                    border: None,
+                });
+            }
+            if b1 > b0 {
+                text_items.push((g.x + w(&line[..b0]) - g.scroll, y, &line[b0..b1]));
+            }
+            ls = le + 1;
+        }
+        let single_whole =
+            !g.multiline && text_items.len() == 1 && text_items[0].2.len() == full.len();
+        let caret_rect = caret.map(|c| g.caret_rect(full, c.cursor as usize, &measure));
+        let items: Vec<(f32, f32, String)> = text_items
+            .into_iter()
+            .map(|(x, y, t)| (x, y, t.to_owned()))
+            .collect();
+        self.items.extend(out);
+        for (x, y, t) in items {
+            let id = if single_whole {
+                node.text
+            } else {
+                self.interner.get_or_intern(&t)
+            };
+            self.items.push(DisplayItem::Text(TextItem {
+                origin: Point::new(x, y),
+                text: id,
+                size: fs,
+                color: st.fg,
+            }));
+        }
+        if let Some(r) = caret_rect {
+            self.items.push(DisplayItem::Rect {
+                rect: r,
+                color: st.fg,
+                radius: 0.0,
+                border: None,
+            });
+        }
+    }
+
     fn emit_node(&mut self, node: &Node, rect: Rect) {
         let (st, r, hex) = (&node.style, Rect::new, Color::from_hex);
         let ri = |rect, color, radius, border| DisplayItem::Rect {
@@ -900,6 +1045,40 @@ impl SceneCtx<'_> {
                 }
             }
             Kind::Label => {
+                if let Some(c) = node.caret {
+                    // A one-line label of `Ui::text_view`: selection behind,
+                    // caret in front of the text.
+                    let (fs, x0, y0) = (
+                        st.font_size,
+                        rect.x + st.padding.left,
+                        rect.y + st.padding.top,
+                    );
+                    let line = self.interner.resolve(node.text);
+                    let w = |b: usize| {
+                        let b = line.floor_char_boundary(b);
+                        self.text.measure_any(&line[..b], fs)
+                    };
+                    let (lo, hi) = (
+                        c.cursor.min(c.anchor) as usize,
+                        c.cursor.max(c.anchor) as usize,
+                    );
+                    let (xl, xc) = (x0 + w(lo), x0 + w(c.cursor as usize));
+                    let xh = x0 + w(hi) + if c.select_eol { fs * 0.4 } else { 0.0 };
+                    let caret_rect = (!c.hide_caret).then(|| r(xc, y0, 1.5, fs * 1.25));
+                    if xh > xl {
+                        self.items.push(ri(
+                            r(xl, y0, xh - xl, fs * 1.25),
+                            Color::rgba(46, 139, 255, 110),
+                            0.0,
+                            None,
+                        ));
+                    }
+                    self.items.push(ti(x0, y0, node.text));
+                    if let Some(cr) = caret_rect {
+                        self.items.push(ri(cr, st.fg, 0.0, None));
+                    }
+                    return;
+                }
                 let max_w = (rect.w - st.padding.horizontal()).max(0.0);
                 let sw = self
                     .text
@@ -939,30 +1118,18 @@ impl SceneCtx<'_> {
                 ));
             }
             Kind::TextInput => {
+                let border = if node.caret.is_some() {
+                    hex(0x2e8bff)
+                } else {
+                    st.border.unwrap_or(hex(0x55555f))
+                };
                 self.items.push(ri(
                     rect,
                     st.bg.unwrap_or(hex(0x1b1b22)),
                     st.radius.max(4.0),
-                    st.border.or(Some(hex(0x55555f))),
+                    Some(border),
                 ));
-                let x = rect.x + st.padding.left.max(8.0);
-                if self.interner.resolve(node.text).contains('\n') {
-                    let (full, y0) = (
-                        self.interner.resolve(node.text).to_owned(),
-                        rect.y + st.padding.top.max(6.0),
-                    );
-                    for (i, line) in full.split('\n').enumerate() {
-                        let id = self.interner.get_or_intern(line);
-                        self.items
-                            .push(ti(x, y0 + i as f32 * st.font_size * 1.25, id));
-                    }
-                } else {
-                    let ts = self
-                        .text
-                        .measure_size(self.interner, node.text, st.font_size);
-                    self.items
-                        .push(ti(x, rect.y + (rect.h - ts.h) / 2.0, node.text));
-                }
+                self.emit_field_text(node, rect);
             }
             Kind::Checkbox => {
                 let b = r(rect.x, rect.y + (rect.h - 18.0) / 2.0, 18.0, 18.0);
