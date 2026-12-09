@@ -195,17 +195,12 @@ struct Widgets {
     volume: f64,
     name: String,
 }
-#[derive(Clone)]
-#[allow(dead_code)]
-enum WMsg {
-    None,
-}
 struct WidgetApp;
 impl Program for WidgetApp {
     type Model = Widgets;
-    type Msg = WMsg;
-    fn update(_m: &mut Widgets, _msg: WMsg) {}
-    fn view(m: &mut Widgets, ui: &mut Ui<'_, WMsg>) {
+    type Msg = ();
+    fn update(_m: &mut Widgets, _msg: ()) {}
+    fn view(m: &mut Widgets, ui: &mut Ui<'_, ()>) {
         ui.column(
             Style::default().padding_all(12.0).gap(10.0).grow(1.0),
             |ui| {
@@ -301,17 +296,12 @@ fn widgets_checkbox_slider_textinput() {
 // ------------------------------------------------------------- layout via app
 
 struct LayoutApp;
-#[derive(Clone)]
-#[allow(dead_code)]
-enum LMsg {
-    None,
-}
 struct LModel;
 impl Program for LayoutApp {
     type Model = LModel;
-    type Msg = LMsg;
-    fn update(_m: &mut LModel, _msg: LMsg) {}
-    fn view(_m: &mut LModel, ui: &mut Ui<'_, LMsg>) {
+    type Msg = ();
+    fn update(_m: &mut LModel, _msg: ()) {}
+    fn view(_m: &mut LModel, ui: &mut Ui<'_, ()>) {
         ui.row(
             Style::default().gap(10.0).size(300.0, 50.0).grow(1.0),
             |ui| {
@@ -348,17 +338,12 @@ fn row_grow_layout_through_app() {
 // ------------------------------------------------------------- grid layout
 
 struct GridApp;
-#[derive(Clone)]
-#[allow(dead_code)]
-enum GridMsg {
-    None,
-}
 struct GridModel;
 impl Program for GridApp {
     type Model = GridModel;
-    type Msg = GridMsg;
-    fn update(_m: &mut GridModel, _msg: GridMsg) {}
-    fn view(_m: &mut GridModel, ui: &mut Ui<'_, GridMsg>) {
+    type Msg = ();
+    fn update(_m: &mut GridModel, _msg: ()) {}
+    fn view(_m: &mut GridModel, ui: &mut Ui<'_, ()>) {
         ui.grid(2, Style::default().gap(10.0).width(210.0), |ui| {
             for _ in 0..3 {
                 ui.spacer(Style::default().height(20.0));
@@ -407,17 +392,12 @@ fn grid_layout_places_cells_row_major() {
 struct AreaModel {
     buf: String,
 }
-#[derive(Clone)]
-#[allow(dead_code)]
-enum AreaMsg {
-    None,
-}
 struct AreaApp;
 impl Program for AreaApp {
     type Model = AreaModel;
-    type Msg = AreaMsg;
-    fn update(_m: &mut AreaModel, _msg: AreaMsg) {}
-    fn view(m: &mut AreaModel, ui: &mut Ui<'_, AreaMsg>) {
+    type Msg = ();
+    fn update(_m: &mut AreaModel, _msg: ()) {}
+    fn view(m: &mut AreaModel, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().grow(1.0), |ui| {
             ui.text_area(&mut m.buf, "type…", Style::default().height(80.0));
         });
@@ -456,17 +436,12 @@ struct BindModel {
     vol: Signal<f64>,
     on: Signal<bool>,
 }
-#[derive(Clone)]
-#[allow(dead_code)]
-enum BindMsg {
-    None,
-}
 struct BindApp;
 impl Program for BindApp {
     type Model = BindModel;
-    type Msg = BindMsg;
-    fn update(_m: &mut BindModel, _msg: BindMsg) {}
-    fn view(m: &mut BindModel, ui: &mut Ui<'_, BindMsg>) {
+    type Msg = ();
+    fn update(_m: &mut BindModel, _msg: ()) {}
+    fn view(m: &mut BindModel, ui: &mut Ui<'_, ()>) {
         // NOTE: view never reads the signals with get() — bindings mutate
         // the retained nodes in place after the view.
         ui.column(Style::default().grow(1.0).gap(4.0), |ui| {
@@ -519,17 +494,12 @@ fn motion_spring_interpolates_rect_between_frames() {
     struct M {
         wide: bool,
     }
-    #[derive(Clone)]
-    #[allow(dead_code)]
-    enum MsgM {
-        None,
-    }
     struct AM;
     impl Program for AM {
         type Model = M;
-        type Msg = MsgM;
-        fn update(_m: &mut M, _msg: MsgM) {}
-        fn view(m: &mut M, ui: &mut Ui<'_, MsgM>) {
+        type Msg = ();
+        fn update(_m: &mut M, _msg: ()) {}
+        fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
             ui.column(Style::default().grow(1.0), |ui| {
                 ui.motion(1, Spring::critically_damped(0.0, 0.0, 6.0));
                 ui.spacer(
@@ -594,17 +564,12 @@ fn context_and_derived_label_and_request_repaint() {
     struct M {
         count: Signal<i32>,
     }
-    #[derive(Clone)]
-    #[allow(dead_code)]
-    enum MsgC {
-        None,
-    }
     struct AC;
     impl Program for AC {
         type Model = M;
-        type Msg = MsgC;
-        fn update(_m: &mut M, _msg: MsgC) {}
-        fn view(m: &mut M, ui: &mut Ui<'_, MsgC>) {
+        type Msg = ();
+        fn update(_m: &mut M, _msg: ()) {}
+        fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
             let accent = ui.context::<Theme>().map(|t| t.accent).unwrap_or(0);
             let count = m.count.clone();
             ui.column(Style::default().grow(1.0), |ui| {
@@ -661,17 +626,12 @@ fn wrapped_label_height_and_lines() {
     struct M {
         t: Signal<String>,
     }
-    #[derive(Clone)]
-    #[allow(dead_code)]
-    enum Msg3 {
-        None,
-    }
     struct A3;
     impl Program for A3 {
         type Model = M;
-        type Msg = Msg3;
-        fn update(_m: &mut M, _msg: Msg3) {}
-        fn view(m: &mut M, ui: &mut Ui<'_, Msg3>) {
+        type Msg = ();
+        fn update(_m: &mut M, _msg: ()) {}
+        fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
             let t = m.t.get();
             ui.column(Style::default().grow(1.0).width(120.0), |ui| {
                 ui.label(&t);
@@ -709,17 +669,12 @@ fn text_editor_cursor_ime_and_keys() {
     struct M {
         ed: TextEditor,
     }
-    #[derive(Clone)]
-    #[allow(dead_code)]
-    enum Msg4 {
-        None,
-    }
     struct A4;
     impl Program for A4 {
         type Model = M;
-        type Msg = Msg4;
-        fn update(_m: &mut M, _msg: Msg4) {}
-        fn view(m: &mut M, ui: &mut Ui<'_, Msg4>) {
+        type Msg = ();
+        fn update(_m: &mut M, _msg: ()) {}
+        fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
             ui.column(Style::default().grow(1.0), |ui| {
                 ui.text_editor(&mut m.ed, "type", Style::default().height(60.0));
             });
@@ -914,17 +869,12 @@ fn focus_routes_editing_and_tab_cycles() {
         a: String,
         b: String,
     }
-    #[derive(Clone)]
-    #[allow(dead_code)]
-    enum Msg5 {
-        None,
-    }
     struct A5;
     impl Program for A5 {
         type Model = M;
-        type Msg = Msg5;
-        fn update(_m: &mut M, _msg: Msg5) {}
-        fn view(m: &mut M, ui: &mut Ui<'_, Msg5>) {
+        type Msg = ();
+        fn update(_m: &mut M, _msg: ()) {}
+        fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
             ui.column(Style::default().grow(1.0).gap(4.0), |ui| {
                 ui.text_input(&mut m.a, "A", Style::default());
                 ui.text_input(&mut m.b, "B", Style::default());
@@ -985,17 +935,12 @@ fn memo_skips_rebuilding_unchanged_subtree() {
         inputs: u64,
         builds: u32,
     }
-    #[derive(Clone)]
-    #[allow(dead_code)]
-    enum Msg6 {
-        None,
-    }
     struct A6;
     impl Program for A6 {
         type Model = M;
-        type Msg = Msg6;
-        fn update(_m: &mut M, _msg: Msg6) {}
-        fn view(m: &mut M, ui: &mut Ui<'_, Msg6>) {
+        type Msg = ();
+        fn update(_m: &mut M, _msg: ()) {}
+        fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
             let mut builds = 0u32;
             let inputs = m.inputs;
             ui.column(Style::default().grow(1.0), |ui| {
@@ -1133,17 +1078,12 @@ fn accesskit_tree_update_has_root_and_nodes() {
     struct M {
         n: i32,
     }
-    #[derive(Clone)]
-    #[allow(dead_code)]
-    enum Msg8 {
-        None,
-    }
     struct A8;
     impl Program for A8 {
         type Model = M;
-        type Msg = Msg8;
-        fn update(_m: &mut M, _msg: Msg8) {}
-        fn view(m: &mut M, ui: &mut Ui<'_, Msg8>) {
+        type Msg = ();
+        fn update(_m: &mut M, _msg: ()) {}
+        fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
             ui.column(Style::default().grow(1.0), |ui| {
                 ui.label(&format!("count: {}", m.n));
                 ui.button("go");
@@ -1173,17 +1113,12 @@ fn executor_tasks_step_each_frame_and_drive_signals() {
     struct M {
         n: Signal<i32>,
     }
-    #[derive(Clone)]
-    #[allow(dead_code)]
-    enum MsgE {
-        None,
-    }
     struct AE;
     impl Program for AE {
         type Model = M;
-        type Msg = MsgE;
-        fn update(_m: &mut M, _msg: MsgE) {}
-        fn view(m: &mut M, ui: &mut Ui<'_, MsgE>) {
+        type Msg = ();
+        fn update(_m: &mut M, _msg: ()) {}
+        fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
             let n = m.n.get();
             ui.label(&format!("n={n}"));
         }
@@ -1215,17 +1150,12 @@ fn executor_tasks_step_each_frame_and_drive_signals() {
 struct VList {
     scroll: f32,
 }
-#[derive(Clone)]
-#[allow(dead_code)]
-enum VMsg {
-    None,
-}
 struct VListApp;
 impl Program for VListApp {
     type Model = VList;
-    type Msg = VMsg;
-    fn update(_m: &mut VList, _msg: VMsg) {}
-    fn view(m: &mut VList, ui: &mut Ui<'_, VMsg>) {
+    type Msg = ();
+    fn update(_m: &mut VList, _msg: ()) {}
+    fn view(m: &mut VList, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().grow(1.0), |ui| {
             ui.virtual_list(100_000, 20.0, m.scroll, 200.0, |ui, i| {
                 ui.label_styled(&format!("row {i}"), Style::default().height(20.0));
@@ -1283,17 +1213,12 @@ struct DialModel {
     on: bool,
     outside: std::rc::Rc<std::cell::Cell<bool>>,
 }
-#[derive(Clone)]
-#[allow(dead_code)]
-enum DialMsg {
-    None,
-}
 struct DialApp;
 impl Program for DialApp {
     type Model = DialModel;
-    type Msg = DialMsg;
-    fn update(_m: &mut DialModel, _msg: DialMsg) {}
-    fn view(m: &mut DialModel, ui: &mut Ui<'_, DialMsg>) {
+    type Msg = ();
+    fn update(_m: &mut DialModel, _msg: ()) {}
+    fn view(m: &mut DialModel, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().grow(1.0).gap(6.0), |ui| {
             ui.label(if m.on { "dial on" } else { "dial off" });
             let handled = ui.custom(
@@ -1446,17 +1371,12 @@ struct IdModel {
     banner: bool,
     name: String,
 }
-#[derive(Clone)]
-#[allow(dead_code)]
-enum IdMsg {
-    None,
-}
 struct IdApp;
 impl Program for IdApp {
     type Model = IdModel;
-    type Msg = IdMsg;
-    fn update(_m: &mut IdModel, _msg: IdMsg) {}
-    fn view(m: &mut IdModel, ui: &mut Ui<'_, IdMsg>) {
+    type Msg = ();
+    fn update(_m: &mut IdModel, _msg: ()) {}
+    fn view(m: &mut IdModel, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().grow(1.0).gap(4.0), |ui| {
             if m.banner {
                 ui.label("banner");
@@ -1524,17 +1444,12 @@ fn keyed_widget_identity_survives_sibling_insertion() {
     struct M {
         shift: bool,
     }
-    #[derive(Clone)]
-    #[allow(dead_code)]
-    enum Msg2 {
-        None,
-    }
     struct A2;
     impl Program for A2 {
         type Model = M;
-        type Msg = Msg2;
-        fn update(_m: &mut M, _msg: Msg2) {}
-        fn view(m: &mut M, ui: &mut Ui<'_, Msg2>) {
+        type Msg = ();
+        fn update(_m: &mut M, _msg: ()) {}
+        fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
             ui.column(Style::default().grow(1.0), |ui| {
                 if m.shift {
                     ui.label("inserted");
@@ -1561,17 +1476,12 @@ fn keyed_widget_identity_survives_sibling_insertion() {
 struct GrowModel {
     long: Signal<bool>,
 }
-#[derive(Clone)]
-#[allow(dead_code)]
-enum GrowMsg {
-    None,
-}
 struct GrowApp;
 impl Program for GrowApp {
     type Model = GrowModel;
-    type Msg = GrowMsg;
-    fn update(_m: &mut GrowModel, _msg: GrowMsg) {}
-    fn view(m: &mut GrowModel, ui: &mut Ui<'_, GrowMsg>) {
+    type Msg = ();
+    fn update(_m: &mut GrowModel, _msg: ()) {}
+    fn view(m: &mut GrowModel, ui: &mut Ui<'_, ()>) {
         let long = m.long.get();
         ui.column(Style::default().grow(1.0), |ui| {
             // Height-driven growth (font size): the leaf's rect expands
