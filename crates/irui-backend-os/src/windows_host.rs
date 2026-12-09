@@ -27,7 +27,9 @@
 //!     .unwrap();
 //! ```
 
-use crate::{relative_rect, validate_menu, ControlEvents, NativeHost, Projector, MAX_PENDING};
+use crate::{
+    relative_rect, validate_menu, ControlEvents, HostError, NativeHost, Projector, MAX_PENDING,
+};
 use irui_core::core::{Color, FastMap, NodeId, Size};
 use irui_core::tree::{Kind, NodeSnapshot};
 use irui_frontends::ui::{AccessValue, App, FrameInput, Program, PLACEHOLDER_FG};
@@ -253,7 +255,8 @@ pub struct Win32Host {
 
 impl Win32Host {
     /// Creates and shows a top-level window of `width` × `height` to host native controls.
-    pub fn new(title: &str, width: u32, height: u32) -> Result<Self, String> {
+    pub fn new(title: &str, width: u32, height: u32) -> Result<Self, HostError> {
+        enable_dpi_awareness();
         register_class_once();
         let (class, name) = (wide(CLASS_NAME), wide(title));
         // SAFETY: NUL-terminated UTF-16 buffers outlive CreateWindowExW; class registered above.
@@ -272,8 +275,7 @@ impl Win32Host {
                 None,
                 None,
             )
-        }
-        .map_err(|e| format!("create root window: {e}"))?;
+        }?;
         // SAFETY: `root` was just created and is owned by this host.
         unsafe {
             let _ = ShowWindow(root, SW_SHOW);
@@ -451,31 +453,29 @@ impl Win32Host {
     /// Install one native menu group. The labels must be nonempty and NUL-free,
     /// and the 1–64 command IDs must be distinct and nonzero. Call before laying
     /// out controls: the menu changes the client area. Replacement is not supported.
-    pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
+    pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), HostError> {
         if self.with_input(|i| Some(!i.menu_installed)) != Some(true)
             // SAFETY: The host owns root and GetMenu only reads its menu handle.
             || !unsafe { GetMenu(self.root) }.is_invalid()
         {
-            return Err("a menu is already installed or the host is unavailable".into());
+            return Err(HostError::MenuAlreadyInstalled);
         }
         validate_menu(title, commands)?;
         // SAFETY: UnattachedMenu owns handles until Win32 takes ownership via AppendMenuW/SetMenu.
-        let bar = UnattachedMenu(unsafe { CreateMenu() }.map_err(|e| e.to_string())?);
+        let bar = UnattachedMenu(unsafe { CreateMenu() }?);
         // SAFETY: CreatePopupMenu takes no arguments and the guard owns the new handle.
-        let popup = UnattachedMenu(unsafe { CreatePopupMenu() }.map_err(|e| e.to_string())?);
+        let popup = UnattachedMenu(unsafe { CreatePopupMenu() }?);
         for &(id, label) in commands {
             let w = wide(label);
             // SAFETY: The guard owns popup and w is NUL-terminated for the duration of the call.
-            unsafe { AppendMenuW(popup.0, MF_STRING, usize::from(id), PCWSTR(w.as_ptr())) }
-                .map_err(|e| e.to_string())?;
+            unsafe { AppendMenuW(popup.0, MF_STRING, usize::from(id), PCWSTR(w.as_ptr())) }?;
         }
         let wt = wide(title);
         // SAFETY: Both menus are live and wt is NUL-terminated. On success, bar owns popup.
-        unsafe { AppendMenuW(bar.0, MF_POPUP, popup.0 .0 as usize, PCWSTR(wt.as_ptr())) }
-            .map_err(|e| e.to_string())?;
+        unsafe { AppendMenuW(bar.0, MF_POPUP, popup.0 .0 as usize, PCWSTR(wt.as_ptr())) }?;
         core::mem::forget(popup);
         // SAFETY: root is owned by the host and bar is live. On success, root owns bar.
-        unsafe { SetMenu(self.root, Some(bar.0)) }.map_err(|e| e.to_string())?;
+        unsafe { SetMenu(self.root, Some(bar.0)) }?;
         core::mem::forget(bar);
         self.with_input(|i| {
             i.menu_installed = true;
@@ -490,10 +490,10 @@ impl Win32Host {
     /// snapshot and again when the app changes the value. Echoing the current
     /// value leaves the native caret and selection alone; a different value
     /// replaces the contents and any pending edit for this control.
-    pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
-        let hwnd = self.hwnd_of(id).ok_or("unknown node")?;
+    pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), HostError> {
+        let hwnd = self.hwnd_of(id).ok_or(HostError::UnknownNode(id))?;
         if value.contains('\0') {
-            return Err("native EDIT values cannot contain NUL".into());
+            return Err(HostError::NulInText);
         }
         let key = hwnd.0 as usize;
         let same = read_edit(hwnd).as_deref() == Some(value);
@@ -505,7 +505,7 @@ impl Win32Host {
                 }
                 Some(was)
             })
-            .ok_or("node is not a text input")?;
+            .ok_or(HostError::NotTextInput(id))?;
         if same {
             return Ok(());
         }
@@ -520,7 +520,7 @@ impl Win32Host {
             }
             Some(())
         });
-        res.map_err(|e| e.to_string())
+        res.map_err(HostError::from)
     }
 
     /// Drain the latest native value for one changed bound EDIT control.
@@ -720,8 +720,7 @@ pub struct Win32App<P: Program> {
 impl<P: Program> Win32App<P> {
     /// Open a window titled `title` whose client area is `size` logical
     /// pixels, run the first frame and project it.
-    pub fn new(model: P::Model, title: &str, size: Size) -> Result<Self, String> {
-        enable_dpi_awareness();
+    pub fn new(model: P::Model, title: &str, size: Size) -> Result<Self, HostError> {
         let mut host = Win32Host::new(title, size.w as u32, size.h as u32)?;
         // SAFETY: the host owns `root`.
         host.set_dpi(unsafe { GetDpiForWindow(host.root) });
@@ -761,7 +760,7 @@ impl<P: Program> Win32App<P> {
     }
 
     /// Run until the window is closed.
-    pub fn run(mut self) -> Result<(), String> {
+    pub fn run(mut self) -> Result<(), HostError> {
         while self.pump(true) {}
         Ok(())
     }
@@ -882,7 +881,7 @@ impl<P: Program> Win32App<P> {
 
 /// Run `P` in a native Win32 window until it is closed. `size` is the
 /// client area in logical pixels; the window follows the monitor's DPI.
-pub fn run<P: Program>(model: P::Model, title: &str, size: Size) -> Result<(), String> {
+pub fn run<P: Program>(model: P::Model, title: &str, size: Size) -> Result<(), HostError> {
     Win32App::<P>::new(model, title, size)?.run()
 }
 
@@ -910,7 +909,7 @@ mod tests {
                 Task::none()
             }
             fn view(c: &mut bool, ui: &mut Ui<'_, ()>) {
-                ui.checkbox("Remember", c);
+                ui.checkbox(c, "Remember");
             }
         }
         let mut app = TestHarness::<BoolForm>::new(false, Size::new(320.0, 200.0));

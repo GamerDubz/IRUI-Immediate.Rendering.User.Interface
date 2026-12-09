@@ -12,7 +12,7 @@
 //! commit, and there is no menu-bar surface to project menus onto.
 //! CI type-checks this module for iOS (`cargo check --target aarch64-apple-ios`).
 
-use crate::{relative_rect, ControlEvents, NativeHost};
+use crate::{relative_rect, ControlEvents, HostError, NativeHost};
 use irui_core::core::{FastMap, NodeId};
 use irui_core::tree::{Kind, NodeSnapshot};
 use objc2::rc::Retained;
@@ -144,11 +144,11 @@ impl UIKitHost {
     /// text. Call after the first snapshot and again when the app changes
     /// the value. Echoing the current value leaves caret and selection
     /// alone; a different value replaces the contents.
-    pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
-        let view = self.map.get(&id).ok_or("unknown node")?;
+    pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), HostError> {
+        let view = self.map.get(&id).ok_or(HostError::UnknownNode(id))?;
         let key = key_of(view);
         if !self.state(|s| s.edits.contains_key(&key)) {
-            return Err("node is not a text input".into());
+            return Err(HostError::NotTextInput(id));
         }
         let f = as_ctrl::<UITextField>(view);
         if field_text(&f) != value {

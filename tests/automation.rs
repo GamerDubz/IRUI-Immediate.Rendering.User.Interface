@@ -3,7 +3,7 @@
 #![cfg(feature = "mcp")]
 
 use irui::automation::{self, Automation};
-use irui::{App, FrameInput, Program, Size, Style, Ui};
+use irui::{App, Button, FrameInput, Program, Size, Style, Ui};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -37,10 +37,10 @@ impl Program for Form {
     fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(12.0).gap(8.0), |ui| {
             ui.label(&format!("count: {}", m.count));
-            ui.button_msg("Add one", Msg::Inc);
+            ui.add(Button::new("Add one").on_press(Msg::Inc));
             ui.text_input(&mut m.name, "Your name", Style::default().width(240.0));
             ui.label(&format!("hello, {}", m.name));
-            ui.checkbox("I agree", &mut m.agree);
+            ui.checkbox(&mut m.agree, "I agree");
             ui.label(if m.agree { "agreed" } else { "not agreed" });
         });
     }

@@ -33,9 +33,9 @@ impl Program for CounterApp {
                 );
                 ui.label(&format!("count: {m}"));
                 ui.row(Style::default().gap(8.0), |ui| {
-                    ui.button_msg("-", Msg::Dec);
-                    ui.button_msg("+", Msg::Inc);
-                    ui.button_msg("reset", Msg::Reset);
+                    ui.add(Button::new("-").on_press(Msg::Dec));
+                    ui.add(Button::new("+").on_press(Msg::Inc));
+                    ui.add(Button::new("reset").on_press(Msg::Reset));
                 });
                 ui.label("Ui -> Msg -> update -> view -> diff -> damage");
             },

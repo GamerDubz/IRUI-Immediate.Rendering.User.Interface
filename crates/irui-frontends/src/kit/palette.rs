@@ -30,6 +30,7 @@
 //! ```
 
 use crate::ui::Ui;
+use crate::widget::Button;
 use irui_core::core::{fnv1a, KeyAction};
 use irui_core::fuzzy::{fuzzy_filter, FuzzyMatch};
 use irui_core::geom::{Color, Edges, Style};
@@ -223,7 +224,10 @@ impl CommandPalette {
                         Color::from_hex(0x1f1f29)
                     };
                     ui.key(*i as u64);
-                    if ui.button_styled(items[*i].as_ref(), Style::default().bg(bg)) {
+                    if ui
+                        .add(Button::new(items[*i].as_ref()).style(Style::default().bg(bg)))
+                        .clicked()
+                    {
                         chosen = Some(*i);
                     }
                 }

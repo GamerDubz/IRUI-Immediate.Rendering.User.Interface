@@ -35,7 +35,7 @@
 //!     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
 //!         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
 //!             ui.label(&format!("count: {}", m.count));
-//!             ui.button_msg("+", Msg::Inc);
+//!             ui.add(Button::new("+").on_press(Msg::Inc));
 //!         });
 //!     }
 //! }
@@ -93,6 +93,8 @@ pub use irui_backend_os::windows_host;
 /// (feature `win32`, Windows only). `size` is in logical pixels.
 #[cfg(all(feature = "win32", target_os = "windows"))]
 pub use irui_backend_os::windows_host::run as run_native;
+#[cfg(all(feature = "win32", target_os = "windows"))]
+pub use irui_backend_os::HostError;
 
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
@@ -122,7 +124,10 @@ pub mod prelude;
 pub use irui_core::{anim, core, executor, fuzzy, geom, history, i18n, text_doc, text_edit, theme};
 #[cfg(feature = "automation")]
 pub use irui_frontends::automation;
-pub use irui_frontends::{effect, extend, kit, snapshot, ui};
+pub use irui_frontends::{effect, extend, kit, snapshot, ui, widget};
+
+pub mod application;
+pub use application::application;
 
 /// Scene types and devices from `irui-core`, plus the terminal device.
 pub mod render {
@@ -170,7 +175,7 @@ pub use irui_backend_cpu::tiny_skia_backend::TinySkiaDevice;
 #[cfg(feature = "vello-cpu")]
 pub use irui_backend_cpu::vello_backend::VelloCpuDevice;
 #[cfg(feature = "vello")]
-pub use irui_backend_gpu::vello_gpu_backend::VelloDevice;
+pub use irui_backend_gpu::vello_gpu_backend::{vello_wgpu, VelloDevice};
 #[cfg(feature = "tui")]
 pub use irui_backend_tui::run_tui;
 pub use irui_backend_tui::TerminalDevice;
@@ -209,6 +214,7 @@ pub use irui_frontends::ui::{
     AccessValue, App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program,
     ScrollController, Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES, ROOT_ID,
 };
+pub use irui_frontends::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text::ParleyTextSystem;
 #[cfg(feature = "rope")]

@@ -296,6 +296,115 @@ impl Color {
     }
 }
 
+// Conversions and defaults that egui (`Pos2`, `Vec2`, `Color32`, `Margin`)
+// and Iced (`Point`, `Size`, `Color`, `Padding`) users expect, so values can
+// be written as tuples or arrays wherever `Into<_>` is accepted.
+
+impl Default for Point {
+    /// The origin, like [`Point::ZERO`].
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+impl Default for Size {
+    /// Zero by zero, like [`Size::ZERO`].
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+impl Default for Rect {
+    /// The empty rectangle at the origin, like [`Rect::EMPTY`].
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+impl From<(f32, f32)> for Point {
+    fn from((x, y): (f32, f32)) -> Self {
+        Self { x, y }
+    }
+}
+impl From<[f32; 2]> for Point {
+    fn from([x, y]: [f32; 2]) -> Self {
+        Self { x, y }
+    }
+}
+impl From<Point> for (f32, f32) {
+    fn from(p: Point) -> Self {
+        (p.x, p.y)
+    }
+}
+impl From<Point> for [f32; 2] {
+    fn from(p: Point) -> Self {
+        [p.x, p.y]
+    }
+}
+impl From<(f32, f32)> for Size {
+    fn from((w, h): (f32, f32)) -> Self {
+        Self { w, h }
+    }
+}
+impl From<[f32; 2]> for Size {
+    fn from([w, h]: [f32; 2]) -> Self {
+        Self { w, h }
+    }
+}
+impl From<Size> for (f32, f32) {
+    fn from(s: Size) -> Self {
+        (s.w, s.h)
+    }
+}
+impl From<Size> for [f32; 2] {
+    fn from(s: Size) -> Self {
+        [s.w, s.h]
+    }
+}
+impl From<f32> for Edges {
+    /// The same length on every side, like [`Edges::all`].
+    fn from(v: f32) -> Self {
+        Self::all(v)
+    }
+}
+impl From<[f32; 2]> for Edges {
+    /// `[horizontal, vertical]`, like [`Edges::symmetric`].
+    fn from([h, v]: [f32; 2]) -> Self {
+        Self::symmetric(h, v)
+    }
+}
+impl From<[f32; 4]> for Edges {
+    /// `[top, right, bottom, left]`, the CSS order.
+    fn from([top, right, bottom, left]: [f32; 4]) -> Self {
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+}
+impl From<[u8; 3]> for Color {
+    /// Opaque `[r, g, b]`.
+    fn from([r, g, b]: [u8; 3]) -> Self {
+        Self::rgb(r, g, b)
+    }
+}
+impl From<[u8; 4]> for Color {
+    /// `[r, g, b, a]` with straight alpha.
+    fn from([r, g, b, a]: [u8; 4]) -> Self {
+        Self::rgba(r, g, b, a)
+    }
+}
+impl From<(u8, u8, u8)> for Color {
+    /// Opaque `(r, g, b)`.
+    fn from((r, g, b): (u8, u8, u8)) -> Self {
+        Self::rgb(r, g, b)
+    }
+}
+impl From<Color> for [u8; 4] {
+    fn from(c: Color) -> Self {
+        [c.r, c.g, c.b, c.a]
+    }
+}
+
 /// The main axis a container lays its children along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -541,5 +650,20 @@ mod tests {
         let cl = red.with_alpha(0);
         assert_eq!(cl.lerp_oklch(red, 0.5).a, cl.lerp(red, 0.5).a);
         assert_eq!(cl.lerp_oklch(red, 1.0), red);
+    }
+
+    #[test]
+    fn std_conversions() {
+        assert_eq!(Point::from((1.0, 2.0)), Point::new(1.0, 2.0));
+        assert_eq!(Size::from([3.0, 4.0]), Size::new(3.0, 4.0));
+        assert_eq!(<[f32; 2]>::from(Size::new(3.0, 4.0)), [3.0, 4.0]);
+        assert_eq!(Point::default(), Point::ZERO);
+        assert_eq!(Rect::default(), Rect::EMPTY);
+        assert_eq!(Edges::from(4.0), Edges::all(4.0));
+        assert_eq!(Edges::from([8.0, 2.0]), Edges::symmetric(8.0, 2.0));
+        assert_eq!(Edges::from([1.0, 2.0, 3.0, 4.0]).left, 4.0);
+        assert_eq!(Color::from([1, 2, 3]), Color::rgb(1, 2, 3));
+        assert_eq!(Color::from((1, 2, 3)), Color::rgb(1, 2, 3));
+        assert_eq!(<[u8; 4]>::from(Color::rgba(1, 2, 3, 4)), [1, 2, 3, 4]);
     }
 }
