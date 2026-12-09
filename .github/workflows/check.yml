@@ -76,6 +76,17 @@ jobs:
         env:
           RUSTDOCFLAGS: --cfg docsrs -D warnings
 
+  dependencies:
+    name: Dependency advisories, licenses and sources (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: cargo install --locked cargo-deny@0.22.3
+      - run: cargo deny --locked check
+
   appkit-runtime:
     name: AppKit host tests (macOS)
     runs-on: macos-26-intel
