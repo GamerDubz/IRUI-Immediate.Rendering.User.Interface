@@ -514,6 +514,8 @@ fn tools() -> Value {
     json!({"tools": list})
 }
 
+/// Read one message without letting a missing newline grow the buffer.
+/// Drain an oversized record before resuming normal protocol operations.
 fn read_frame(input: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<Option<bool>> {
     frame.clear();
     let mut oversized = false;

@@ -15,6 +15,7 @@ pub(super) struct DynamicAtlas {
     pixels: Vec<u8>,
     entries: FastMap<(char, u32), Slot>,
     shelf: Shelf,
+    /// Min x/y, max x/y of the new masks. One copy per dirty frame.
     dirty: Option<[u32; 4]>,
     pressure: bool,
     #[cfg(test)]
@@ -249,6 +250,8 @@ mod tests {
         assert_eq!(atlas.entries.len(), MAX_ENTRIES);
     }
 
+    /// Atlas evaluation: current single-shelf packer vs etagere
+    /// skyline allocator on identical deterministic glyph demand.
     #[cfg(feature = "etagere")]
     #[test]
     fn etagere_packs_more_glyphs_than_shelf_on_same_demand() {

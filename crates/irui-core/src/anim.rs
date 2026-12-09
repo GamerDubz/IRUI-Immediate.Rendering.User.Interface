@@ -1,17 +1,26 @@
-//! Zero-allocation animation primitives: spring integrator and keyframe tracks.
+//! Zero-allocation animation primitives (Floem transitions/springs, Rosace
+//! easing): a spring integrator and keyframe tracks over `f64`, intended to
+//! be driven by `App::wake_in` at frame rate and read via `Signal`s.
 
 use alloc::vec::Vec;
 
+/// Damped spring toward a target: `a = (target - x) * stiffness - v * damping`.
 #[derive(Debug, Clone, Copy)]
 pub struct Spring {
+    /// Current position.
     pub x: f64,
+    /// Current velocity, in units per second.
     pub v: f64,
+    /// Position the spring pulls toward. Change it to retarget mid-flight.
     pub target: f64,
+    /// Pull per unit of distance from the target. Higher is snappier.
     pub stiffness: f64,
+    /// Drag per unit of velocity. Higher settles with less overshoot.
     pub damping: f64,
 }
 
 impl Spring {
+    /// A spring at rest at `x`, heading for `target`, with a lively default tuning (stiffness 90, damping 14).
     pub fn new(x: f64, target: f64) -> Self {
         Self {
             x,
@@ -21,6 +30,7 @@ impl Spring {
             damping: 14.0,
         }
     }
+    /// A spring that reaches `target` as fast as possible without overshooting. `omega` is its natural frequency in radians per second.
     pub fn critically_damped(x: f64, target: f64, omega: f64) -> Self {
         Self {
             x,
@@ -30,12 +40,19 @@ impl Spring {
             damping: 2.0 * omega,
         }
     }
+    /// Semi-implicit Euler step; returns false when settled (|dx|,|dv| tiny).
     pub fn step(&mut self, dt: f64) -> bool {
         let a = (self.target - self.x) * self.stiffness - self.v * self.damping;
         self.v += a * dt;
         self.x += self.v * dt;
         !self.is_settled()
     }
+    /// Exact closed-form step over `dt` (damped-oscillator solution):
+    /// frame-rate independent and unconditionally stable, unlike
+    /// [`step`](Spring::step) whose Euler integration diverges when a
+    /// frame hitch makes `dt` large. Returns false when settled.
+    /// `stiffness <= 0` falls back to [`step`](Spring::step).
+    /// std-only: exp/cos/sin are libm, like the OKLab conversions.
     #[cfg(feature = "std")]
     pub fn step_exact(&mut self, dt: f64) -> bool {
         if self.stiffness <= 0.0 || dt <= 0.0 {
@@ -69,21 +86,29 @@ impl Spring {
         (self.x, self.v) = (x, v);
         !self.is_settled()
     }
+    /// Whether the spring is close enough to its target, and slow enough, to stop animating.
     pub fn is_settled(&self) -> bool {
         (self.x - self.target).abs() < 1e-4 && self.v.abs() < 1e-3
     }
 }
 
+/// Easing curves that map linear progress `t` in 0..=1 to eased progress.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Easing {
+    /// Constant speed.
     Linear,
+    /// Starts slow and speeds up (quadratic).
     EaseIn,
+    /// Starts fast and slows down (quadratic).
     EaseOut,
+    /// Slow at both ends (quadratic).
     EaseInOut,
+    /// Slow at both ends (cubic `3t² − 2t³`).
     Smoothstep,
 }
 
 impl Easing {
+    /// Eased progress for `t`, clamped to 0..=1 first.
     pub fn apply(&self, t: f64) -> f64 {
         let t = t.clamp(0.0, 1.0);
         match self {
@@ -100,23 +125,29 @@ impl Easing {
     }
 }
 
+/// Keyframed scalar track: `(time_secs, value)` keys, eased between keys.
 #[derive(Debug, Clone)]
 pub struct Keyframes {
+    /// `(time_secs, value)` pairs in ascending time order.
     pub keys: Vec<(f64, f64)>,
+    /// Curve applied between each pair of keys.
     pub easing: Easing,
 }
 
 impl Keyframes {
+    /// A track over `keys` with linear easing.
     pub fn new(keys: Vec<(f64, f64)>) -> Self {
         Self {
             keys,
             easing: Easing::Linear,
         }
     }
+    /// This track with a different easing curve.
     pub fn with_easing(mut self, easing: Easing) -> Self {
         self.easing = easing;
         self
     }
+    /// The value at time `t` seconds. Before the first key it holds the first value; after the last, the last value. An empty track gives 0.
     pub fn value_at(&self, t: f64) -> f64 {
         let Some(&(t0, v0)) = self.keys.first() else {
             return 0.0;

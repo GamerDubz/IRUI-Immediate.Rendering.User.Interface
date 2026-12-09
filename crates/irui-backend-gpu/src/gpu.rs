@@ -1,4 +1,8 @@
-//! wgpu instanced-quad renderer (feature `renderer`).
+//! wgpu instanced-quad renderer (feature `renderer`), usable offscreen or
+//! behind the winit runner (feature `window`). It consumes the same batched
+//! scene as the CPU rasterizer. Rects are SDF-rounded instanced quads (one shared unit
+//! quad + per-instance data, Glacex-style), text samples a glyph atlas
+//! backed by a built-in 5×7 font or an on-demand Unicode coverage cache.
 
 use irui_core::core::*;
 use irui_core::render::*;
@@ -23,6 +27,8 @@ struct Vo{@builtin(position)p:vec4<f32>,@location(0)uv:vec2<f32>,@location(1)col
 @vertex fn vs(v:Vi)->Vo{let p=v.r.xy+v.c*v.r.zw;return Vo(vec4<f32>(p.x/u.vp.x*2.-1.,1.-p.y/u.vp.y*2.,0.,1.),mix(v.uv.xy,v.uv.zw,v.c),v.col,v.r,v.rk,p);}
 @fragment fn fs(f:Vo)->@location(0)vec4<f32>{if f.rk.y>.5{return vec4<f32>(f.col.rgb,f.col.a*textureSample(atlas,samp,f.uv).r);}let h=f.r.zw*.5;let r=min(f.rk.x,min(h.x,h.y));let q=abs(f.fp-(f.r.xy+h))-h+vec2<f32>(r);let a=smoothstep(.5,-.5,length(max(q,vec2<f32>(0.)))+min(max(q.x,q.y),0.)-r);if a<=.001{discard;}return vec4<f32>(f.col.rgb,f.col.a*a);}"#;
 
+/// One instanced quad (Glacex-style): a shared unit-quad vertex buffer plus
+/// per-instance rect/color/uv/radius-kind data, expanded in the shader.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct InstanceData {
@@ -45,6 +51,7 @@ impl InstanceData {
     }
 }
 
+/// Unit quad corners (two triangles), one instance each.
 const QUAD_CORNERS: [[f32; 2]; 6] = [
     [0.0, 0.0],
     [1.0, 0.0],
@@ -59,17 +66,28 @@ const ATLAS_H: u32 = shelf::BITMAP_ATLAS_H;
 /// Coverage and layout metrics of a packed glyph.
 #[derive(Debug, Clone, Copy)]
 pub struct AtlasGlyph {
+    /// Left texture coordinate in the atlas.
     pub u0: f32,
+    /// Top texture coordinate in the atlas.
     pub v0: f32,
+    /// Right texture coordinate in the atlas.
     pub u1: f32,
+    /// Bottom texture coordinate in the atlas.
     pub v1: f32,
+    /// Horizontal offset from the pen position to the bitmap.
     pub left: f32,
+    /// Vertical offset from the baseline to the bitmap's top.
     pub top: f32,
+    /// Bitmap width in pixels.
     pub w: f32,
+    /// Bitmap height in pixels.
     pub h: f32,
+    /// Horizontal advance to the next glyph.
     pub advance: f32,
 }
 
+/// sRGB framebuffers expect linear shader outputs; convert when the target
+/// format is `*UnormSrgb` so stored bytes match the CPU renderer's exactly.
 fn c4_lin(c: Color, lin: bool) -> [f32; 4] {
     let f = |v: u8| {
         let s = v as f32 / 255.0;
@@ -479,6 +497,7 @@ fn bgl(binding: u32, visibility: wgpu::ShaderStages, ty: BindingType) -> BindGro
     }
 }
 
+/// wgpu renderer for the batched scene: rounded rectangles as instanced quads, text from a glyph atlas. Draws to a window surface or an offscreen texture.
 pub struct WgpuRenderer {
     device: Device,
     queue: Queue,
@@ -494,8 +513,10 @@ pub struct WgpuRenderer {
     surface: Option<Surface<'static>>,
     config: Option<SurfaceConfiguration>,
     offscreen: Option<Texture>,
+    /// Name of the GPU adapter in use.
     pub adapter_name: String,
     linearize: bool,
+    /// Frames submitted so far.
     pub frames_presented: u64,
     query_set: Option<wgpu::QuerySet>,
     query_buf: Option<Buffer>,
@@ -698,6 +719,10 @@ impl WgpuRenderer {
         }
     }
 
+    /// Rasterize visible characters on demand at their draw size, keeping a
+    /// bounded coverage atlas. Missing glyphs, oversized masks, and glyphs
+    /// that don't fit in a single frame use the built-in fallback.
+    /// Share the app's text system to match its per-character font metrics.
     #[cfg(feature = "shaped-text")]
     pub fn set_dynamic_text_system(&mut self, sys: std::rc::Rc<dyn TextSystem>) {
         let atlas = glyph_atlas::DynamicAtlas::new(&self.device, &self.queue, sys);
@@ -718,6 +743,8 @@ impl WgpuRenderer {
         self.dynamic = Some(atlas);
     }
 
+    /// Replace the bitmap atlas with glyphs rasterized by a shaping backend
+    /// (ASCII printable, 32px raster scaled per draw). Returns glyphs installed.
     pub fn set_text_system(&mut self, sys: &dyn TextSystem) -> usize {
         const CELL: [u32; 2] = [40, 48];
         const COLS: u32 = 16;
@@ -763,6 +790,7 @@ impl WgpuRenderer {
         count
     }
 
+    /// Offscreen renderer (no surface): draws into a texture you can read back.
     pub fn new_offscreen(w: u32, h: u32) -> Result<Self, String> {
         let (dev, q, name) = request_offscreen("irui-gpu", true)?;
         let fmt = TextureFormat::Rgba8UnormSrgb;
@@ -777,6 +805,7 @@ impl WgpuRenderer {
         Ok(r)
     }
 
+    /// Surface renderer for a winit window.
     pub fn for_surface(
         inst: &wgpu::Instance,
         surface: Surface<'static>,
@@ -800,16 +829,20 @@ impl WgpuRenderer {
         Ok(r)
     }
 
+    /// Shared wgpu device (e.g. hand to `VelloDevice::new_with`).
     pub fn device(&self) -> &Device {
         &self.device
     }
+    /// Shared wgpu queue (pair with `device()`).
     pub fn queue(&self) -> &Queue {
         &self.queue
     }
+    /// GPU time of the last frame in microseconds, where the adapter supports timestamp queries.
     pub fn last_gpu_us(&self) -> Option<f64> {
         self.last_gpu_us
     }
 
+    /// Sets the logical viewport size, reconfiguring the surface if there is one.
     pub fn resize(&mut self, size: Size) {
         self.viewport = size;
         self.queue.write_buffer(
@@ -930,6 +963,9 @@ impl WgpuRenderer {
         }
     }
 
+    /// Enable GPU timestamp profiling for subsequent draws (requires
+    /// `TIMESTAMP_QUERY` support, probed at device creation). The next
+    /// draw's GPU time (µs) is available via `last_gpu_us` after it completes.
     pub fn enable_profiling(&mut self) -> bool {
         if !self
             .device
@@ -984,6 +1020,7 @@ impl WgpuRenderer {
         }
     }
 
+    /// Read back the offscreen target as RGBA8 rows (tightly packed).
     pub fn read_offscreen(&self) -> Result<(u32, u32, Vec<u8>), String> {
         let tex = self.offscreen.as_ref().ok_or("not an offscreen renderer")?;
         let (w, h) = (tex.width(), tex.height());
@@ -1192,6 +1229,8 @@ mod tests {
         assert_eq!(span(50.0), (140..160).collect::<Vec<_>>());
     }
 
+    /// Glyphon evaluation: same string through glyphon vs our
+    /// built-in bitmap text path, timed prepare+render on this adapter.
     #[cfg(feature = "glyphon-eval")]
     #[test]
     fn glyphon_renders_sample_text_and_times_against_builtin_path() {

@@ -1,20 +1,34 @@
-//! Backends consume a core-owned scene and damage rectangles.
+//! Backends consume a core-owned scene and damage rectangles. Platform
+//! accessibility adapters belong in the host. The associated `Input` type
+//! lets frontends supply their own input representation.
 
 use crate::core::{Interner, Rect};
 use crate::render::{Batch, CpuRenderer, DisplayItem};
 use alloc::vec::Vec;
 
+/// One frame's worth of backend input: the batched scene plus the
+/// damage to repaint. Mirrors the `GpuDevice::draw` call `App` makes
+/// today, so existing backends implement `IRUIBackend` by delegating.
 pub struct Frame<'a> {
+    /// Scene items in paint order.
     pub items: &'a [DisplayItem],
+    /// Draw batches over `items`.
     pub batches: &'a [Batch],
+    /// Resolves the text in `items`.
     pub interner: &'a Interner,
+    /// Regions to repaint. Empty means repaint everything.
     pub damage_rects: &'a [Rect],
 }
 
+/// Universal contract implemented by every Layer 4 target backend.
 pub trait IRUIBackend {
+    /// Why rendering or polling failed. Use [`core::convert::Infallible`] when it cannot.
     type Error;
+    /// Input event type this backend produces.
     type Input;
+    /// Draws one frame, repainting only `frame.damage_rects` where the backend can.
     fn render_frame(&mut self, frame: &Frame<'_>) -> Result<(), Self::Error>;
+    /// Appends any input events received since the last call to `out`.
     fn poll_events(&mut self, out: &mut Vec<Self::Input>) -> Result<(), Self::Error>;
 }
 
@@ -63,6 +77,7 @@ mod tests {
     use crate::core::{Color, Point};
     use crate::render::TextItem;
 
+    /// Null/headless implementation: records what it was given.
     #[derive(Default)]
     struct NullBackend {
         frames: usize,
