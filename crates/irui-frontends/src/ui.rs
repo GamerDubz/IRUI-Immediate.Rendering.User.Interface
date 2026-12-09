@@ -1,4 +1,7 @@
-//! Immediate-mode `Ui`, Elm `Program` loop, signal bindings, and retained frame pipeline.
+//! Immediate-mode `Ui` (egui) on top of a retained arena tree (GPUI), Elm
+//! `Program` loop (Iced), reactive-signal dependency tracking (Slint), and the
+//! frame pipeline: view -> hash -> cached layout -> diff -> damage -> pooled
+//! scene -> batched GPU calls + CPU rasterizer.
 
 use irui_core::anim::Spring;
 use irui_core::core::*;
@@ -11,12 +14,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+/// Node ID of the root container every view builds into.
 pub const ROOT_ID: NodeId = 0xffff_ffff_ffff_fffe;
 
 macro_rules! fns {
     ($($item:item)*) => { $($item)* };
 }
 
+/// Persistent position and focus for one fixed-height [virtual scroll list](Ui::virtual_scroll).
 #[derive(Debug)]
 pub struct ScrollController {
     row_height: f32,
@@ -28,14 +33,20 @@ pub struct ScrollController {
 
 impl ScrollController {
     fns! {
+        /// Creates a controller for rows of a fixed height in pixels.
+        ///
+        /// Panics if the row height is not finite and positive.
         pub fn new(row_height: f32) -> Self {
             assert!(row_height.is_finite() && row_height > 0.0);
             Self { row_height, offset: 0.0, pending_delta: 0.0, pending_row: None, focused_row: None }
         }
+        /// Requests that the next view reveal a row by index.
         pub fn scroll_to_row(&mut self, index: usize) { self.pending_row = Some(index); }
+        /// Scrolls by a pixel delta on the next view. Positive moves down.
         pub fn scroll_by(&mut self, px: f32) {
             if px.is_finite() { self.pending_delta += f64::from(px) / f64::from(self.row_height); }
         }
+        /// Index of the first row on the last view, or zero when empty.
         pub fn first_visible_row(&self) -> usize { self.offset as usize }
         fn reveal(&mut self, index: usize, page: usize) {
             let first = self.first_visible_row();
@@ -49,21 +60,35 @@ fn visible_rows(total: usize, start: f64, end: f64) -> std::ops::Range<usize> {
     (start.floor() as usize)..((end.ceil() as usize).min(total))
 }
 
+/// Everything the platform reports for one frame: pointer, keys, text and assistive-technology actions. `Default` is an idle frame.
 #[derive(Debug, Clone, Default)]
 pub struct FrameInput {
+    /// Pointer position, or `None` when the pointer is outside the window.
     pub mouse: Option<Point>,
+    /// Pointer pressed this frame (edge, not held). Hit-testing uses last
+    /// frame's laid-out rects, available before the view runs.
     pub click_edge: bool,
+    /// Pointer currently held down (slider drags, etc.).
     pub mouse_down: bool,
+    /// Vertical wheel movement in physical pixels; positive scrolls down.
     pub scroll_y: f32,
+    /// Text typed this frame, inserted at the cursor of the focused field.
     pub text: String,
+    /// Backspace was pressed this frame.
     pub backspace: bool,
+    /// Clipboard paste payload for this frame (platform-filled, e.g. Ctrl+V).
     pub paste: Option<String>,
+    /// IME pre-edit composition string (display only until commit).
     pub ime_composition: Option<String>,
+    /// IME committed string to insert at the cursor.
     pub ime_commit: Option<String>,
+    /// Discrete key for this frame.
     pub key: Option<KeyAction>,
+    /// An assistive-technology Click action directed to a node by identity.
     pub access_click: Option<NodeId>,
 }
 impl FrameInput {
+    /// Whether this frame carries any input beyond pointer position.
     pub fn has_events(&self) -> bool {
         self.click_edge
             || self.mouse_down
@@ -88,11 +113,33 @@ impl FrameInput {
     }
 }
 
+/// Elm architecture (from Iced). `view` may both return widget responses for
+/// direct mutation (egui style) and queue messages via `*_msg` widgets which
+/// the app drains into `update` after the view (Iced style).
+///
+/// Ordering contract (important when mixing both styles in one view):
+/// all queued `Msg`s execute **after the entire view closure completes**, in
+/// queue order. Inline mutations made during the view (e.g.
+/// `ui.text_input(&mut model.name, ...)`) are therefore already visible to
+/// `update` in the same frame. Don't queue a message expecting state from
+/// *before* an inline mutation that precedes it in the same view — or record
+/// the value you need inside the message itself.
+///
+/// Widget responses (`button().clicked()` etc.) hit-test against **last
+/// frame's laid-out rects**, which are known before the view runs: a click
+/// on a widget that first appears this frame registers next frame
+/// (one-frame latency for newly-created widgets only).
 pub trait Program {
+    /// Application state.
     type Model;
+    /// Messages emitted by `*_msg` widgets and handled in [`update`](Program::update).
     type Msg: Clone;
+    /// Applies one message to the model. Runs after the view, in queue order.
     fn update(model: &mut Self::Model, msg: Self::Msg);
+    /// Builds the UI for the current model.
     fn view(model: &mut Self::Model, ui: &mut Ui<'_, Self::Msg>);
+    /// Observe the completed frame, including skipped frames. Model changes
+    /// made here can be shown on the next frame with `App::wake_in`.
     fn after_frame(_app: &mut App<Self>, _input: &FrameInput)
     where
         Self: Sized,
@@ -100,13 +147,25 @@ pub trait Program {
     }
 }
 
+/// A signal bound to a retained node: the fine-grained reactivity path.
+/// Unlike `signal.get()` reads in the view, bindings mutate the node in
+/// place after the view (before hashing), so a signal change alone —
+/// with an otherwise identical view — still produces correct damage.
 pub enum BoundValue {
+    /// Text of a label.
     Text(Signal<String>),
+    /// Value of a slider.
     Number(Signal<f64>),
+    /// State of a checkbox.
     Bool(Signal<bool>),
+    /// Derived text recomputed each frame from captured state (Teksilo
+    /// `Signal::map`-style): applied pre-hash like other bindings.
     DerivedText(Rc<dyn Fn() -> String>),
 }
 
+/// One open container frame on `Ui`'s stack. Stores an inline small-table of
+/// `(loc_hash, kind, count)` for the first 8 distinct call sites inside this
+/// container so normal containers never touch the overflow HashMap.
 #[derive(Clone, Copy)]
 pub(crate) struct UiFrame {
     arena_idx: usize,
@@ -126,6 +185,7 @@ impl UiFrame {
     }
 }
 
+/// The view builder passed to [`Program::view`]: call widget methods in order to build this frame's tree.
 pub struct Ui<'a, M> {
     arena: &'a mut Arena<Node>,
     interner: &'a mut Interner,
@@ -150,7 +210,10 @@ pub struct Ui<'a, M> {
     next_key: Option<u64>,
     next_motion: Option<(u64, Spring)>,
     context: &'a Option<Box<dyn Any + Send>>,
+    /// Messages queued by widgets this frame, drained into [`Program::update`] after the view.
     pub pending: Vec<M>,
+    /// Node ids whose paint must be damaged this frame even if their
+    /// structural hash is unchanged (custom-widget internal state changes).
     pub force_damage: Vec<NodeId>,
 }
 
@@ -213,6 +276,9 @@ impl_editable!(
 );
 
 impl<'a, M> Ui<'a, M> {
+    /// Builds one view. Pass the last view's focusable IDs in `focusables`
+    /// alongside its rectangles. The constructor resolves focus from them and
+    /// clears the list for this view to repopulate.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         arena: &'a mut Arena<Node>,
@@ -289,49 +355,80 @@ impl<'a, M> Ui<'a, M> {
 
     fns! {
         #[inline(always)] fn push_frame(&mut self, idx: usize) { let id = self.arena.get(idx).id; self.stack.push(UiFrame::new(idx, id)); }
+        /// Give the *next* widget created an explicit identity key: its node id
+        /// is derived from the key instead of sibling position, so it stays
+        /// stable when siblings are inserted/removed around it (dynamic lists).
         pub fn key(&mut self, key: u64) { self.next_key = Some(key); }
+        /// Animate the *next* widget's rect toward its layout target with a
+        /// spring (blit-style motion): layout still solves the target rect each
+        /// frame; the springs (fixed 1/60 step per frame) interpolate the
+        /// rendered rect from last frame's. The app schedules frames while a
+        /// spring is moving. A new or reintroduced key snaps to its target.
         pub fn motion(&mut self, key: u64, spring: Spring) { self.next_motion = Some((key, spring)); }
+        /// Current viewport when the view is driven by an `App`.
         pub fn viewport(&self) -> Option<Size> { self.viewport }
+        /// Typed ambient context set via `App::set_context` (blit-style `C`
+        /// context, without the generic threading): theme/services lookup.
         pub fn context<T: Any>(&self) -> Option<&T> { self.context.as_deref().and_then(|b| b.downcast_ref()) }
         fn prev_rect(&self, id: NodeId) -> Option<Rect> { self.prev_rects.get(&id).copied() }
         fn clicked_rect(&self, r: Rect) -> bool { self.input.click_edge && self.input.mouse.is_some_and(|m| r.contains(m)) }
         fn activated(&self, id: NodeId) -> bool {
             self.input.access_click == Some(id) || (self.input.click_edge && self.prev_rect(id).is_some_and(|r| self.clicked_rect(r)))
         }
+        /// Set the root container's style (call first in view).
         pub fn root_style(&mut self, style: Style) { let r = self.stack[0].arena_idx; self.arena.get_mut(r).style = style; }
+        /// A container laid out by `style`; `f` adds its children.
         #[track_caller] #[inline] pub fn container(&mut self, style: Style, f: impl FnOnce(&mut Self)) {
             let idx = self.push_node(Kind::Container, "", style, 0.0, false);
             self.push_frame(idx); f(self); self.stack.pop();
         }
+        /// A container laying out its children top to bottom.
         #[track_caller] pub fn column(&mut self, s: Style, f: impl FnOnce(&mut Self)) { self.container(s.direction(Direction::Column), f) }
+        /// A container laying out its children left to right.
         #[track_caller] pub fn row(&mut self, s: Style, f: impl FnOnce(&mut Self)) { self.container(s.direction(Direction::Row), f) }
+        /// A container laying out its children in `cols` equal columns, row by row.
         #[track_caller] pub fn grid(&mut self, cols: usize, s: Style, f: impl FnOnce(&mut Self)) { self.container(s.grid_cols(cols), f) }
+        /// A plain container whose identity comes from `name` rather than its position, so its children keep their state when siblings change.
         #[track_caller] pub fn scope(&mut self, name: &str, f: impl FnOnce(&mut Self)) {
             self.next_key = Some(fnv1a(0x2545_f491_4f6c_dd1d, name.as_bytes()) ^ 0x5c09_e700);
             self.container(Style::default(), f);
         }
+        /// A text label.
         #[track_caller] pub fn label(&mut self, text: &str) { self.push_node(Kind::Label, text, Style::default(), 0.0, false); }
+        /// A text label with a style.
         #[track_caller] pub fn label_styled(&mut self, text: &str, style: Style) { self.push_node(Kind::Label, text, style, 0.0, false); }
+        /// A label from `format_args!`, formatted without allocating a new `String`.
         #[track_caller] #[inline] pub fn label_fmt(&mut self, args: std::fmt::Arguments<'_>) { self.label_fmt_styled(args, Style::default()); }
+        /// A styled label from `format_args!`.
         #[track_caller] #[inline] pub fn label_fmt_styled(&mut self, args: std::fmt::Arguments<'_>, style: Style) {
             self.fmt_buf.clear();
             std::fmt::write(&mut self.fmt_buf, args).expect("formatting a label into a String failed");
             let id = self.interner.get_or_intern(&self.fmt_buf);
             self.push_node_interned(Kind::Label, id, style, 0.0, false);
         }
+        /// An empty box, for fixed gaps or flexible space (`grow`).
         #[track_caller] pub fn spacer(&mut self, style: Style) { self.push_node(Kind::Container, "", style, 0.0, false); }
+        /// An image loaded from `path`, sized by `style`.
         #[track_caller] pub fn image(&mut self, path: &str, style: Style) { self.push_node(Kind::Image, path, style, 0.0, false); }
+        /// A button. Returns `true` on the frame it is clicked.
         #[track_caller] pub fn button(&mut self, text: &str) -> bool { self.button_styled(text, Style::default()) }
+        /// A styled button. Returns `true` on the frame it is clicked.
         #[track_caller] #[inline] pub fn button_styled(&mut self, text: &str, s: Style) -> bool { self.button_impl(text, true, false, s) }
+        /// A button that can be disabled and takes keyboard focus. Returns `true` when activated while enabled.
         #[track_caller] pub fn button_enabled(&mut self, text: &str, en: bool) -> bool { self.button_enabled_styled(text, en, Style::default()) }
+        /// A styled button that can be disabled and takes keyboard focus.
         #[track_caller] pub fn button_enabled_styled(&mut self, text: &str, en: bool, s: Style) -> bool { self.button_impl(text, en, true, s) }
+        /// A button that queues `msg` when clicked. Also returns whether it was clicked.
         #[track_caller] pub fn button_msg(&mut self, text: &str, msg: M) -> bool where M: Clone { self.button_msg_styled(text, Style::default(), msg) }
+        /// A styled button that queues `msg` when clicked.
         #[track_caller] pub fn button_msg_styled(&mut self, text: &str, s: Style, msg: M) -> bool where M: Clone {
             let hit = self.button_styled(text, s);
             if hit { self.pending.push(msg); }
             hit
         }
+        /// A checkbox that flips `v` when clicked. Returns `true` on the frame it changes.
         #[track_caller] pub fn checkbox(&mut self, text: &str, v: &mut bool) -> bool { self.checkbox_styled(text, v, Style::default()) }
+        /// A styled checkbox that flips `v` when clicked.
         #[track_caller] pub fn checkbox_styled(&mut self, text: &str, v: &mut bool, s: Style) -> bool {
             let id = self.node_id_peek(Kind::Checkbox);
             let hit = (self.input.click_edge || self.input.access_click.is_some()) && self.activated(id);
@@ -339,18 +436,25 @@ impl<'a, M> Ui<'a, M> {
             self.push_node(Kind::Checkbox, text, s, 0.0, *v);
             hit
         }
+        /// A label bound to `sig`: when the signal changes, only this label repaints.
         #[track_caller] pub fn label_signal(&mut self, sig: &Signal<String>) { self.label_signal_styled(sig, Style::default()); }
+        /// A styled label bound to `sig`.
         #[track_caller] pub fn label_signal_styled(&mut self, sig: &Signal<String>, s: Style) {
             let id = self.node_id_peek(Kind::Label);
             self.push_node(Kind::Label, &sig.peek(), s, 0.0, false);
             self.bindings.push((id, BoundValue::Text(sig.clone())));
         }
+        /// Derived label: `compute` runs once per frame during binding
+        /// application (pre-hash); the node is mutated in place like other
+        /// bindings. Capture signals/state by reference or clone as needed.
         pub fn label_derived(&mut self, f: impl Fn() -> String + 'static) { self.label_derived_styled(f, Style::default()); }
+        /// A styled [`label_derived`](Self::label_derived).
         pub fn label_derived_styled(&mut self, f: impl Fn() -> String + 'static, s: Style) {
             let id = self.node_id_peek(Kind::Label);
             self.push_node(Kind::Label, &f(), s, 0.0, false);
             self.bindings.push((id, BoundValue::DerivedText(Rc::new(f))));
         }
+        /// A checkbox bound to `sig`. Returns `true` on the frame it is clicked.
         #[track_caller] pub fn checkbox_signal(&mut self, text: &str, sig: &Signal<bool>) -> bool {
             let id = self.node_id_peek(Kind::Checkbox);
             let hit = self.activated(id);
@@ -359,6 +463,7 @@ impl<'a, M> Ui<'a, M> {
             self.bindings.push((id, BoundValue::Bool(sig.clone())));
             hit
         }
+        /// A slider bound to `sig`, with value 0..=1. Returns `true` when the user moves it.
         #[track_caller] pub fn slider_signal(&mut self, sig: &Signal<f64>, s: Style) -> bool {
             let (changed, v) = self.slider(sig.peek(), s);
             if changed { sig.set(v); }
@@ -366,12 +471,18 @@ impl<'a, M> Ui<'a, M> {
             self.bindings.push((self.arena.get(last).id, BoundValue::Number(sig.clone())));
             changed
         }
+        /// Determinate progress bar: `fraction` is clamped to 0..1 and fed
+        /// through the node value, so changes damage exactly the bar.
         pub fn progress(&mut self, frac: f64, s: Style) { self.push_node(Kind::Progress, "", s, frac.clamp(0.0, 1.0), false); }
+        /// A multi-line text editor over `ed`, showing `ph` when empty. Returns `true` when the text or cursor changes.
         #[track_caller] pub fn text_editor(&mut self, ed: &mut TextEditor, ph: &str, s: Style) -> bool { self.edit_widget(ed, ph, s) }
+        /// A multi-line editor over a rope buffer, for large documents.
         #[cfg(feature = "rope")] #[track_caller] pub fn text_rope_editor(&mut self, ed: &mut irui_layout::rope_editor::RopeEditor, ph: &str, s: Style) -> bool { self.edit_widget(ed, ph, s) }
+        /// A multi-line text field over `buf`. Returns `true` when it changes.
         #[track_caller] pub fn text_area(&mut self, buf: &mut String, ph: &str, s: Style) -> bool { self.text_input(buf, ph, s) }
     }
 
+    /// The first focusable widget takes focus when there is no previous owner.
     fn focus_register(&mut self, id: NodeId) -> bool {
         let focused = *self.focus_target.get_or_insert(id) == id;
         if focused {
@@ -381,6 +492,12 @@ impl<'a, M> Ui<'a, M> {
         focused
     }
 
+    /// Memoized subtree: when `inputs` is unchanged since the last build
+    /// under `key`, the closure is **not run at all** — the previously built
+    /// subtree is cloned from template into this frame's arena. This lifts
+    /// the per-wake view-build ceiling for large static regions (headers,
+    /// sidebars, list rows that repeat). The container is keyed by `key`,
+    /// so identity is position-independent.
     #[track_caller]
     pub fn memo(&mut self, key: u64, inputs: u64, f: impl FnOnce(&mut Self)) {
         if let Some((inp, tmpl)) = self.memo_templates.get(&key) {
@@ -528,6 +645,8 @@ impl<'a, M> Ui<'a, M> {
             .1
     }
 
+    /// Titled window panel (microui `begin_window` analogue): a bordered
+    /// container with a title label; body widgets go inside `f`.
     #[track_caller]
     pub fn window(&mut self, title: &str, mut s: Style, f: impl FnOnce(&mut Self)) {
         if s.padding == Edges::ZERO {
@@ -575,6 +694,7 @@ impl<'a, M> Ui<'a, M> {
                 && matches!(self.input.key, Some(KeyAction::Enter | KeyAction::Space)))
     }
 
+    /// Returns (changed, new_value 0..1).
     #[track_caller]
     pub fn slider(&mut self, value: f64, mut style: Style) -> (bool, f64) {
         let (mut v, mut changed) = (value.clamp(0.0, 1.0), false);
@@ -616,6 +736,9 @@ impl<'a, M> Ui<'a, M> {
         changed
     }
 
+    /// Single-line text input. Keyboard editing applies only while this
+    /// widget has focus (click-to-focus, Tab cycling, first focusable
+    /// auto-focuses — see `focus_register`).
     #[track_caller]
     pub fn text_input(&mut self, buf: &mut String, placeholder: &str, style: Style) -> bool {
         let id = self.node_id_peek(Kind::TextInput);
@@ -670,6 +793,12 @@ impl<'a, M> Ui<'a, M> {
         }
     }
 
+    /// Host a foreign/custom widget (measured, painted, evented through the
+    /// `CustomWidget` trait). Returns true if it consumed an event this frame.
+    /// Pressing the widget captures the pointer: drag events keep arriving
+    /// (with `dragging=true`) even outside its rect, until release.
+    /// Repaints are driven by the widget's `damage_key()` (mixed into its
+    /// node hash) plus forced damage when an event is handled.
     #[track_caller]
     pub fn custom(&mut self, widget: Box<dyn CustomWidget>, style: Style) -> bool {
         let id = self.node_id_peek(Kind::Custom);
@@ -729,6 +858,8 @@ impl<'a, M> Ui<'a, M> {
         handled
     }
 
+    /// Wheel movement over the current container's previous bounds.
+    /// Pointer presses take precedence because hit tests use those same bounds.
     pub fn scroll_y(&self) -> f32 {
         let id = self.stack.last().expect("ui has a root").parent_id;
         let over = !self.input.click_edge
@@ -743,6 +874,10 @@ impl<'a, M> Ui<'a, M> {
         }
     }
 
+    /// Virtualised list (CPUI's headline case): renders only the rows inside
+    /// `[scroll, scroll + viewport_h)`, with spacer heights standing in for
+    /// the skipped ranges, so a 100,000-row list costs one viewport of nodes.
+    /// `render_row` must produce rows of exactly `row_h` height.
     #[track_caller]
     pub fn virtual_list(
         &mut self,
@@ -773,6 +908,14 @@ impl<'a, M> Ui<'a, M> {
         }
     }
 
+    /// Renders complete rows in a fixed-height viewport. Wheel steps accumulate
+    /// in pixels and snap to row boundaries; Page Up/Down works while the list
+    /// or a row control has keyboard focus. Rows must fit the controller's height.
+    ///
+    /// `row_key` returns a unique, stable item ID. `index_of` resolves a focused
+    /// item after a reorder or deletion, and is called only when its old index
+    /// no longer holds that ID. Render each row's controls in stable positions
+    /// within the row to preserve their focus when the item moves.
     #[track_caller]
     pub fn virtual_scroll(
         &mut self,
@@ -869,44 +1012,77 @@ impl<'a, M> Ui<'a, M> {
 
 // ---------------------------------------------------------------- App
 
+/// What one frame did, returned by [`App::frame`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FrameStats {
+    /// The view's tree hash was unchanged, so layout and paint were skipped.
     pub skipped: bool,
+    /// Nodes in the tree.
     pub nodes: usize,
+    /// Scene items built.
     pub items: usize,
+    /// Draw batches.
     pub batches: usize,
+    /// Damaged regions repainted.
     pub damage_rects: usize,
+    /// Total damaged area in square pixels.
     pub damage_area: f32,
+    /// Layout-cache hits.
     pub layout_hits: u64,
+    /// Layout-cache misses.
     pub layout_misses: u64,
 }
 
+/// One entry in the flight recorder: a frame's stats plus its wall-clock
+/// duration. The recorder keeps the last 256 frames (oldest evicted), so a
+/// bug report can attach `App::flight_recorder()` and show exactly what
+/// the frame pipeline did frame by frame.
 #[derive(Debug, Clone, Copy)]
 pub struct FlightRecord {
+    /// Frame number.
     pub frame: u64,
+    /// Layout and paint were skipped.
     pub skipped: bool,
+    /// Nodes in the tree.
     pub nodes: usize,
+    /// Scene items built.
     pub items: usize,
+    /// Draw batches.
     pub batches: usize,
+    /// Damaged regions repainted.
     pub damage_rects: usize,
+    /// Total damaged area in square pixels.
     pub damage_area: f32,
+    /// Layout-cache hits.
     pub layout_hits: u64,
+    /// Layout-cache misses.
     pub layout_misses: u64,
+    /// Wall-clock time spent in the frame, in microseconds.
     pub duration_us: u64,
 }
 
 const FLIGHT_CAPACITY: usize = 256;
 
+/// Running totals since the app started.
 #[derive(Debug, Default)]
 pub struct Stats {
+    /// Frames run.
     pub frames: u64,
+    /// Frames skipped before layout because nothing changed.
     pub skipped_frames: u64,
+    /// Frames laid out that had nothing to repaint.
     pub paint_skipped_frames: u64,
+    /// Nodes built, summed over frames.
     pub nodes_total: u64,
+    /// Scene items built, summed over frames.
     pub items_total: u64,
+    /// Draw batches, summed over frames.
     pub batches_total: u64,
+    /// Damaged regions, summed over frames.
     pub damage_rects_total: u64,
+    /// Memoized subtrees reused without running their closure.
     pub memo_hits: u64,
+    /// Memoized subtrees that had to be rebuilt.
     pub memo_misses: u64,
 }
 
@@ -965,17 +1141,24 @@ struct AppInner {
     prev_viewport: Option<Rect>,
 }
 
+/// A running [`Program`]: owns the model and the retained tree, and turns input into frames.
 pub struct App<P: Program> {
+    /// The application state.
     pub model: P::Model,
+    /// Window size in logical pixels.
     pub viewport: Size,
+    /// Built-in CPU renderer used by [`frame`](Self::frame).
     pub renderer: CpuRenderer,
+    /// Placeholder device; [`frame`](Self::frame) uses the CPU renderer.
     pub gpu: NullGpu,
+    /// Running totals.
     pub stats: Stats,
     inner: AppInner,
     _program: std::marker::PhantomData<P>,
 }
 
 impl<P: Program> App<P> {
+    /// An app over `model` with a `viewport`-sized CPU framebuffer. No frame is run yet.
     pub fn new(model: P::Model, viewport: Size) -> Self {
         let inner = AppInner {
             interner: Interner::new(),
@@ -998,6 +1181,7 @@ impl<P: Program> App<P> {
         }
     }
 
+    /// Install a shaping backend (e.g. cosmic-text); forces a full relayout.
     pub fn set_text_system(&mut self, sys: Rc<dyn TextSystem>) {
         let d = &mut self.inner;
         d.text_cache.set_system(sys);
@@ -1014,39 +1198,75 @@ impl<P: Program> App<P> {
     }
 
     fns! {
+        /// Schedule a wakeup after `dur` (animation/timer): the platform loop
+        /// sleeps until then (`WaitUntil`) instead of spinning. The frame at or
+        /// after the deadline clears it.
         pub fn wake_in(&mut self, dur: Duration) { self.inner.wake_at = Some(Instant::now() + dur); }
+        /// Cancel the wake scheduled by [`Self::wake_in`], if any.
+        /// Other sources of redraws are unaffected.
         pub fn cancel_wake(&mut self) { self.inner.wake_at = None; }
+        /// When the app next needs a frame (timer or running animation), if ever.
         pub fn wake_deadline(&self) -> Option<Instant> { self.inner.wake_at.into_iter().chain(self.inner.motion_wake_at).min() }
+        /// Spawn a cooperative task stepped once per frame (before the view).
         pub fn spawn_task(&mut self, name: impl Into<String>, f: impl FnMut() -> bool + 'static) -> TaskId { self.inner.executor.spawn(name, f) }
+        /// The cooperative task executor.
         pub fn executor(&self) -> &Executor { &self.inner.executor }
+        /// Set keyboard focus by node id (platform adapters / assistive tech).
         pub fn set_focus_by_id(&mut self, id: Option<NodeId>) { if id.is_none_or(|id| self.inner.focusables.contains(&id)) { self.inner.focus = id; } }
+        /// Store a typed ambient context readable via `Ui::context::<T>()`.
         pub fn set_context<T: Any + Send + 'static>(&mut self, ctx: T) { self.inner.context = Some(Box::new(ctx)); }
+        /// Request a repaint of a node next frame (external invalidation).
         pub fn request_repaint(&mut self, id: NodeId) { self.inner.pending_force.push(id); }
+        /// Damage rects from the most recent non-skipped frame (empty if the
+        /// last frame was skipped). Used by present-with-damage backends.
         pub fn last_damage_rects(&self) -> &[Rect] { &self.inner.last_damage }
+        /// Recent frame records, oldest first. Attach these to bug reports to
+        /// show frame skipping, layout, and repaint activity.
         pub fn flight_recorder(&self) -> &VecDeque<FlightRecord> { &self.inner.flight }
+        /// Start a fresh, bounded capture of CPU frame phases. Disabled by default.
         pub fn enable_perfetto_trace(&mut self) { self.inner.perfetto = Some(crate::perfetto::Trace::new(FLIGHT_CAPACITY)); }
+        /// Write the latest captured frames in Perfetto/Chrome Trace JSON format.
+        /// Device spans time the caller, not GPU completion or display presentation.
         pub fn write_perfetto_trace(&self, out: impl std::io::Write) -> std::io::Result<()> {
             self.inner.perfetto.as_ref().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Perfetto tracing was not enabled"))?.write(out)
         }
+        /// Installs the clipboard used for paste and copy.
         pub fn set_clipboard(&mut self, cb: Box<dyn Clipboard>) { self.inner.clipboard = Some(cb); }
+        /// Text from the installed clipboard, if any.
         pub fn paste_from_clipboard(&mut self) -> Option<String> { self.inner.clipboard.as_mut().and_then(|c| c.get_text()) }
+        /// Copies `text` to the installed clipboard. Returns whether it worked.
         pub fn copy_to_clipboard(&mut self, text: &str) -> bool { self.inner.clipboard.as_mut().is_some_and(|c| c.set_text(text)) }
+        /// Installs the native file-dialog implementation.
         pub fn set_file_dialog(&mut self, fd: Box<dyn FileDialog>) { self.inner.file_dialog = Some(fd); }
+        /// Blocking platform open-file dialog; `None` if unset or cancelled.
         pub fn pick_open_file(&self, title: &str) -> Option<PathBuf> { self.inner.file_dialog.as_ref().and_then(|d| d.open_file(title)) }
+        /// Blocking platform save-file dialog; `None` if unset or cancelled.
         pub fn pick_save_file(&self, title: &str) -> Option<PathBuf> { self.inner.file_dialog.as_ref().and_then(|d| d.save_file(title)) }
+        /// Blocking platform open-folder dialog; `None` if unset or cancelled.
         pub fn pick_folder(&self, title: &str) -> Option<PathBuf> { self.inner.file_dialog.as_ref().and_then(|d| d.open_folder(title)) }
+        /// Laid-out rectangle of a node from the last frame.
         pub fn rect_of(&self, id: NodeId) -> Option<Rect> { self.inner.retained.rects.get(&id).copied() }
+        /// Scene items of the last frame.
         pub fn scene(&self) -> &[DisplayItem] { &self.inner.scene }
+        /// Interner resolving the scene's text.
         pub fn interner(&self) -> &Interner { &self.inner.interner }
+        /// Text measurement cache.
         pub fn text_cache(&self) -> &TextCache { &self.inner.text_cache }
+        /// Layout cache.
         pub fn layout_cache(&self) -> &LayoutCache { &self.inner.layout_cache }
+        /// Accessibility descriptions collected from custom widgets this frame,
+        /// keyed by node id (see `CustomWidget::accessibility`).
         pub fn accessibility(&self) -> &FastMap<NodeId, AccessInfo> { &self.inner.access_info }
+        /// Last frame's retained layout state.
         pub fn retained(&self) -> &Retained { &self.inner.retained }
+        /// Writes the CPU framebuffer as a binary PPM image.
         pub fn write_ppm(&self, path: &str) -> std::io::Result<()> { self.renderer.write_ppm(path) }
+        /// Dispatch a message outside a frame (Elm loop entry point).
         pub fn dispatch(&mut self, msg: P::Msg) { P::update(&mut self.model, msg); }
         fn has_active_motion(&self) -> bool { self.inner.motion_states.values().any(|s| s.iter().any(|sp| !sp.is_settled())) }
     }
 
+    /// Resizes the viewport and framebuffer. The next frame lays out from scratch.
     pub fn resize(&mut self, viewport: Size) {
         self.viewport = viewport;
         self.renderer.resize(viewport.w as u32, viewport.h as u32);
@@ -1057,6 +1277,7 @@ impl<P: Program> App<P> {
         d.deps.clear();
     }
 
+    /// Runs one frame with the built-in CPU renderer: view, layout, diff and damage-scoped paint.
     pub fn frame(&mut self, input: &FrameInput) -> FrameStats {
         let mut dev = std::mem::take(&mut self.gpu);
         let s = self.render_frame(input, &mut dev);
@@ -1065,6 +1286,8 @@ impl<P: Program> App<P> {
         s
     }
 
+    /// Frame with an explicit GPU device (e.g. the wgpu backend). The device
+    /// receives the batched scene exactly when damage exists.
     pub fn frame_with(&mut self, input: &FrameInput, device: &mut dyn GpuDevice) -> FrameStats {
         let stats = self.render_frame(input, device);
         self.finish_frame(input);
@@ -1454,6 +1677,7 @@ impl<P: Program> App<P> {
         })
     }
 
+    /// All retained nodes containing `p`, topmost (latest paint order) first.
     pub fn hit_test(&self, p: Point) -> Vec<NodeId> {
         let d = &self.inner;
         if d.hit_index_valid {
@@ -1467,6 +1691,7 @@ impl<P: Program> App<P> {
             .filter(|id| d.retained.rects.get(id).is_some_and(|r| r.contains(p)))
             .collect()
     }
+    /// Rectangle of the topmost node whose text is exactly `text`.
     pub fn find_rect(&self, text: &str) -> Option<Rect> {
         let d = &self.inner;
         d.retained
@@ -1481,6 +1706,7 @@ impl<P: Program> App<P> {
             })
             .and_then(|id| d.retained.rects.get(id).copied())
     }
+    /// Text of every text item in the last scene, in paint order.
     pub fn scene_texts(&self) -> Vec<String> {
         self.inner
             .scene
@@ -1492,6 +1718,10 @@ impl<P: Program> App<P> {
             .collect()
     }
 
+    /// Live accessibility tree data for this frame: built-in widgets get
+    /// roles/labels from their kind+text; custom widgets override via
+    /// `CustomWidget::accessibility`. Platform adapters (e.g.
+    /// `to_accesskit_node`, feature `accesskit`) consume this list.
     pub fn accessibility_tree(&self) -> Vec<AccessNode> {
         fn walk(d: &AppInner, idx: usize, parent: Option<NodeId>, out: &mut Vec<AccessNode>) {
             let (node, mut np) = (d.arena.get(idx), parent);
@@ -1544,6 +1774,9 @@ impl<P: Program> App<P> {
         out
     }
 
+    /// Wire-ready snapshot of the whole arena tree for the patch protocol: every node with parent link, kind, resolved
+    /// text, laid-out rect and style, in DFS order. Empty before the
+    /// first frame.
     pub fn arena_snapshot(&self) -> Vec<NodeSnapshot> {
         fn walk(
             d: &AppInner,
@@ -1575,6 +1808,8 @@ impl<P: Program> App<P> {
         out
     }
 
+    /// Indented inspector dump of the last frame's tree (kind, rect, text) —
+    /// Floem-inspector-style debugging for tests and tooling.
     pub fn debug_tree(&self) -> String {
         if self.inner.arena.alive() == 0 {
             return "(no frame yet)".to_owned();
@@ -1607,40 +1842,68 @@ impl<M> Ui<'_, M> {
     }
 }
 
+/// Headless test harness (Masonry `TestHarness` pattern): drive a `Program`
+/// with simulated input and assert on model, scene texts, accessibility
+/// tree and pixels — no window involved.
 pub struct TestHarness<P: Program> {
+    /// The app under test.
     pub app: App<P>,
 }
 impl<P: Program> TestHarness<P> {
     fns! {
+        /// A harness over a new app, with one idle frame already run.
         pub fn new(model: P::Model, viewport: Size) -> Self {
             let mut h = Self { app: App::new(model, viewport) };
             h.frame(&FrameInput::default());
             h
         }
+        /// Runs one frame with `input`.
         pub fn frame(&mut self, input: &FrameInput) -> FrameStats { self.app.frame(input) }
+        /// Clicks the centre of the topmost node showing `text`. Returns `false` if there is none.
         pub fn click_text(&mut self, text: &str) -> bool {
             let Some(r) = self.app.find_rect(text) else { return false; };
             self.click_at(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0));
             self.app.frame(&FrameInput::default());
             true
         }
+        /// Presses at `p` (one frame with the click edge).
         pub fn click_at(&mut self, p: Point) { self.app.frame(&FrameInput { mouse: Some(p), click_edge: true, mouse_down: true, ..Default::default() }); }
+        /// Press at `from`, move to `to` while held, then release — the
+        /// gesture slider-style drags consume (kittest-style). Frame
+        /// sequence mirrors the real runners: press carries the click
+        /// edge, move frames carry `mouse_down` only.
         pub fn drag(&mut self, from: Point, to: Point) {
             self.click_at(from);
             self.app.frame(&FrameInput { mouse: Some(to), mouse_down: true, ..Default::default() });
             self.hover(to);
         }
+        /// Move the pointer without pressing (hover state).
         pub fn hover(&mut self, p: Point) { self.app.frame(&FrameInput { mouse: Some(p), ..Default::default() }); }
+        /// Types `s` into the focused field.
         pub fn type_text(&mut self, s: &str) { self.app.frame(&FrameInput { text: s.to_owned(), ..Default::default() }); }
+        /// Presses one key.
         pub fn press(&mut self, key: KeyAction) { self.app.frame(&FrameInput { key: Some(key), ..Default::default() }); }
+        /// Text of every text item in the scene.
         pub fn texts(&self) -> Vec<String> { self.app.scene_texts() }
+        /// kittest-style access to the live accessibility tree: find a node by
+        /// role+label, click it by id, and snapshot the tree as text for
+        /// assertions. (The external `kittest` crate targets wgpu/winit apps;
+        /// this harness is the same ergonomics over IRUI's own tree.)
         pub fn access_nodes(&self) -> Vec<AccessNode> { self.app.accessibility_tree() }
+        /// The access node with `role` and `label`, if any.
         pub fn find_access(&self, role: AccessRole, label: &str) -> Option<AccessNode> { self.access_nodes().into_iter().find(|n| n.role == role && n.label == label) }
+        /// Every access node with `role` (count assertions, role queries
+        /// without a known label).
         pub fn find_all_access(&self, role: AccessRole) -> Vec<AccessNode> { self.access_nodes().into_iter().filter(|n| n.role == role).collect() }
+        /// The access node currently holding focus, if any.
         pub fn focused_access(&self) -> Option<AccessNode> { self.access_nodes().into_iter().find(|n| n.focused) }
+        /// Layout debug tree (same rendering as `App::debug_tree`), for
+        /// snapshot assertions over structure + rects.
         pub fn layout_snapshot(&self) -> String { self.app.debug_tree() }
+        /// Clicks the access node with `role` and `label`. Returns `false` if not found or disabled.
         pub fn click_role(&mut self, role: AccessRole, label: &str) -> bool { self.find_access(role, label).is_some_and(|n| self.click_access(n.id)) }
     }
+    /// Activates node `id` as assistive technology would. Returns `false` if not found or disabled.
     pub fn click_access(&mut self, id: NodeId) -> bool {
         match self.access_nodes().into_iter().find(|n| n.id == id) {
             Some(n) if n.disabled => return false,
@@ -1662,6 +1925,8 @@ impl<P: Program> TestHarness<P> {
         self.app.frame(&FrameInput::default());
         true
     }
+    /// Deterministic indented rendering of the accessibility tree
+    /// (parent-link depth), suitable for snapshot assertions.
     pub fn a11y_snapshot(&self) -> String {
         let (nodes, mut s) = (self.access_nodes(), String::new());
         for n in &nodes {

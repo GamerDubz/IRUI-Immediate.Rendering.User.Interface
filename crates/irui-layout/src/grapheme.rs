@@ -1,9 +1,15 @@
-//! Grapheme-aware cursor movement (feature `grapheme`, UAX #29).
+//! Grapheme-aware cursor movement (feature `grapheme`): Left/Right/
+//! Backspace/Delete step by grapheme cluster (UAX #29 extended grapheme
+//! clusters via `unicode-segmentation`) instead of by char, for BOTH
+//! editors. Segmentation lives here in Layer 3 — `irui-core` stays
+//! dependency-free; frontends opt in via their `grapheme` feature.
 
 use core::ops::Range;
 use irui_core::core::TextEditor;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Byte index of the grapheme boundary strictly before `byte`
+/// (0 when `byte` is at or before the first boundary).
 pub fn prev_grapheme_boundary(text: &str, byte: usize) -> usize {
     let byte = text.floor_char_boundary(byte.min(text.len()));
     text.grapheme_indices(true)
@@ -13,6 +19,8 @@ pub fn prev_grapheme_boundary(text: &str, byte: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Byte index of the grapheme boundary strictly after `byte`
+/// (`text.len()` when already at the last boundary).
 pub fn next_grapheme_boundary(text: &str, byte: usize) -> usize {
     let byte = text.floor_char_boundary(byte.min(text.len()));
     text.grapheme_indices(true)
@@ -35,10 +43,15 @@ fn removal_range(text: &str, cursor: usize, backspace: bool) -> Range<usize> {
         .unwrap_or(c..c)
 }
 
+/// Grapheme-stepping edits for both editor buffers.
 pub trait GraphemeEdit {
+    /// Moves the cursor back one grapheme cluster.
     fn move_left_grapheme(&mut self);
+    /// Moves the cursor forward one grapheme cluster.
     fn move_right_grapheme(&mut self);
+    /// Deletes the grapheme cluster before the cursor.
     fn backspace_grapheme(&mut self);
+    /// Deletes the grapheme cluster after the cursor.
     fn delete_grapheme(&mut self);
 }
 
