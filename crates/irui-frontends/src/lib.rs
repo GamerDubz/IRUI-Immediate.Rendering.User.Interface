@@ -18,3 +18,6 @@ pub mod html;
 pub mod input;
 mod perfetto;
 pub mod ui;
+#[cfg(feature = "winit-input")]
+#[doc(hidden)]
+pub mod winit_input;
