@@ -43,8 +43,9 @@ def main() -> None:
     assert edit_manifest(
         anchor, anchor + '\nrenamed = { package = "iced", version = "1", optional = true }'
     ) == 2
+    core_dependency = next(line for line in manifest.splitlines() if line.startswith("irui-core = "))
     assert edit_manifest(
-        'irui-core = { path = "crates/irui-core", version = "0.1.0" }',
+        core_dependency,
         'irui-core = { package = "serde", version = "1" }',
     ) == 2
     core = ROOT / "crates" / "irui-core" / "Cargo.toml"
