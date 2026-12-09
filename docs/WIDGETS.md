@@ -1,9 +1,9 @@
 # Widgets
 
-Every built-in widget, how finished it is, and where to see it. Run
-`cargo run --example widgets` to render the gallery to
-`target/widgets-dark.ppm` and `target/widgets-light.ppm`, or add
-`--features window` to use it live.
+Every built-in widget, how finished it is, and where to see it.
+`cargo run --example widgets` opens the gallery. Add
+`--no-default-features` to write `target/widgets-dark.ppm`
+and `target/widgets-light.ppm` headlessly.
 
 ![Widget gallery, dark theme](images/widgets-dark.png)
 ![Widget gallery, light theme](images/widgets-light.png)
@@ -29,10 +29,12 @@ Every built-in widget, how finished it is, and where to see it. Run
 | Modal dialog | New | `modal` | Dims and blocks everything behind it |
 | Drag and drop | New | `drag_source`, `drop_target`, `dragging` | Ghost follows the pointer |
 | Floating layer | New | `floating` | Building block for popups |
-| Tree view | Planned | | |
+| Tree view | New | `kit::tree_view` | Keyboard navigation; walks your data through a callback |
 | Table sorting | Planned | | |
 | Date and color pickers | Planned | | |
-| Toasts, context menu | Planned | | |
+| Toasts | New | `kit::Toasts`, `kit::show_toasts` | Expire on their own |
+| Command palette | New | `kit::CommandPalette` | |
+| Context menu | Planned | | |
 
 "New" widgets have unit tests in `crates/irui-frontends/src/ui/widgets.rs`
 but have not been used in a real app yet, so their API may still change.

@@ -71,7 +71,7 @@ mcp = ["dep:serde_json", "dep:png", "automation"]
 png-output = ["mcp"]
 # Loopback endpoint (IRUI_AUTOMATION=1) that lets tests and AI agents click,
 # type, read the accessibility tree and take screenshots of a running app.
-automation = ["irui-frontends/automation"]
+automation = ["irui-frontends/automation", "irui-backend-os?/automation"]
 # Rasterize small SVG icon assets outside the rendering loop.
 svg-icons = ["dep:resvg"]
 # OS clipboard via arboard (Ctrl+V paste in the winit runner).
@@ -151,6 +151,9 @@ arboard = { version = "3", default-features = false, optional = true }
 # Kept for tests/integration.rs direct use (see `accesskit` feature).
 accesskit = { version = "0.25", optional = true }
 rfd = { version = "0.18", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [[example]]
 name = "bench_shaped_draw"

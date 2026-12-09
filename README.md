@@ -35,6 +35,23 @@ renders through a GPU renderer, a software rasterizer or a terminal.
   `irui mcp --attach` server lets an agent click, type, read the
   accessibility tree and take screenshots ([how](docs/cli.md#drive-a-running-app)).
 
+## See it
+
+![Tasks demo: adding a task, ticking one off, dragging to reorder, filtering and switching to the light theme](docs/images/todo-demo.gif)
+
+[`examples/todo.rs`](examples/todo.rs) is a complete to-do app in about 340
+lines of app code. It saves to a Markdown task list on a background thread
+after every change (a `Task` from `update`), reorders by drag and drop, filters
+with tabs, asks before clearing finished tasks, and follows the light or dark
+theme. Run it with `cargo run --example todo`. Open a plain Markdown task
+list in one instance at a time.
+
+| Dark | Light |
+| --- | --- |
+| ![Tasks app in the dark theme](docs/images/todo-dark.png) | ![Tasks app in the light theme](docs/images/todo-light.png) |
+
+Every widget, with its status, is in the [widget gallery](docs/WIDGETS.md).
+
 ## Quickstart
 
 Install Rust 1.96 or newer, then add [IRUI on crates.io](https://crates.io/crates/irui)

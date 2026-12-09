@@ -16,6 +16,9 @@ targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-
 [features]
 # Win32 native host (windows-rs). Only builds on Windows targets.
 windows = ["dep:windows", "dep:irui-frontends"]
+# Start the irui-frontends automation endpoint (IRUI_AUTOMATION=1) in the
+# Win32 loop, so `irui mcp --attach` can drive native-control apps.
+automation = ["irui-frontends?/automation"]
 # AppKit native host (objc2). Only builds on macOS targets.
 appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 # GTK4 native host (hand-written libgtk-4 FFI subset, no crate deps).

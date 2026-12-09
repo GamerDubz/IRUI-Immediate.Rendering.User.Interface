@@ -61,6 +61,17 @@ class CheckReportTests(unittest.TestCase):
             self.assertTrue(all(c["status"] == "not_run" and c["exit_code"] is None
                                 for c in checks[2:]))
 
+    def test_interrupt_writes_report_and_leaves_later_checks_unrun(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "interrupted.json"
+            with self.assertRaises(KeyboardInterrupt):
+                self.invoke(["--json-report", str(path)],
+                            [subprocess.CompletedProcess([], 0), KeyboardInterrupt()])
+            checks = json.loads(path.read_text(encoding="utf-8"))["checks"]
+            self.assertEqual((checks[0]["status"], checks[0]["exit_code"]), ("passed", 0))
+            self.assertEqual((checks[1]["status"], checks[1]["exit_code"]), ("interrupted", None))
+            self.assertTrue(all(c["status"] == "not_run" for c in checks[2:]))
+
     def test_spawn_error_and_existing_file(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "fail.json"

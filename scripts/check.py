@@ -21,7 +21,7 @@ def checks(separate_gpu_job: bool):
             "-p", "irui-backend-baremetal", "--no-default-features", "--target", target)
     yield (*cargo, "test", "--locked", "--workspace")
     yield (*cargo, "test", "--locked", "-p", "irui", "--example", "data_grid", "--example", "panels",
-        "--example", "gallery")
+        "--example", "gallery", "--example", "widgets", "--example", "todo")
     for feature in ("window", "shaped-text", "kasuari-layout", "grapheme"):
         yield (*cargo, "test", "--locked", "-p", "irui", "--features", feature)
     # GPU-less renderer tests (WGSL validation, instancing): GPU-dependent
