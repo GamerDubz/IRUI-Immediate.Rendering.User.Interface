@@ -101,8 +101,6 @@ vello = ["dep:wgpu", "dep:pollster", "irui-backend-gpu/vello"]
 tiny-skia = ["irui-backend-cpu/tiny-skia"]
 # Terminal (ANSI/crossterm) runner over the same scene.
 tui = ["irui-backend-tui/crossterm"]
-# Experimental reuse of retained scene items for unchanged subtrees.
-persistent-arena = ["irui-core/persistent-arena", "irui-frontends/persistent-arena"]
 # Native file dialogs via rfd (FileDialog seam on App).
 file-dialog = ["dep:rfd"]
 
