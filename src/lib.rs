@@ -43,6 +43,7 @@
 //!     app.write_ppm("frame.ppm").unwrap();
 //! }
 //! ```
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
 /// Crate version reported by the CLI and MCP server.

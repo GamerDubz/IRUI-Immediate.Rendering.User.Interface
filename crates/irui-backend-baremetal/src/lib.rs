@@ -6,6 +6,7 @@
 //! a const-generic ring array. Nothing here allocates after construction,
 //! and [`FixedSurface::ram_bytes`] / [`InputQueue::bytes`] report the exact
 //! static footprint so a target's RAM budget is checkable arithmetic.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 #![no_std]
 extern crate alloc;

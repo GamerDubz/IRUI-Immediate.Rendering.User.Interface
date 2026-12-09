@@ -61,6 +61,21 @@ jobs:
       - run: rustup toolchain install 1.96 --profile minimal
       - run: cargo +1.96 check --locked --workspace --all-targets --all-features
 
+  docs:
+    name: docs.rs build (nightly, all features)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig1-dev libwayland-dev
+      - run: rustup toolchain install nightly --profile minimal
+      # Same flags docs.rs uses (see [package.metadata.docs.rs]); broken links fail the build.
+      - run: cargo +nightly doc --locked --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
+
   appkit-runtime:
     name: AppKit host tests (macOS)
     runs-on: macos-26-intel
