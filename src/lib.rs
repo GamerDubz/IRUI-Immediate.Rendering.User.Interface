@@ -22,6 +22,7 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("softbuffer", cfg!(feature = "softbuffer")),
     ("persistent-arena", cfg!(feature = "persistent-arena")),
     ("file-dialog", cfg!(feature = "file-dialog")),
+    ("persist", cfg!(feature = "persist")),
 ];
 
 pub fn compiled_features() -> Vec<&'static str> {
@@ -36,6 +37,8 @@ pub fn compiled_features() -> Vec<&'static str> {
 pub mod clipboard;
 #[cfg(feature = "file-dialog")]
 pub mod file_dialog;
+#[cfg(feature = "persist")]
+pub mod persist;
 #[cfg(feature = "svg-icons")]
 pub mod svg;
 #[cfg(feature = "tiny-skia")]
@@ -53,8 +56,8 @@ pub use irui_layout::rope_editor;
 #[cfg(feature = "shaped-text")]
 pub use irui_layout::shaping;
 
-pub use irui_core::{anim, core, executor, geom};
-pub use irui_frontends::{extend, ui};
+pub use irui_core::{anim, core, executor, fuzzy, geom, history, i18n};
+pub use irui_frontends::{extend, kit, snapshot, ui};
 
 pub mod render {
     pub use irui_backend_tui::TerminalDevice;
@@ -110,6 +113,9 @@ pub use irui_core::core::{
     TextCache, TextEditor, TextSystem,
 };
 pub use irui_core::executor::{Executor, TaskId};
+pub use irui_core::fuzzy::{fuzzy_filter, fuzzy_match, FuzzyMatch};
+pub use irui_core::history::History;
+pub use irui_core::i18n::{Arg, Catalog, Localizer};
 pub use irui_core::render::{
     batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem,
 };

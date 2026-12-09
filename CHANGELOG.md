@@ -6,6 +6,20 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Added
 
+- App kit ([docs/APP_KIT.md](docs/APP_KIT.md), `examples/app_kit.rs`):
+  - `irui::snapshot`: golden-file snapshot tests for text, layout,
+    accessibility and pixels (dependency-free PNG with a diff image),
+    accepted with `IRUI_UPDATE_SNAPSHOTS=1`.
+  - `History<T>`: undo/redo for any model, with grouped edits and a step limit.
+  - `irui::fuzzy` and `kit::CommandPalette`: smart-case fuzzy ranking and a
+    palette widget.
+  - `kit::Toasts`: notifications that wake the app only when one expires.
+  - `kit::tree_view` / `TreeState`: expandable tree with keyboard navigation.
+  - `irui::i18n`: message catalogs with `{name}` arguments, CLDR plural
+    rules, locale fallback, RTL detection and missing-key reports.
+  - `irui::persist` (feature `persist`): atomic JSON state files in the
+    platform config folder that skip unchanged writes.
+- `Ui::input()` exposes the frame's raw input to widgets outside `ui.rs`.
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
 
