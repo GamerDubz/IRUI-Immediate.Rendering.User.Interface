@@ -82,6 +82,13 @@ impl<H: NativeHost> Projector<H> {
 #[cfg(all(feature = "windows", target_os = "windows"))]
 pub mod windows_host;
 
+#[cfg(any(
+    test,
+    all(feature = "appkit", target_os = "macos"),
+    all(feature = "uikit", any(target_os = "ios", target_os = "tvos")),
+))]
+mod apple_control_events;
+
 #[cfg(all(feature = "appkit", target_os = "macos"))]
 pub mod apple_host;
 
