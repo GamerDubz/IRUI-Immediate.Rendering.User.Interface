@@ -111,7 +111,9 @@ fn render(width: u32, height: u32, rgba: &[u8]) -> Result<CpuRenderer, Box<dyn E
 }
 
 fn write_ppm(renderer: &CpuRenderer, path: &Path) -> std::io::Result<()> {
-    let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty())
+    let directory = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
     {
@@ -145,7 +147,10 @@ mod tests {
         let first = render(1, 1, &[255, 0, 0, 255]).unwrap();
         write_ppm(&first, &path).unwrap();
         let second = render(1, 1, &[0, 0, 255, 255]).unwrap();
-        assert_eq!(write_ppm(&second, &path).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            write_ppm(&second, &path).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"P6\n1 1\n255\n\xff\0\0");
         assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 1);
     }
