@@ -117,6 +117,9 @@ impl Program for Demo {
                     "Streaming…"
                 });
             });
+            if max_rows == 0 {
+                return;
+            }
             let preview = model.transcript.preview();
             let rows = &model.transcript.rows;
             let start = (rows.len() + usize::from(preview.is_some())).saturating_sub(max_rows);
@@ -220,6 +223,22 @@ mod tests {
                 Kind::Text
             ]
         );
+    }
+
+    #[test]
+    fn short_view_keeps_pending_line_for_resize() {
+        let mut model = Model {
+            paused: true,
+            ..Model::default()
+        };
+        model.advance();
+        let mut app = App::<Demo>::new(model, Size::new(560.0, 100.0));
+        app.frame(&FrameInput::default());
+        assert!(app.find_rect("Resume").is_some());
+        assert!(app.find_rect("Bui").is_none());
+        app.resize(Size::new(560.0, 125.0));
+        app.frame(&FrameInput::default());
+        assert!(app.find_rect("Bui").is_some());
     }
 
     #[test]
