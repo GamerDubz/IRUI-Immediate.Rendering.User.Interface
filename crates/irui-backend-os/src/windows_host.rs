@@ -256,6 +256,7 @@ pub struct Win32Host {
 impl Win32Host {
     /// Creates and shows a top-level window of `width` × `height` to host native controls.
     pub fn new(title: &str, width: u32, height: u32) -> Result<Self, HostError> {
+        enable_dpi_awareness();
         register_class_once();
         let (class, name) = (wide(CLASS_NAME), wide(title));
         // SAFETY: NUL-terminated UTF-16 buffers outlive CreateWindowExW; class registered above.
@@ -720,7 +721,6 @@ impl<P: Program> Win32App<P> {
     /// Open a window titled `title` whose client area is `size` logical
     /// pixels, run the first frame and project it.
     pub fn new(model: P::Model, title: &str, size: Size) -> Result<Self, HostError> {
-        enable_dpi_awareness();
         let mut host = Win32Host::new(title, size.w as u32, size.h as u32)?;
         // SAFETY: the host owns `root`.
         host.set_dpi(unsafe { GetDpiForWindow(host.root) });
