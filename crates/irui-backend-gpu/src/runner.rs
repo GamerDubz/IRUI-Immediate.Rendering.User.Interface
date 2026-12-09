@@ -82,6 +82,9 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
     fn paste(&self) -> Option<String> {
         RunnerExtras::paste()
     }
+    fn copy(&self, text: &str) {
+        RunnerExtras::copy(text);
+    }
 }
 
 pub fn run_windowed<P: Program>(

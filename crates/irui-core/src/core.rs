@@ -595,6 +595,8 @@ pub enum KeyAction {
     Space,
     PageUp,
     PageDown,
+    Up,
+    Down,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

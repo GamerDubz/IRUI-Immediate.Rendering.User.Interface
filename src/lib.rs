@@ -53,7 +53,7 @@ pub use irui_layout::rope_editor;
 #[cfg(feature = "shaped-text")]
 pub use irui_layout::shaping;
 
-pub use irui_core::{anim, core, executor, geom};
+pub use irui_core::{anim, core, executor, geom, text_edit};
 pub use irui_frontends::{extend, ui};
 
 pub mod render {
@@ -113,10 +113,11 @@ pub use irui_core::executor::{Executor, TaskId};
 pub use irui_core::render::{
     batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem,
 };
+pub use irui_core::text_edit::{EditCommand, EditState, KeyMods, TextBuffer};
 pub use irui_core::tree::{
     arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,
     AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,
-    NodeSnapshot, Retained, SpatialIndex, WidgetEvent, WidgetRegistry,
+    NodeSnapshot, Retained, SpatialIndex, TextCaret, WidgetEvent, WidgetRegistry,
 };
 #[cfg(feature = "persistent-arena")]
 pub use irui_core::tree::{build_scene_persistent, PrevScene};

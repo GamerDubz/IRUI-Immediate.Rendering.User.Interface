@@ -8,6 +8,21 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
+- Text fields are now full editors: a drawn caret, selection (Shift+arrows,
+  click, drag, Shift+click), word movement and deletion, select all, copy, cut,
+  paste, and undo/redo with typing merged per word. `text_area` and
+  `text_editor` take Enter and Up/Down. Long single-line text scrolls to keep
+  the caret visible. The engine is `irui::text_edit::EditState`, usable on its own.
+- `TestHarness` can drive text fields: `press_with`, `backspace`, `command`,
+  `paste`, `ime_preedit`, `ime_commit`.
+
+### Fixed
+
+- IME input works in winit windows: IME was never enabled, so composition
+  events never arrived. It is now on while a text field has focus, and the
+  candidate window follows the caret. A composition replaces the selection and
+  keys go to the IME while it is open.
+- Copy and cut reach the OS clipboard (`clipboard` feature); before only paste did.
 
 ### Changed
 

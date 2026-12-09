@@ -2,6 +2,7 @@
 
 use irui_core::core::KeyAction;
 use ropey::Rope;
+use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
 pub struct RopeEditor {
@@ -84,6 +85,20 @@ impl RopeEditor {
             KeyAction::Delete => self.delete(),
             _ => {}
         }
+    }
+}
+
+impl irui_core::text_edit::TextBuffer for RopeEditor {
+    fn text(&self) -> Cow<'_, str> {
+        Cow::Owned(String::from(&self.rope))
+    }
+    fn replace(&mut self, range: core::ops::Range<usize>, with: &str) {
+        let (s, e) = (
+            self.rope.byte_to_char(range.start),
+            self.rope.byte_to_char(range.end),
+        );
+        self.rope.remove(s..e);
+        self.rope.insert(s, with);
     }
 }
 

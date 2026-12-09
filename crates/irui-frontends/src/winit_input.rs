@@ -2,6 +2,7 @@
 
 use crate::ui::{App, FrameInput, Program};
 use irui_core::core::{KeyAction, NodeId, Point, Size};
+use irui_core::text_edit::{EditCommand, KeyMods};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -57,8 +58,12 @@ impl WinitInput {
                 f.ime_commit = Some(s);
                 f.ime_composition = None;
             }
-            WindowEvent::Ime(Ime::Preedit(s, _)) => {
+            WindowEvent::Ime(Ime::Preedit(s, cursor)) => {
+                f.ime_cursor = cursor.map(|(start, _)| start);
                 f.ime_composition = (!s.is_empty()).then_some(s)
+            }
+            WindowEvent::Ime(Ime::Disabled) => {
+                (f.ime_composition, f.ime_cursor) = (None, None);
             }
             WindowEvent::Ime(_) => {}
             WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
@@ -67,6 +72,7 @@ impl WinitInput {
                 }
                 self.press(
                     key.physical_key,
+                    &key.logical_key,
                     key.repeat,
                     key.text.as_deref(),
                     read_clipboard,
@@ -77,13 +83,34 @@ impl WinitInput {
         InputResponse::Redraw
     }
 
+    /// Shortcut modifier: Cmd on macOS, Ctrl elsewhere. Ctrl+Alt is AltGr
+    /// on Windows layouts, which types characters, so it is not a shortcut.
+    fn command_held(&self) -> bool {
+        let m = self.modifiers;
+        if cfg!(target_os = "macos") {
+            m.super_key()
+        } else {
+            m.control_key() && !m.alt_key()
+        }
+    }
+
     fn press(
         &mut self,
         key: PhysicalKey,
+        logical: &Key,
         repeat: bool,
         text: Option<&str>,
         read_cb: impl FnOnce() -> Option<String>,
     ) {
+        let m = self.modifiers;
+        self.frame.mods = KeyMods {
+            shift: m.shift_key(),
+            word: if cfg!(target_os = "macos") {
+                m.alt_key()
+            } else {
+                m.control_key()
+            },
+        };
         self.frame.backspace |= key == PhysicalKey::Code(KeyCode::Backspace);
         self.frame.key = match key {
             PhysicalKey::Code(KeyCode::Tab) => Some(if self.modifiers.shift_key() {
@@ -93,6 +120,8 @@ impl WinitInput {
             }),
             PhysicalKey::Code(KeyCode::ArrowLeft) => Some(KeyAction::Left),
             PhysicalKey::Code(KeyCode::ArrowRight) => Some(KeyAction::Right),
+            PhysicalKey::Code(KeyCode::ArrowUp) => Some(KeyAction::Up),
+            PhysicalKey::Code(KeyCode::ArrowDown) => Some(KeyAction::Down),
             PhysicalKey::Code(KeyCode::Home) => Some(KeyAction::Home),
             PhysicalKey::Code(KeyCode::End) => Some(KeyAction::End),
             PhysicalKey::Code(KeyCode::PageUp) => Some(KeyAction::PageUp),
@@ -104,10 +133,28 @@ impl WinitInput {
             PhysicalKey::Code(KeyCode::Space) if !repeat => Some(KeyAction::Space),
             _ => None,
         };
-        if key == PhysicalKey::Code(KeyCode::KeyV) && self.modifiers.control_key() {
-            if let Some(t) = read_cb() {
-                self.frame.paste = Some(t);
+        if self.command_held() {
+            // Letters by their logical key, so AZERTY's Ctrl+Z is undo.
+            let letter = match logical {
+                Key::Character(c) => c.to_lowercase(),
+                _ => String::new(),
+            };
+            let shift = m.shift_key();
+            self.frame.command = match letter.as_str() {
+                "a" => Some(EditCommand::SelectAll),
+                "c" => Some(EditCommand::Copy),
+                "x" => Some(EditCommand::Cut),
+                "z" if shift => Some(EditCommand::Redo),
+                "z" => Some(EditCommand::Undo),
+                "y" => Some(EditCommand::Redo),
+                _ => self.frame.command,
+            };
+            if letter == "v" {
+                if let Some(t) = read_cb() {
+                    self.frame.paste = Some(t);
+                }
             }
+            return; // shortcut chords never type text
         }
         if let Some(t) = text {
             self.frame
@@ -131,8 +178,11 @@ impl WinitInput {
             backspace: std::mem::take(&mut f.backspace),
             paste: f.paste.take(),
             ime_composition: f.ime_composition.clone(),
+            ime_cursor: f.ime_cursor,
             ime_commit: f.ime_commit.take(),
             key: f.key.take(),
+            mods: f.mods,
+            command: f.command.take(),
             access_click,
         };
         if let Some(p) = pointer {
@@ -170,6 +220,8 @@ pub trait WinitBackend<P: Program, E: 'static> {
     fn paste(&self) -> Option<String> {
         None
     }
+    /// Write text a field copied or cut (Ctrl/Cmd+C, X) to the OS clipboard.
+    fn copy(&self, _text: &str) {}
 }
 
 /// Define `RunnerEvent` and `RunnerExtras` for winit runners (AccessKit, ui-events, clipboard).
@@ -295,8 +347,35 @@ macro_rules! define_winit_runner_extras {
                 #[cfg(not(feature = "clipboard"))]
                 None
             }
+            fn copy(_text: &str) {
+                #[cfg(feature = "clipboard")]
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    let _ = cb.set_text(_text);
+                }
+            }
         }
     };
+}
+
+/// Allow IME only while a text field has focus (so games and buttons get
+/// raw keys), and keep the candidate window next to the caret.
+fn sync_ime(
+    w: &winit::window::Window,
+    state: &mut (bool, Option<irui_core::core::Rect>),
+    area: Option<irui_core::core::Rect>,
+) {
+    use winit::dpi::{PhysicalPosition, PhysicalSize};
+    if state.0 != area.is_some() {
+        w.set_ime_allowed(area.is_some());
+        state.0 = area.is_some();
+    }
+    if let Some(r) = area.filter(|&r| Some(r) != state.1) {
+        w.set_ime_cursor_area(
+            PhysicalPosition::new(r.x as f64, r.y as f64),
+            PhysicalSize::new(r.w.max(1.0) as f64, r.h.max(1.0) as f64),
+        );
+    }
+    state.1 = area;
 }
 
 /// Shared winit event loop used by both GPU and CPU windowed runners.
@@ -318,6 +397,8 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         app: Option<App<P>>,
         window: Option<Arc<Window>>,
         input: WinitInput,
+        /// IME state pushed to the window: allowed, and the caret area.
+        ime: (bool, Option<irui_core::core::Rect>),
         trace_path: Option<std::path::PathBuf>,
         deadline: Option<Instant>,
         waker_registered: bool,
@@ -430,6 +511,12 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                 WindowEvent::RedrawRequested => {
                     if let Some(a) = &mut self.app {
                         self.backend.on_redraw(a, &mut self.input);
+                        if let Some(t) = a.take_copied_text() {
+                            self.backend.copy(&t);
+                        }
+                        if let Some(w) = &self.window {
+                            sync_ime(w, &mut self.ime, a.ime_cursor_area());
+                        }
                     }
                 }
                 other => match self.input.on_event(other, || self.backend.paste()) {
@@ -452,6 +539,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         app: None,
         window: None,
         input: WinitInput::default(),
+        ime: (false, None),
         trace_path: trace
             .then(|| std::env::var_os("IRUI_TRACE_FILE").map(Into::into))
             .flatten(),
@@ -538,6 +626,7 @@ mod tests {
         assert!(inp.take_frame(None, None).mouse.is_none());
 
         let code = PhysicalKey::Code;
+        let (none, v) = (Key::Named(NamedKey::Tab), Key::Character("v".into()));
         assert_eq!(
             inp.on_event(
                 WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into()),
@@ -545,22 +634,24 @@ mod tests {
             ),
             InputResponse::NoRedraw
         );
-        inp.press(code(KeyCode::Tab), true, Some("\t"), no_cb);
+        inp.press(code(KeyCode::Tab), &none, true, Some("\t"), no_cb);
         let f = inp.take_frame(None, None);
         assert!(f.key == Some(KeyAction::BackTab) && f.text.is_empty());
         for (rep, act) in [(false, Some(KeyAction::Enter)), (true, None)] {
-            inp.press(code(KeyCode::NumpadEnter), rep, Some("\r"), no_cb);
+            inp.press(code(KeyCode::NumpadEnter), &none, rep, Some("\r"), no_cb);
             assert_eq!(inp.take_frame(None, None).key, act);
         }
-        inp.press(code(KeyCode::Backspace), true, Some("\u{8}"), no_cb);
-        inp.press(code(KeyCode::Space), true, Some(" "), no_cb);
-        inp.press(code(KeyCode::KeyV), false, Some("é\n\r\u{7}"), no_cb);
+        inp.press(code(KeyCode::Backspace), &none, true, Some("\u{8}"), no_cb);
+        inp.press(code(KeyCode::Space), &none, true, Some(" "), no_cb);
+        inp.press(code(KeyCode::KeyV), &v, false, Some("é\n\r\u{7}"), no_cb);
         inp.on_event(
             WindowEvent::ModifiersChanged(ModifiersState::CONTROL.into()),
             no_cb,
         );
-        inp.press(code(KeyCode::KeyV), false, None, || Some("paste".into()));
-        inp.press(code(KeyCode::KeyV), true, None, || None);
+        inp.press(code(KeyCode::KeyV), &v, false, None, || {
+            Some("paste".into())
+        });
+        inp.press(code(KeyCode::KeyV), &v, true, None, || None);
         let f = inp.take_frame(None, None);
         assert_eq!(
             (f.backspace, f.key, f.text.as_str(), f.paste.as_deref()),
@@ -588,5 +679,80 @@ mod tests {
             (None, Some("日本"))
         );
         assert!(inp.take_frame(None, None).ime_commit.is_none());
+    }
+    #[test]
+    fn shortcuts_modifiers_and_arrows() {
+        let (mut inp, no_cb) = (WinitInput::default(), || None);
+        let code = PhysicalKey::Code;
+        let ch = |c: &str| Key::Character(c.into());
+        let mods = |inp: &mut WinitInput, m: ModifiersState| {
+            inp.on_event(WindowEvent::ModifiersChanged(m.into()), || None);
+        };
+        let cmd = if cfg!(target_os = "macos") {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL
+        };
+        mods(&mut inp, cmd);
+        for (k, want) in [
+            ("a", EditCommand::SelectAll),
+            ("C", EditCommand::Copy),
+            ("x", EditCommand::Cut),
+            ("z", EditCommand::Undo),
+            ("y", EditCommand::Redo),
+        ] {
+            inp.press(code(KeyCode::KeyQ), &ch(k), false, Some(k), no_cb);
+            let f = inp.take_frame(None, None);
+            assert_eq!((f.command, f.text.as_str()), (Some(want), ""), "{k}");
+        }
+        mods(&mut inp, cmd | ModifiersState::SHIFT);
+        inp.press(code(KeyCode::KeyZ), &ch("z"), false, Some("Z"), no_cb);
+        assert_eq!(inp.take_frame(None, None).command, Some(EditCommand::Redo));
+        // AltGr (Ctrl+Alt on Windows layouts) types text, not shortcuts.
+        if !cfg!(target_os = "macos") {
+            mods(&mut inp, ModifiersState::CONTROL | ModifiersState::ALT);
+            inp.press(code(KeyCode::KeyQ), &ch("@"), false, Some("@"), no_cb);
+            let f = inp.take_frame(None, None);
+            assert_eq!((f.command, f.text.as_str()), (None, "@"));
+        }
+        let word = if cfg!(target_os = "macos") {
+            ModifiersState::ALT
+        } else {
+            ModifiersState::CONTROL
+        };
+        mods(&mut inp, word | ModifiersState::SHIFT);
+        let named = Key::Named(NamedKey::ArrowLeft);
+        inp.press(code(KeyCode::ArrowLeft), &named, false, None, no_cb);
+        let f = inp.take_frame(None, None);
+        assert_eq!(
+            (f.key, f.mods),
+            (
+                Some(KeyAction::Left),
+                KeyMods {
+                    shift: true,
+                    word: true
+                }
+            )
+        );
+        mods(&mut inp, ModifiersState::empty());
+        for (c, k) in [
+            (KeyCode::ArrowUp, KeyAction::Up),
+            (KeyCode::ArrowDown, KeyAction::Down),
+        ] {
+            inp.press(code(c), &named, false, None, no_cb);
+            let f = inp.take_frame(None, None);
+            assert_eq!((f.key, f.mods), (Some(k), KeyMods::default()));
+        }
+        inp.on_event(
+            WindowEvent::Ime(Ime::Preedit("にほ".into(), Some((3, 3)))),
+            || None,
+        );
+        let f = inp.take_frame(None, None);
+        assert_eq!(
+            (f.ime_composition.as_deref(), f.ime_cursor),
+            (Some("にほ"), Some(3))
+        );
+        inp.on_event(WindowEvent::Ime(Ime::Disabled), || None);
+        assert!(inp.take_frame(None, None).ime_composition.is_none());
     }
 }
