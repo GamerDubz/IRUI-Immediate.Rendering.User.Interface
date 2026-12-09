@@ -6,3 +6,9 @@
 *.ppm
 *.png
 __pycache__/
+
+# Snapshot test outputs awaiting review (see irui::snapshot)
+*.snap.new
+*.new.png
+*.diff.png
+!/tests/snapshots/*.png

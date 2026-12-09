@@ -16,7 +16,9 @@ pub mod extend;
 pub mod html;
 #[cfg(feature = "ui-events")]
 pub mod input;
+pub mod kit;
 mod perfetto;
+pub mod snapshot;
 pub mod ui;
 #[cfg(feature = "winit-input")]
 #[doc(hidden)]
