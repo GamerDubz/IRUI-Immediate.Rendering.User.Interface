@@ -33,6 +33,11 @@ pub enum Kind {
     Custom,
 }
 
+/// Width a label may exceed its box by before it wraps. Covers float error
+/// from adding and then removing padding, which otherwise wraps a label that
+/// was measured to fit exactly.
+const WRAP_SLACK: f32 = 0.01;
+
 /// A widget from another toolkit (Floem/Xilem-style custom view) hosted inside
 /// IRUI's tree: it measures itself, paints into the shared scene, and
 /// receives pointer events. Implementations are recreated by the view each
@@ -312,7 +317,8 @@ impl LayoutCtx<'_> {
             Kind::Label => {
                 let ts = self.text.measure_size(self.interner, n.text, st.font_size);
                 let aw = avail.w - pad.horizontal();
-                let ts = if aw > 0.0 && ts.w > aw {
+                // Small slack: `w + pad - pad` can land a hair under `w`.
+                let ts = if aw > 0.0 && ts.w > aw + WRAP_SLACK {
                     self.text
                         .measure_wrapped_str(self.interner, n.text, st.font_size, aw)
                 } else {
@@ -900,7 +906,7 @@ impl SceneCtx<'_> {
                     .measure_size(self.interner, node.text, st.font_size)
                     .w;
                 let (x, y0) = (rect.x + st.padding.left, rect.y + st.padding.top);
-                if max_w <= 0.0 || sw <= max_w {
+                if max_w <= 0.0 || sw <= max_w + WRAP_SLACK {
                     self.items.push(ti(x, y0, node.text));
                 } else {
                     let full = self.interner.resolve(node.text).to_owned();
@@ -965,12 +971,15 @@ impl SceneCtx<'_> {
                 } else {
                     st.bg.unwrap_or(hex(0x2a2a33))
                 };
-                self.items.push(ri(b, fill, 4.0, Some(st.fg)));
+                // `radius` >= 9 turns the 18px box into a circle (radio).
+                let round = st.radius >= 9.0;
+                self.items
+                    .push(ri(b, fill, st.radius.max(4.0), Some(st.fg)));
                 if node.checked {
                     self.items.push(ri(
                         r(b.x + 5.0, b.y + 5.0, 8.0, 8.0),
                         st.bg.unwrap_or(hex(0x111116)),
-                        2.0,
+                        if round { 4.0 } else { 2.0 },
                         None,
                     ));
                 }
@@ -981,7 +990,8 @@ impl SceneCtx<'_> {
                     .push(ti(rect.x + 24.0, rect.y + (rect.h - ts.h) / 2.0, node.text));
             }
             Kind::Progress => {
-                self.items.push(ri(rect, hex(0x3c3c48), 2.0, None));
+                self.items
+                    .push(ri(rect, st.border.unwrap_or(hex(0x3c3c48)), 2.0, None));
                 let frac = node.value.clamp(0.0, 1.0) as f32;
                 if frac > 0.0 {
                     self.items.push(ri(
@@ -994,7 +1004,8 @@ impl SceneCtx<'_> {
             }
             Kind::Slider => {
                 let tr = r(rect.x, rect.y + (rect.h - 4.0) / 2.0, rect.w, 4.0);
-                self.items.push(ri(tr, hex(0x3c3c48), 2.0, None));
+                let track = st.border.unwrap_or(hex(0x3c3c48));
+                self.items.push(ri(tr, track, 2.0, None));
                 let fw = rect.w * node.value.clamp(0.0, 1.0) as f32;
                 if fw > 0.0 {
                     self.items.push(ri(

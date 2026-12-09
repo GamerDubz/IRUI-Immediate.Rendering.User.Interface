@@ -106,7 +106,7 @@ pub use irui_layout::shaping;
 
 pub mod prelude;
 
-pub use irui_core::{anim, core, executor, geom};
+pub use irui_core::{anim, core, executor, geom, theme};
 pub use irui_frontends::{effect, extend, ui};
 
 /// Scene types and devices from `irui-core`, plus the terminal device.
@@ -171,6 +171,7 @@ pub use irui_core::executor::{Executor, TaskId};
 pub use irui_core::render::{
     batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem,
 };
+pub use irui_core::theme::{Theme, ThemeMode};
 pub use irui_core::tree::{
     arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,
     AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,

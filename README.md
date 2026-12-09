@@ -125,6 +125,11 @@ Click **Reload layout** to apply edits to the file. An invalid or unreadable
 file leaves the current layout intact. To validate the file without opening a
 window, run `cargo run --locked --example panels -- --check-layout panels.layout`.
 
+## Widgets and themes
+
+`cargo run --locked --example widgets` renders every widget in the light and
+dark themes. See [docs/WIDGETS.md](docs/WIDGETS.md) for each widget's status.
+
 ## Component workbench
 
 Run `cargo run --locked --features window,clipboard --example gallery` for a

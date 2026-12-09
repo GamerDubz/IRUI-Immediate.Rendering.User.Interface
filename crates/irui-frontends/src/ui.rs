@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 /// Node ID of the root container every view builds into.
 pub const ROOT_ID: NodeId = 0xffff_ffff_ffff_fffe;
 
+mod widgets;
+use irui_core::theme::Theme;
+
 macro_rules! fns {
     ($($item:item)*) => { $($item)* };
 }
@@ -275,6 +278,7 @@ pub struct Ui<'a, M> {
     /// Node ids whose paint must be damaged this frame even if their
     /// structural hash is unchanged (custom-widget internal state changes).
     pub force_damage: Vec<NodeId>,
+    ext: widgets::WidgetState,
 }
 
 #[inline(always)]
@@ -407,6 +411,7 @@ impl<'a, M> Ui<'a, M> {
             context,
             pending: Vec::new(),
             force_damage: Vec::new(),
+            ext: Default::default(),
         }
     }
 
@@ -428,7 +433,7 @@ impl<'a, M> Ui<'a, M> {
         /// context, without the generic threading): theme/services lookup.
         pub fn context<T: Any>(&self) -> Option<&T> { self.context.as_deref().and_then(|b| b.downcast_ref()) }
         fn prev_rect(&self, id: NodeId) -> Option<Rect> { self.prev_rects.get(&id).copied() }
-        fn clicked_rect(&self, r: Rect) -> bool { self.input.click_edge && self.input.mouse.is_some_and(|m| r.contains(m)) }
+        fn clicked_rect(&self, r: Rect) -> bool { self.input.click_edge && self.input.mouse.is_some_and(|m| r.contains(m) && !self.occluded(m)) }
         fn activated(&self, id: NodeId) -> bool {
             self.input.access_click == Some(id) || (self.input.click_edge && self.prev_rect(id).is_some_and(|r| self.clicked_rect(r)))
         }
@@ -827,6 +832,7 @@ impl<'a, M> Ui<'a, M> {
         checked: bool,
     ) -> usize {
         let (parent, id) = self.resolve_id(kind, std::panic::Location::caller(), true);
+        style = self.ext.theme.resolve(kind, style);
         if style.width.is_none() && kind == Kind::Slider {
             style.width = Some(160.0);
         }
@@ -858,12 +864,13 @@ impl<'a, M> Ui<'a, M> {
         if s.gap == 0.0 {
             s.gap = 8.0;
         }
-        s.radius = s.radius.max(8.0);
+        let t = self.ext.theme;
+        s.radius = s.radius.max(t.radius_lg);
         s.direction = Direction::Column;
-        s.bg.get_or_insert(Color::from_hex(0x1e1e28));
-        s.border.get_or_insert(Color::from_hex(0x3c3c48));
+        s.bg.get_or_insert(t.surface);
+        s.border.get_or_insert(t.border);
         self.container(s, |ui| {
-            ui.label_styled(title, Style::default().fg(Color::WHITE).font_size(16.0));
+            ui.label_styled(title, Style::default().font_size(t.font_size_lg));
             f(ui);
         });
     }
@@ -873,12 +880,15 @@ impl<'a, M> Ui<'a, M> {
         if s.padding == Edges::ZERO {
             s.padding = Edges::symmetric(14.0, 7.0);
         }
-        let bg = s.bg.unwrap_or(Color::from_hex(0x2e8bff));
-        s = s.fg(Color::WHITE).radius(6.0).bg(if enabled {
-            bg
-        } else {
-            bg.lerp(Color::from_hex(0x4a4a4a), 0.85)
-        });
+        let t = self.ext.theme;
+        let bg = s.bg.unwrap_or(t.accent);
+        if s.fg == Style::DEFAULT_FG {
+            s.fg = t.on_accent;
+        }
+        let radius = s.radius.max(t.radius_md);
+        s = s
+            .radius(radius)
+            .bg(if enabled { bg } else { t.disabled_fill(bg) });
         let idx = self.push_node(Kind::Button, text, s, 0.0, false);
         let n = self.arena.get_mut(idx);
         (n.disabled, n.keyboard_button) = (!enabled, enabled && keyboard);
@@ -899,12 +909,12 @@ impl<'a, M> Ui<'a, M> {
 
     /// Returns (changed, new_value 0..1).
     #[track_caller]
-    pub fn slider(&mut self, value: f64, mut style: Style) -> (bool, f64) {
+    pub fn slider(&mut self, value: f64, style: Style) -> (bool, f64) {
         let (mut v, mut changed) = (value.clamp(0.0, 1.0), false);
         if self.input.mouse_down {
             let id = self.node_id_peek(Kind::Slider);
             if let (Some(r), Some(m)) = (self.prev_rect(id), self.input.mouse) {
-                if r.inflate(6.0).contains(m) {
+                if r.inflate(6.0).contains(m) && !self.occluded(m) {
                     let nv = ((m.x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64;
                     if (nv - v).abs() > f64::EPSILON {
                         (v, changed) = (nv, true);
@@ -912,7 +922,6 @@ impl<'a, M> Ui<'a, M> {
                 }
             }
         }
-        style.bg.get_or_insert(Color::from_hex(0x2e8bff));
         self.push_node(Kind::Slider, "", style, v, false);
         (changed, v)
     }
@@ -987,7 +996,7 @@ impl<'a, M> Ui<'a, M> {
             self.push_node(
                 Kind::TextInput,
                 ph,
-                style.fg(Color::from_hex(0x8a8a95)),
+                style.fg(self.ext.theme.text_muted),
                 0.0,
                 false,
             );
@@ -1331,6 +1340,8 @@ struct AppInner {
     new_info: FastMap<NodeId, (Kind, InternId)>,
     new_order: Vec<NodeId>,
     batches: Vec<Batch>,
+    ext: widgets::WidgetState,
+    floating_ids: Vec<NodeId>,
 }
 
 /// Messages handled per frame before the rest wait for the next one, so a
@@ -1370,7 +1381,7 @@ impl<P: Program> App<P> {
             renderer: CpuRenderer::new(
                 viewport.w as u32,
                 viewport.h as u32,
-                Color::from_hex(0x14141a),
+                Theme::dark().background,
             ),
             gpu: NullGpu::default(),
             stats: Stats::default(),
@@ -1463,6 +1474,11 @@ impl<P: Program> App<P> {
         /// Run `msg` through [`Program::update`] now and start the command it
         /// returns. Its messages arrive on later frames.
         pub fn dispatch(&mut self, msg: P::Msg) { self.update(msg); }
+        /// The current theme.
+        pub fn theme(&self) -> &Theme { &self.inner.ext.theme }
+        /// Switch theme; the next frame repaints the whole window with it.
+        /// A view can also switch with [`Ui::set_theme`].
+        pub fn set_theme(&mut self, theme: Theme) { self.inner.ext.theme = theme; }
         fn has_active_motion(&self) -> bool { self.inner.motion_states.values().any(|s| s.iter().any(|sp| !sp.is_settled())) }
     }
 
@@ -1572,6 +1588,11 @@ impl<P: Program> App<P> {
     }
 
     fn finish_frame(&mut self, input: &FrameInput) {
+        let ext = &mut self.inner.ext;
+        if !input.mouse_down {
+            ext.drag = None;
+        }
+        ext.prev_mouse_down = input.mouse_down;
         self.inner.motion_wake_at = self
             .has_active_motion()
             .then(|| Instant::now() + Duration::from_millis(16));
@@ -1648,17 +1669,20 @@ impl<P: Program> App<P> {
             st.push(UiFrame::new(root, ROOT_ID));
             ui.stack = st;
             ui.viewport = Some(self.viewport);
+            ui.ext = std::mem::take(&mut d.ext);
+            ui.ext.floating.clear();
             track_into(&mut d.deps, || P::view(&mut self.model, &mut ui));
             if let Some(idx) = ui.focused_button {
                 let n = ui.arena.get_mut(idx);
                 if *ui.focus == Some(n.id) {
-                    n.style.border = Some(Color::from_hex(0xffe080));
+                    n.style.border = Some(ui.ext.theme.focus);
                 }
             }
             if ui.focus.is_some_and(|id| !ui.focusables.contains(&id)) {
                 *ui.focus = None;
             }
             (d.loc_counts, d.fmt_buf, d.ui_stack) = (ui.loc_counts, ui.fmt_buf, ui.stack);
+            d.ext = std::mem::take(&mut ui.ext);
             (
                 std::mem::take(&mut ui.pending),
                 std::mem::take(&mut ui.force_damage),
@@ -1666,6 +1690,8 @@ impl<P: Program> App<P> {
         };
         d.retained.rects = prev_rects;
         d.memo.end_frame();
+        let theme_changed = self.renderer.clear != d.ext.theme.background;
+        let flow_children = attach_floating(d, root);
 
         let had_msgs = !pending.is_empty();
         for m in pending {
@@ -1744,17 +1770,7 @@ impl<P: Program> App<P> {
         d.new_order.clear();
         d.new_hashes.clear();
         d.new_info.clear();
-        irui_layout::arrange(
-            &d.arena,
-            &d.interner,
-            &mut d.text_cache,
-            &mut d.layout_cache,
-            root,
-            vp_rect,
-            &mut d.new_rects,
-            &mut d.new_order,
-            Some(&d.customs),
-        );
+        arrange_with_floating(d, root, vp_rect, flow_children);
         collect_info(&d.arena, root, &mut d.new_hashes, &mut d.new_info);
 
         if !d.motion_states.is_empty() || !d.motions_pending.is_empty() {
@@ -1793,6 +1809,10 @@ impl<P: Program> App<P> {
         }
 
         let mut damage = diff(&d.retained, &d.new_rects, &d.new_hashes);
+        if theme_changed {
+            self.renderer.clear = d.ext.theme.background;
+            damage.add(vp_rect);
+        }
         for id in forced.into_iter().chain(d.pending_force.drain(..)) {
             if let Some(&r) = d.new_rects.get(&id) {
                 damage.add(r);
@@ -2178,6 +2198,106 @@ impl<P: Program> TestHarness<P> {
             s.push('\n');
         }
         s
+    }
+}
+
+/// Give the root the theme background (unless the view set one), then hang
+/// this frame's floating subtrees off the root, after its other children, so
+/// every tree walk (hashing, painting, accessibility) sees them on top.
+/// Returns the root's last in-flow child and in-flow child count, which
+/// layout needs to lay the floating part out separately.
+fn attach_floating(d: &mut AppInner, root: usize) -> (Option<usize>, u32) {
+    let bg = d.ext.theme.background;
+    let r = d.arena.get_mut(root);
+    if r.style.bg.is_none() && bg != Theme::dark().background {
+        r.style.bg = Some(bg);
+    }
+    let flow = (r.last_child, r.child_count);
+    d.floating_ids.clear();
+    for &(idx, _) in &d.ext.floating {
+        d.floating_ids.push(d.arena.get(idx).id);
+        if let Some(l) = d.arena.get(root).last_child {
+            d.arena.get_mut(l).next_sibling = Some(idx);
+        } else {
+            d.arena.get_mut(root).first_child = Some(idx);
+        }
+        let r = d.arena.get_mut(root);
+        r.last_child = Some(idx);
+        r.child_count += 1;
+    }
+    flow
+}
+
+/// Lay out the in-flow tree, then each floating subtree at its requested
+/// position, sized to its content and shifted to stay inside the viewport.
+fn arrange_with_floating(
+    d: &mut AppInner,
+    root: usize,
+    vp: Rect,
+    (flow_last, flow_count): (Option<usize>, u32),
+) {
+    let full = {
+        let r = d.arena.get(root);
+        (r.first_child, r.last_child, r.child_count)
+    };
+    if !d.ext.floating.is_empty() {
+        // Detach the floating tail so the layout solver only sees flow.
+        let r = d.arena.get_mut(root);
+        (r.last_child, r.child_count) = (flow_last, flow_count);
+        match flow_last {
+            Some(l) => d.arena.get_mut(l).next_sibling = None,
+            None => d.arena.get_mut(root).first_child = None,
+        }
+    }
+    irui_layout::arrange(
+        &d.arena,
+        &d.interner,
+        &mut d.text_cache,
+        &mut d.layout_cache,
+        root,
+        vp,
+        &mut d.new_rects,
+        &mut d.new_order,
+        Some(&d.customs),
+    );
+    if d.ext.floating.is_empty() {
+        d.ext.prev_floating.clear();
+        return;
+    }
+    let mut placed = Vec::with_capacity(d.ext.floating.len());
+    for &(idx, at) in &d.ext.floating {
+        let size = measure_ex(
+            &d.arena,
+            &d.interner,
+            &mut d.text_cache,
+            &mut d.layout_cache,
+            idx,
+            Size::new(vp.w, vp.h),
+            Some(&d.customs),
+        );
+        let (w, h) = (size.w.min(vp.w), size.h.min(vp.h));
+        let x = at.x.min(vp.right() - w).max(vp.x);
+        let y = at.y.min(vp.bottom() - h).max(vp.y);
+        let rect = Rect::new(x, y, w, h);
+        irui_layout::arrange(
+            &d.arena,
+            &d.interner,
+            &mut d.text_cache,
+            &mut d.layout_cache,
+            idx,
+            rect,
+            &mut d.new_rects,
+            &mut d.new_order,
+            Some(&d.customs),
+        );
+        placed.push(rect);
+    }
+    d.ext.prev_floating = placed;
+    // Re-attach for painting, hit testing and accessibility.
+    let r = d.arena.get_mut(root);
+    (r.first_child, r.last_child, r.child_count) = full;
+    if let (Some(l), Some(&(first, _))) = (flow_last, d.ext.floating.first()) {
+        d.arena.get_mut(l).next_sibling = Some(first);
     }
 }
 

@@ -177,7 +177,7 @@ fn counter_flow_skip_signals_damage_pixels_flight_and_resize() {
     assert_eq!(
         app.renderer
             .pixel((btn.x + 2.0) as u32, (btn.y + 2.0) as u32),
-        Color::from_hex(0x2e8bff)
+        Theme::dark().accent
     );
 
     let mut app = counter_app(0, 400.0, 300.0);
@@ -1241,7 +1241,7 @@ fn identity_damage_ordering_seams_progress_and_incremental() {
         (r.h, px(&app, r.x + 4.0), px(&app, r.x + r.w - 4.0)),
         (
             12.0,
-            Color::from_hex(0x2e8bff).to_argb(),
+            Theme::dark().accent.to_argb(),
             Color::from_hex(0x3c3c48).to_argb()
         )
     );
@@ -1250,7 +1250,7 @@ fn identity_damage_ordering_seams_progress_and_incremental() {
     app.frame(&inp);
     assert_eq!(
         (app.stats.skipped_frames, px(&app, r.x + r.w - 4.0)),
-        (sk, Color::from_hex(0x2e8bff).to_argb())
+        (sk, Theme::dark().accent.to_argb())
     );
     app.frame(&inp);
     assert_eq!(app.stats.skipped_frames, sk + 1);

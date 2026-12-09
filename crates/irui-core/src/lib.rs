@@ -28,6 +28,7 @@ pub mod core;
 pub mod executor;
 pub mod geom;
 pub mod render;
+pub mod theme;
 pub mod tree;
 
 pub use anim::{Easing, Keyframes, Spring};
@@ -45,6 +46,7 @@ pub use render::{
     batch, translate_items, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu,
     TextItem,
 };
+pub use theme::{Theme, ThemeMode};
 pub use tree::{
     arrange_ex, build_scene_ex, build_scene_ex_vp, capture_subtree, diff, hash_subtree, measure,
     measure_ex, AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,

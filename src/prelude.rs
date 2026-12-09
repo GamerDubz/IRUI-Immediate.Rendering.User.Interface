@@ -6,7 +6,7 @@
 //!
 //! This brings in the app model ([`Program`], [`App`], [`Ui`], and the
 //! [`Command`] and [`Subscription`] effects `Program` returns), styling and
-//! geometry, signals, and the test harness. Everything else stays under its
+//! geometry, themes, signals, and the test harness. Everything else stays under its
 //! module path (`irui::render`, `irui::tree`, ...) so a glob import does not
 //! pull hundreds of names into scope. The prelude only grows in minor
 //! releases, and removing a name from it is a breaking change (see
@@ -18,6 +18,7 @@ pub use crate::core::{
     TextEditor,
 };
 pub use crate::effect::{AbortHandle, Command, Subscription};
+pub use crate::theme::{Theme, ThemeMode};
 pub use crate::tree::{AccessInfo, AccessRole, CustomWidget, WidgetEvent};
 pub use crate::ui::{App, FrameInput, Program, ScrollController, TestHarness, Ui};
 
