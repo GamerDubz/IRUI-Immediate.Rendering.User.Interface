@@ -21,8 +21,9 @@ members = [
     "crates/irui-backend-os",
     "crates/irui-backend-baremetal",
 ]
-# bench/glyph-atlas is a standalone crate with its own lockfile and target dir.
-exclude = ["bench/glyph-atlas"]
+# bench/glyph-atlas and embedded/ are standalone workspaces with their own
+# lockfiles and target dirs.
+exclude = ["bench/glyph-atlas", "embedded"]
 
 [workspace.package]
 # Minimum supported Rust version (MSRV). CI checks every workspace crate with
@@ -105,8 +106,6 @@ vello = ["dep:wgpu", "dep:pollster", "irui-backend-gpu/vello"]
 tiny-skia = ["irui-backend-cpu/tiny-skia"]
 # Terminal (ANSI/crossterm) runner over the same scene.
 tui = ["irui-backend-tui/crossterm"]
-# Experimental reuse of retained scene items for unchanged subtrees.
-persistent-arena = ["irui-core/persistent-arena", "irui-frontends/persistent-arena"]
 # Native file dialogs via rfd (FileDialog seam on App).
 file-dialog = ["dep:rfd"]
 # Native Win32 host: real Win32 controls, message loop, per-monitor DPI and

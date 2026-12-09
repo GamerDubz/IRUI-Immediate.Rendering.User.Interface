@@ -414,6 +414,23 @@ impl CpuRenderer {
         items: &[DisplayItem],
         inr: &Interner,
         scratch: &mut [u32],
+        emit: impl FnMut(u32, &[u32]),
+    ) -> bool {
+        Self::render_strips_in(w, h, (0, 0, w, h), clear, items, inr, scratch, emit)
+    }
+    /// Like [`CpuRenderer::render_strips`], but only for the pixel rectangle
+    /// `(x, y, width, height)`: strips outside its rows are skipped and only
+    /// its columns are painted. Each emitted strip is still full `w` wide;
+    /// pixels outside the columns hold stale scratch data.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_strips_in(
+        w: u32,
+        h: u32,
+        area: (u32, u32, u32, u32),
+        clear: Color,
+        items: &[DisplayItem],
+        inr: &Interner,
+        scratch: &mut [u32],
         mut emit: impl FnMut(u32, &[u32]),
     ) -> bool {
         if w == 0 || h == 0 || w > (1 << 24) || h > (1 << 24) || w.checked_mul(h).is_none() {
@@ -425,9 +442,14 @@ impl CpuRenderer {
         if scratch.is_empty() || !scratch.len().is_multiple_of(stride) {
             return false;
         }
-        let (max_rows, mut first) = ((scratch.len() / stride).min(height) as u32, 0);
-        while first < h {
-            let rows = max_rows.min(h - first);
+        let (ax, ay) = (area.0.min(w), area.1.min(h));
+        let (ax1, ay1) = (
+            ax.saturating_add(area.2).min(w),
+            ay.saturating_add(area.3).min(h),
+        );
+        let (max_rows, mut first) = ((scratch.len() / stride).min(height) as u32, ay);
+        while first < ay1 && ax < ax1 {
+            let rows = max_rows.min(ay1 - first);
             let px = &mut scratch[..rows as usize * stride];
             if clear.a != 255 {
                 px.fill(clear.to_argb());
@@ -440,7 +462,7 @@ impl CpuRenderer {
                 pixels_written: 0,
                 items_painted: 0,
             };
-            let clip = Rect::new(0.0, first as f32, w as f32, rows as f32);
+            let clip = Rect::new(ax as f32, first as f32, (ax1 - ax) as f32, rows as f32);
             strip.render_rects_at::<true>(items, inr, &[clip], None, None, first);
             emit(first, strip.fb);
             first += rows;

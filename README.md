@@ -19,6 +19,11 @@ renders through a GPU renderer, a software rasterizer or a terminal.
   `thumbv7em-none-eabi`. The `irui` crate adds a real window, a GPU
   renderer, HiDPI scaling and platform accessibility by default; turn them
   off with `default-features = false`.
+- **Runs on microcontrollers.** The bare-metal backend renders without a
+  framebuffer and sends only changed pixels to the display. The
+  [embedded demo](embedded/README.md) runs a touch-and-button thermostat on an
+  STM32F411 with a 240x320 ST7789 panel in 66 KB of flash and about 33 KB of
+  RAM.
 - **One scene, many targets.** GPU (wgpu, Vello), software, terminal and
   bare-metal backends draw the same batched scene. A web target projects it
   to the DOM, and a native Win32 host maps it onto real Windows controls
