@@ -33,6 +33,7 @@
 use std::marker::PhantomData;
 
 use crate::core::Size;
+use crate::effect::Task;
 use crate::ui::{App, Program, TestHarness, Ui};
 
 /// An app made of a state value and `update`/`view` functions. Created by
@@ -48,14 +49,16 @@ pub struct Application<S, M, U, V> {
 
 /// Creates an [`Application`] from a function that builds the initial state,
 /// an `update` function and a `view` function, like `iced::application`.
-pub fn application<S, M, U, V>(
+/// The update function can return a [`Task`] or `()` for a synchronous update.
+pub fn application<S, M, U, V, R>(
     boot: impl FnOnce() -> S,
     update: U,
     view: V,
 ) -> Application<S, M, U, V>
 where
     M: Clone,
-    U: Fn(&mut S, M),
+    U: Fn(&mut S, M) -> R,
+    R: Into<Task<M>>,
     V: Fn(&S, &mut Ui<'_, M>),
 {
     Application {
@@ -68,10 +71,11 @@ where
     }
 }
 
-impl<S, M, U, V> Application<S, M, U, V>
+impl<S, M, U, V, R> Application<S, M, U, V>
 where
     M: Clone,
-    U: Fn(&mut S, M),
+    U: Fn(&mut S, M) -> R,
+    R: Into<Task<M>>,
     V: Fn(&S, &mut Ui<'_, M>),
 {
     /// Sets the window title.
@@ -121,16 +125,17 @@ where
     }
 }
 
-impl<S, M, U, V> Program for Application<S, M, U, V>
+impl<S, M, U, V, R> Program for Application<S, M, U, V>
 where
     M: Clone,
-    U: Fn(&mut S, M),
+    U: Fn(&mut S, M) -> R,
+    R: Into<Task<M>>,
     V: Fn(&S, &mut Ui<'_, M>),
 {
     type Model = Self;
     type Msg = M;
-    fn update(app: &mut Self, msg: M) {
-        (app.update)(&mut app.state, msg);
+    fn update(app: &mut Self, msg: M) -> Task<M> {
+        (app.update)(&mut app.state, msg).into()
     }
     fn view(app: &mut Self, ui: &mut Ui<'_, M>) {
         (app.view)(&app.state, ui);
@@ -154,6 +159,26 @@ mod tests {
     fn view(value: &u64, ui: &mut Ui<'_, Message>) {
         ui.add(text(value));
         ui.add(button("+").on_press(Message::Increment));
+    }
+
+    #[test]
+    fn update_can_return_a_task() {
+        let mut h = application(
+            u64::default,
+            |value: &mut u64, Message::Increment| {
+                *value += 1;
+                if *value == 1 {
+                    Task::done(Message::Increment)
+                } else {
+                    Task::none()
+                }
+            },
+            view,
+        )
+        .into_harness();
+        assert!(h.click_text("+"));
+        h.app.run_effects();
+        assert_eq!(*h.app.model.state(), 2);
     }
 
     #[test]

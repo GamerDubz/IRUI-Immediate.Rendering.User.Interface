@@ -406,7 +406,7 @@ impl<'a, T: SliderNumber, M> Slider<'a, T, M> {
     /// Integer sliders always land on whole numbers.
     pub fn step(mut self, step: impl Into<f64>) -> Self {
         let s = step.into();
-        self.step = (s > 0.0).then_some(s);
+        self.step = (s.is_finite() && s > 0.0).then_some(s);
         self
     }
 
@@ -430,20 +430,44 @@ impl<'a, T: SliderNumber, M> Slider<'a, T, M> {
 
     fn fraction(&self, v: T) -> f64 {
         let (lo, hi) = (self.range.start().to_f64(), self.range.end().to_f64());
-        if hi > lo {
-            ((v.to_f64() - lo) / (hi - lo)).clamp(0.0, 1.0)
+        if hi > lo && lo.is_finite() && hi.is_finite() && v.to_f64().is_finite() {
+            let span = hi - lo;
+            let fraction = if span.is_finite() {
+                (v.to_f64() - lo) / span
+            } else {
+                (v.to_f64() / 2.0 - lo / 2.0) / (hi / 2.0 - lo / 2.0)
+            };
+            fraction.clamp(0.0, 1.0)
         } else {
             0.0
         }
     }
 
     fn value_at(&self, frac: f64) -> T {
-        let (lo, hi) = (self.range.start().to_f64(), self.range.end().to_f64());
-        let mut v = lo + frac * (hi - lo);
-        if let Some(step) = self.step {
-            v = lo + ((v - lo) / step).round() * step;
+        let (&start, &end) = (self.range.start(), self.range.end());
+        let (lo, hi) = (start.to_f64(), end.to_f64());
+        if !lo.is_finite() || !hi.is_finite() || end < start {
+            return self.value.get();
         }
-        T::from_f64(v.clamp(lo.min(hi), hi.max(lo)))
+        if frac == 0.0 {
+            return start;
+        }
+        if frac == 1.0 && self.step.is_none() {
+            return end;
+        }
+        let mixed = lo * (1.0 - frac) + hi * frac;
+        let snapped = self.step.map_or(mixed, |step| {
+            lo + ((mixed - lo) / step).round() * step
+        });
+        let value = T::from_f64(snapped.clamp(lo, hi));
+        // Float rounding can land outside the original integer bounds.
+        if value < start {
+            start
+        } else if value > end {
+            end
+        } else {
+            value
+        }
     }
 }
 
@@ -608,6 +632,7 @@ pub fn text_input<'a, M>(placeholder: &'a str, value: &str) -> TextEdit<'a, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effect::Task;
     use crate::ui::{FrameInput, Program, TestHarness};
     use irui_core::core::{Point, Size};
     use irui_core::tree::AccessRole;
@@ -623,7 +648,7 @@ mod tests {
     impl Program for EguiApp {
         type Model = Egui;
         type Msg = ();
-        fn update(_: &mut Egui, _: ()) {}
+        fn update(_: &mut Egui, _: ()) -> Task<()> { Task::none() }
         fn view(m: &mut Egui, ui: &mut Ui<'_, ()>) {
             ui.heading("Hello");
             ui.horizontal(|ui| {
@@ -641,6 +666,19 @@ mod tests {
             }
             ui.add_space(4.0);
             ui.add(Label::new(format!("age {}", m.age)));
+        }
+    }
+
+    #[test]
+    fn slider_values_stay_inside_large_integer_bounds() {
+        let min = (1_u64 << 53) + 1;
+        let max = min + 2;
+        let mut value = min;
+        let slider = Slider::<_, ()>::new(&mut value, min..=max);
+        assert_eq!(slider.value_at(0.0), min);
+        assert_eq!(slider.value_at(1.0), max);
+        for frac in [0.05, 0.5, 0.95] {
+            assert!((min..=max).contains(&slider.value_at(frac)));
         }
     }
 
@@ -692,7 +730,7 @@ mod tests {
     impl Program for IcedApp {
         type Model = Iced;
         type Msg = Msg;
-        fn update(m: &mut Iced, msg: Msg) {
+        fn update(m: &mut Iced, msg: Msg) -> Task<Msg> {
             m.log.push(msg.clone());
             match msg {
                 Msg::Inc => m.count += 1,
@@ -700,6 +738,7 @@ mod tests {
                 Msg::Name(n) => m.name = n,
                 Msg::Agree(a) => m.agree = a,
             }
+            Task::none()
         }
         fn view(m: &mut Iced, ui: &mut Ui<'_, Msg>) {
             let m = &*m;
