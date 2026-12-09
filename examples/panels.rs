@@ -198,31 +198,53 @@ impl Program for Demo {
         ui.column(Style::default().grow(1.0), |ui| {
             ui.column(Style::default().padding_all(12.0).gap(6.0), |ui| {
                 ui.row(Style::default().gap(8.0), |ui| {
-                    if ui.button_enabled(
-                        if m.preview {
-                            "Hide Preview"
-                        } else {
-                            "Show Preview"
-                        },
-                        m.inspector,
-                    ) {
+                    if ui
+                        .add(
+                            Button::new(if m.preview {
+                                "Hide Preview"
+                            } else {
+                                "Show Preview"
+                            })
+                            .enabled(m.inspector)
+                            .focusable(true),
+                        )
+                        .clicked()
+                    {
                         m.preview = !m.preview;
                     }
-                    if ui.button_enabled(
-                        if m.inspector {
-                            "Hide Inspector"
-                        } else {
-                            "Show Inspector"
-                        },
-                        m.preview,
-                    ) {
+                    if ui
+                        .add(
+                            Button::new(if m.inspector {
+                                "Hide Inspector"
+                            } else {
+                                "Show Inspector"
+                            })
+                            .enabled(m.preview)
+                            .focusable(true),
+                        )
+                        .clicked()
+                    {
                         m.inspector = !m.inspector;
                     }
                     let (split, both) = (m.ratio.peek(), m.preview && m.inspector);
-                    if ui.button_enabled("Shrink Preview", both && split > MIN) {
+                    if ui
+                        .add(
+                            Button::new("Shrink Preview")
+                                .enabled(both && split > MIN)
+                                .focusable(true),
+                        )
+                        .clicked()
+                    {
                         m.ratio.set(split.saturating_sub(50).max(MIN));
                     }
-                    if ui.button_enabled("Grow Preview", both && split < MAX) {
+                    if ui
+                        .add(
+                            Button::new("Grow Preview")
+                                .enabled(both && split < MAX)
+                                .focusable(true),
+                        )
+                        .clicked()
+                    {
                         m.ratio.set((split + 50).min(MAX));
                     }
                 });
@@ -230,7 +252,15 @@ impl Program for Demo {
                     let act = Style::default()
                         .height(44.0)
                         .padding(Edges::symmetric(10.0, 7.0));
-                    if ui.button_enabled_styled("Save layout", m.path.is_some(), act.clone()) {
+                    if ui
+                        .add(
+                            Button::new("Save layout")
+                                .enabled(m.path.is_some())
+                                .focusable(true)
+                                .style(act.clone()),
+                        )
+                        .clicked()
+                    {
                         let l = Layout {
                             split: m.ratio.peek(),
                             preview: m.preview,
@@ -242,10 +272,26 @@ impl Program for Demo {
                             "Could not save layout"
                         };
                     }
-                    if ui.button_enabled_styled("Reload layout", m.path.is_some(), act.clone()) {
+                    if ui
+                        .add(
+                            Button::new("Reload layout")
+                                .enabled(m.path.is_some())
+                                .focusable(true)
+                                .style(act.clone()),
+                        )
+                        .clicked()
+                    {
                         m.reload();
                     }
-                    if ui.button_enabled_styled("Reset layout", true, act) {
+                    if ui
+                        .add(
+                            Button::new("Reset layout")
+                                .enabled(true)
+                                .focusable(true)
+                                .style(act),
+                        )
+                        .clicked()
+                    {
                         m.ratio.set(Layout::default().split);
                         (m.preview, m.inspector, m.status) = (true, true, "Reset");
                     }

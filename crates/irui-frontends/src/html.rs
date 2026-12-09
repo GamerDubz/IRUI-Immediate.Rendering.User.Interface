@@ -15,6 +15,7 @@
 //! Unknown tags render as transparent containers over their children.
 
 use crate::ui::Ui;
+use crate::widget::Button;
 use irui_core::core::{Color, Direction, Edges, FastMap, Style};
 use std::fmt::Write as _;
 
@@ -930,7 +931,10 @@ fn render_element<'a, M>(
     let style = style_from(pos, ctx.rules, &ctx.ancestors, &ctx.parent_style);
     match el.tag.as_str() {
         "button" => {
-            if ui.button_styled(&el.text_content(), style) {
+            if ui
+                .add(Button::new(el.text_content()).style(style))
+                .clicked()
+            {
                 state.clicks.push(path.to_owned());
             }
         }
@@ -944,7 +948,7 @@ fn render_element<'a, M>(
                     .checks
                     .entry(path.to_owned())
                     .or_insert_with(|| el.attr("checked").is_some());
-                ui.checkbox_styled(el.attr("value").unwrap_or(""), checked, style);
+                ui.checkbox_styled(checked, el.attr("value").unwrap_or(""), style);
             } else {
                 let buf = state
                     .inputs

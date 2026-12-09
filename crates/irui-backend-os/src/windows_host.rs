@@ -907,7 +907,7 @@ mod tests {
                 Task::none()
             }
             fn view(c: &mut bool, ui: &mut Ui<'_, ()>) {
-                ui.checkbox("Remember", c);
+                ui.checkbox(c, "Remember");
             }
         }
         let mut app = TestHarness::<BoolForm>::new(false, Size::new(320.0, 200.0));

@@ -106,7 +106,7 @@ fn main() {
 | `ui.button("x").clicked()` | `ui.button("x")` returns `bool`, or `ui.add(Button::new("x")).clicked()` | |
 | `ui.add_enabled(false, Button::new("x"))` | `ui.add(Button::new("x").enabled(false))` | |
 | `ui.add(Slider::new(&mut v, 0..=120).text("age"))` | the same | Any integer or float type. `.step(5.0)` snaps. |
-| `ui.checkbox(&mut b, "text")` | `ui.add(Checkbox::new(&mut b, "text"))` | `ui.checkbox` currently takes `("text", &mut b)`. It switches to egui's order in 0.2. |
+| `ui.checkbox(&mut b, "text")` | the same, or `ui.add(Checkbox::new(&mut b, "text"))` | IRUI 0.1 took `("text", &mut b)`. 0.2 switched to egui's order. |
 | `ui.text_edit_singleline(&mut s)` / `_multiline` | the same | `ui.add(TextEdit::singleline(&mut s).hint_text("Name"))` for a placeholder. |
 | `ui.add_space(8.0)` | the same | |
 | `Response` (`clicked()`, `changed()`) | `Response` from `ui.add(..)`, with `clicked()` and `changed()` | No hover or rect queries on it yet. Use `App::rect_of(id)` after the frame. |

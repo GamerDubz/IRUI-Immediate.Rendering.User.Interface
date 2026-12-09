@@ -114,13 +114,34 @@ impl Program for Demo {
         ui.label("Inventory | 100,000 synthetic records");
         ui.label("Tab and Enter operate controls. Headers sort. Wheel scrolls rows.");
         ui.row(Style::default().gap(8.0), |ui| {
-            if ui.button_enabled("Previous page", m.first() > 0) {
+            if ui
+                .add(
+                    Button::new("Previous page")
+                        .enabled(m.first() > 0)
+                        .focusable(true),
+                )
+                .clicked()
+            {
                 m.scroll_by(-page);
             }
-            if ui.button_enabled("Next page", m.first() < ROWS - VISIBLE) {
+            if ui
+                .add(
+                    Button::new("Next page")
+                        .enabled(m.first() < ROWS - VISIBLE)
+                        .focusable(true),
+                )
+                .clicked()
+            {
                 m.scroll_by(page);
             }
-            if ui.button_enabled("Copy row as TSV", m.clipboard.is_some()) {
+            if ui
+                .add(
+                    Button::new("Copy row as TSV")
+                        .enabled(m.clipboard.is_some())
+                        .focusable(true),
+                )
+                .clicked()
+            {
                 m.copy();
             }
             ui.label(if m.clipboard.is_some() {
@@ -131,10 +152,24 @@ impl Program for Demo {
         });
         for (col, val) in ["ID", "Stock"].into_iter().zip(&mut m.widths) {
             ui.row(Style::default().gap(8.0), |ui| {
-                if ui.button_enabled(&format!("Decrease {col} width"), *val > 0.0) {
+                if ui
+                    .add(
+                        Button::new(format!("Decrease {col} width"))
+                            .enabled(*val > 0.0)
+                            .focusable(true),
+                    )
+                    .clicked()
+                {
                     *val = (*val - 0.1).max(0.0);
                 }
-                if ui.button_enabled(&format!("Increase {col} width"), *val < 1.0) {
+                if ui
+                    .add(
+                        Button::new(format!("Increase {col} width"))
+                            .enabled(*val < 1.0)
+                            .focusable(true),
+                    )
+                    .clicked()
+                {
                     *val = (*val + 0.1).min(1.0);
                 }
                 *val = ui
@@ -150,7 +185,15 @@ impl Program for Demo {
                 } else {
                     title.into()
                 };
-                if ui.button_enabled_styled(&lbl, true, cell.clone().width(widths[c])) {
+                if ui
+                    .add(
+                        Button::new(&lbl)
+                            .enabled(true)
+                            .focusable(true)
+                            .style(cell.clone().width(widths[c])),
+                    )
+                    .clicked()
+                {
                     m.sort_by(c);
                 }
             }
@@ -170,11 +213,15 @@ impl Program for Demo {
                         } else {
                             0x303e55
                         };
-                        if ui.button_enabled_styled(
-                            &val,
-                            true,
-                            cell.clone().width(widths[c]).bg(Color::from_hex(bg)),
-                        ) {
+                        if ui
+                            .add(
+                                Button::new(&val)
+                                    .enabled(true)
+                                    .focusable(true)
+                                    .style(cell.clone().width(widths[c]).bg(Color::from_hex(bg))),
+                            )
+                            .clicked()
+                        {
                             (m.selected, m.copy_status) = ((id, c), "");
                         }
                     }

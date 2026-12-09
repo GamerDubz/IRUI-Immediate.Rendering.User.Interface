@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "irui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "accesskit",
  "arboard",
@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "irui-backend-baremetal"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "embedded-graphics",
  "fontdue",
@@ -1642,7 +1642,7 @@ dependencies = [
 
 [[package]]
 name = "irui-backend-cpu"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1659,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "irui-backend-gpu"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1679,7 +1679,7 @@ dependencies = [
 
 [[package]]
 name = "irui-backend-os"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "irui-core",
  "irui-frontends",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "irui-backend-tui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "crossterm",
  "irui-core",
@@ -1702,18 +1702,18 @@ dependencies = [
 
 [[package]]
 name = "irui-backend-web"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "irui-core",
 ]
 
 [[package]]
 name = "irui-core"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "irui-frontends"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "accesskit",
  "irui-core",
@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "irui-layout"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cosmic-text",
  "irui-core",

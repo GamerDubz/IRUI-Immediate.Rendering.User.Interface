@@ -40,8 +40,8 @@ fn main() {
                     );
                     ui.label(&format!("count: {m}"));
                     ui.row(Style::default().gap(8.0), |ui| {
-                        ui.button_msg("-", Msg::Dec);
-                        ui.button_msg("+", Msg::Inc);
+                        ui.add(Button::new("-").on_press(Msg::Dec));
+                        ui.add(Button::new("+").on_press(Msg::Inc));
                     });
                 },
             );

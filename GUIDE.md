@@ -25,8 +25,8 @@ impl Program for CounterApp {
         ui.column(Style::default().padding_all(16.0).gap(8.0).grow(1.0), |ui| {
             ui.label(&format!("count: {}", m.count));
             ui.row(Style::default().gap(8.0), |ui| {
-                ui.button_msg("-", Msg::Dec);
-                ui.button_msg("+", Msg::Inc);
+                ui.add(Button::new("-").on_press(Msg::Dec));
+                ui.add(Button::new("+").on_press(Msg::Inc));
             });
         });
     }
@@ -37,7 +37,7 @@ app.frame(&FrameInput::default());          // headless: no window needed
 app.write_ppm("frame.ppm").unwrap();        // CPU-rendered screenshot
 ```
 
-`button_msg` clicks are queued during the view and drained into `update`
+`on_press` messages are queued during the view and drained into `update`
 **after the whole view completes** (see the ordering contract in
 `ARCHITECTURE.md`). Hit-testing uses last frame's rects — `app.find_rect("+")`
 in tests finds a button's laid-out rect for simulating clicks.
@@ -105,7 +105,7 @@ Skip messages when you want direct mutation:
 fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
     ui.column(Style::default().gap(8.0), |ui| {
         if ui.button("save") { m.saved = true; }          // clicked?
-        ui.checkbox("enabled", &mut m.enabled);            // toggles *bool
+        ui.checkbox(&mut m.enabled, "enabled");            // toggles *bool
         if ui.text_input(&mut m.name, "name", Style::default()) { /* edited */ }
     });
 }

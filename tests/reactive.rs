@@ -57,7 +57,7 @@ impl Program for RowsApp {
                     builds.set(builds.get() + 1);
                     ui.row(Style::default().gap(4.0), |ui| {
                         ui.label(&format!("row {i} = {}", cell.get()));
-                        ui.button_msg(&format!("bump {i}"), RowMsg::Clicked(i));
+                        ui.add(Button::new(format!("bump {i}")).on_press(RowMsg::Clicked(i)));
                     });
                 });
             }

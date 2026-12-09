@@ -17,7 +17,7 @@ const PAGE_BG: Color = Color::rgb(27, 32, 43);
 const PANEL_BG: Color = Color::rgb(36, 44, 59);
 const PREVIEW_BG: Color = Color::rgb(24, 33, 46);
 const ACCENT: Color = Color::rgb(50, 91, 135);
-const PATTERNS: &str = "ui.text_input(&mut draft, \"Name\", style.clone());\nlet can_save = !draft.trim().is_empty();\nif ui.button_enabled(\"Save\", can_save) {\n    saved.clone_from(&draft);\n}\nui.checkbox(\"Swap row pairs\", &mut swap_pairs);\n\n// Build only visible rows, keyed by item ID.\nui.virtual_scroll(&mut scroll, total, page_px,\n    |i| row_ids[i],\n    |id| index_by_id.get(&id).copied(),\n    |ui, i, _| {\n        let row = &mut items[i];\n        let style = row_style.clone();\n        ui.text_input(&mut row.edit, \"\", style);\n    });\n";
+const PATTERNS: &str = "ui.text_input(&mut draft, \"Name\", style.clone());\nlet can_save = !draft.trim().is_empty();\nif ui.add(Button::new(\"Save\").enabled(can_save).focusable(true)).clicked() {\n    saved.clone_from(&draft);\n}\nui.checkbox(&mut swap_pairs, \"Swap row pairs\");\n\n// Build only visible rows, keyed by item ID.\nui.virtual_scroll(&mut scroll, total, page_px,\n    |i| row_ids[i],\n    |id| index_by_id.get(&id).copied(),\n    |ui, i, _| {\n        let row = &mut items[i];\n        let style = row_style.clone();\n        ui.text_input(&mut row.edit, \"\", style);\n    });\n";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum PreviewWidth {
@@ -227,7 +227,15 @@ fn workbench(m: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
             "Type a name",
             btn.clone().width((inner - 104.0).max(1.0)),
         );
-        if ui.button_enabled_styled("Save", !m.draft.trim().is_empty(), btn.clone().width(96.0)) {
+        if ui
+            .add(
+                Button::new("Save")
+                    .enabled(!m.draft.trim().is_empty())
+                    .focusable(true)
+                    .style(btn.clone().width(96.0)),
+            )
+            .clicked()
+        {
             m.saved.clone_from(&m.draft);
         }
     });
@@ -246,31 +254,54 @@ fn workbench(m: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
             } else {
                 half.clone()
             };
-            if ui.button_enabled_styled(label, true, s) {
+            if ui
+                .add(Button::new(label).enabled(true).focusable(true).style(s))
+                .clicked()
+            {
                 m.preview_width = preset;
                 m.keep_text_focus = true;
             }
         }
     });
     ui.row(Style::default().gap(GAP), |ui| {
-        if ui.button_enabled_styled(
-            if m.large_text {
-                "Standard text"
-            } else {
-                "Large text"
-            },
-            true,
-            half.clone(),
-        ) {
+        if ui
+            .add(
+                Button::new(if m.large_text {
+                    "Standard text"
+                } else {
+                    "Large text"
+                })
+                .enabled(true)
+                .focusable(true)
+                .style(half.clone()),
+            )
+            .clicked()
+        {
             m.large_text = !m.large_text;
             m.keep_text_focus = true;
         }
-        if ui.button_enabled_styled("Reset scenario", true, half.clone()) {
+        if ui
+            .add(
+                Button::new("Reset scenario")
+                    .enabled(true)
+                    .focusable(true)
+                    .style(half.clone()),
+            )
+            .clicked()
+        {
             m.reset();
         }
     });
     ui.row(Style::default().gap(GAP), |ui| {
-        if ui.button_enabled_styled("Move marker", true, half.clone()) {
+        if ui
+            .add(
+                Button::new("Move marker")
+                    .enabled(true)
+                    .focusable(true)
+                    .style(half.clone()),
+            )
+            .clicked()
+        {
             m.marker_at_end = !m.marker_at_end;
         }
         let lbl = if m.reduced_motion {
@@ -278,7 +309,15 @@ fn workbench(m: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
         } else {
             "Reduce motion: Off"
         };
-        if ui.button_enabled_styled(lbl, true, half.clone()) {
+        if ui
+            .add(
+                Button::new(lbl)
+                    .enabled(true)
+                    .focusable(true)
+                    .style(half.clone()),
+            )
+            .clicked()
+        {
             m.reduced_motion = !m.reduced_motion;
         }
     });
@@ -323,17 +362,33 @@ fn editable_list(m: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
     let text = m.text_style(TEXT_SIZE * if m.large_text { LARGE_TEXT_SCALE } else { 1.0 });
     let field = m.control_style(text.clone().size(width, ROW_HEIGHT));
     ui.label_styled("Wheel or use Page Up/Down.", text.clone());
-    ui.checkbox_styled("Swap row pairs", &mut m.swap_pairs, text.clone());
+    ui.checkbox_styled(&mut m.swap_pairs, "Swap row pairs", text.clone());
     let page = ROW_HEIGHT * VISIBLE as f32;
     ui.row(Style::default().gap(GAP), |ui| {
         let btn = m.control_style(
             m.text_style(TEXT_SIZE)
                 .size((width - GAP).max(2.0) * 0.5, 44.0),
         );
-        if ui.button_enabled_styled("Earlier", true, btn.clone()) {
+        if ui
+            .add(
+                Button::new("Earlier")
+                    .enabled(true)
+                    .focusable(true)
+                    .style(btn.clone()),
+            )
+            .clicked()
+        {
             m.scroll.scroll_by(-page);
         }
-        if ui.button_enabled_styled("Later", true, btn) {
+        if ui
+            .add(
+                Button::new("Later")
+                    .enabled(true)
+                    .focusable(true)
+                    .style(btn),
+            )
+            .clicked()
+        {
             m.scroll.scroll_by(page);
         }
     });
@@ -368,7 +423,15 @@ fn sidebar(m: &mut Gallery, ui: &mut Ui<'_, ()>) {
     } else {
         "High contrast: Off"
     };
-    if ui.button_enabled_styled(contrast, true, btn.clone()) {
+    if ui
+        .add(
+            Button::new(contrast)
+                .enabled(true)
+                .focusable(true)
+                .style(btn.clone()),
+        )
+        .clicked()
+    {
         m.high_contrast = !m.high_contrast;
         m.keep_text_focus = true;
     }
@@ -394,7 +457,15 @@ fn sidebar(m: &mut Gallery, ui: &mut Ui<'_, ()>) {
     }
     ui.label_styled("Widget patterns", text.clone().font_size(20.0));
     if let Some(clip) = &mut m.clipboard {
-        if ui.button_enabled_styled("Copy Rust snippets", true, btn) {
+        if ui
+            .add(
+                Button::new("Copy Rust snippets")
+                    .enabled(true)
+                    .focusable(true)
+                    .style(btn),
+            )
+            .clicked()
+        {
             m.copy_status = if clip.set_text(PATTERNS) {
                 "Copied"
             } else {

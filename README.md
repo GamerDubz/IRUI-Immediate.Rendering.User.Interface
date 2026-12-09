@@ -94,8 +94,8 @@ impl Program for CounterApp {
         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
             ui.label(&format!("count: {count}"));
             ui.row(Style::default().gap(8.0), |ui| {
-                ui.button_msg("-", Msg::Dec);
-                ui.button_msg("+", Msg::Inc);
+                ui.add(Button::new("-").on_press(Msg::Dec));
+                ui.add(Button::new("+").on_press(Msg::Inc));
             });
         });
     }
