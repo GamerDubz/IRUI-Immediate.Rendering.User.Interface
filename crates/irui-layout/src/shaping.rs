@@ -165,7 +165,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cosmic_caches_measurement_and_outlines() {
+    fn glyph_cache_preserves_pixels_and_distinguishes_sizes() {
         let sys = CosmicTextSystem::new();
         let (cold, warm, larger) = (
             sys.glyph('É', 14.0).unwrap(),
@@ -186,6 +186,11 @@ mod tests {
             CosmicTextSystem::glyph_key(&mut inner, 'W', 14.0).unwrap();
             assert_eq!(inner.glyph_keys.len(), 1);
         }
+    }
+
+    #[test]
+    fn raster_cache_only_resets_on_a_new_key_at_capacity() {
+        let sys = CosmicTextSystem::new();
         let image = sys.glyph('A', 16.0).unwrap();
         {
             let mut inner = sys.inner.lock().unwrap();
@@ -209,7 +214,11 @@ mod tests {
             sys.glyph('A', 17.0).is_some()
                 && sys.inner.lock().unwrap().cache.image_cache.len() == 1
         );
+    }
 
+    #[test]
+    fn cosmic_measures_and_rasterizes() {
+        let sys = CosmicTextSystem::new();
         let size = sys.measure("Hello, IRUI!", 16.0);
         assert!(
             size.w > 40.0
