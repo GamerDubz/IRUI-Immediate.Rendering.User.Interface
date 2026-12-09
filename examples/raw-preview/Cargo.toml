@@ -7,7 +7,7 @@ publish = false
 
 [[bin]]
 name = "irui-raw-preview"
-path = "main.rs"
+path = "preview.rs"
 
 [dependencies]
 flashraw = { version = "=0.7.0", default-features = false }
