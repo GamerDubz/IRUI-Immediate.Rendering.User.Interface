@@ -360,10 +360,20 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
             #[cfg(feature = "automation")]
             {
                 use std::sync::atomic::Ordering;
-                let ours = self
-                    .automation_wakes
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
-                    .is_ok();
+                // Claim one pending automation wake, if any. A plain CAS loop
+                // keeps this warning-free on both the MSRV and newer toolchains.
+                let wakes = &self.automation_wakes;
+                let mut n = wakes.load(Ordering::Acquire);
+                let ours = loop {
+                    if n == 0 {
+                        break false;
+                    }
+                    match wakes.compare_exchange_weak(n, n - 1, Ordering::AcqRel, Ordering::Acquire)
+                    {
+                        Ok(_) => break true,
+                        Err(current) => n = current,
+                    }
+                };
                 self.poll_automation();
                 if ours {
                     return;
