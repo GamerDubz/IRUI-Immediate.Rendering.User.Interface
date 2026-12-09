@@ -83,6 +83,8 @@ define_class!(
 impl EventSink {
     fn new_sink() -> Retained<Self> {
         let this = Self::alloc().set_ivars(RefCell::new(EventState::default()));
+        // SAFETY: `this` was just allocated with initialized ivars, and NSObject's `init` is the
+        // designated initializer for this subclass.
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -94,6 +96,8 @@ fn key_of(view: &NSView) -> usize {
 /// Views are stored erased to `NSView`; the snapshot kind says which
 /// concrete control is really there, so this cast cannot lie.
 fn as_control<T: ClassType + Message>(view: &Retained<NSView>) -> Retained<T> {
+    // SAFETY: callers pass a view whose snapshot kind selects `T`, and the host only stores views
+    // created for that kind, so the view really is a `T`.
     unsafe { Retained::cast_unchecked::<T>(view.clone()) }
 }
 
@@ -126,10 +130,13 @@ impl AppKitHost {
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
             | NSWindowStyleMask::Resizable;
+        // SAFETY: called on the main thread (`mtm`) with the documented
+        // initWithContentRect:styleMask:backing:defer: argument types.
         let window: Retained<NSWindow> = unsafe {
             msg_send![NSWindow::alloc(mtm), initWithContentRect: rect, styleMask: style, backing: NSBackingStoreType::Buffered, defer: false]
         };
         // `Retained` manages this window's lifetime, including after a user closes it.
+        // SAFETY: the window is retained by `Retained`, so AppKit must not also release it on close.
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&text_of(title));
         window.makeKeyAndOrderFront(None);
@@ -214,15 +221,19 @@ impl AppKitHost {
             Some(menu) => menu,
             None => {
                 let menu: Retained<NSMenu> =
+                    // SAFETY: main-thread allocation initialized with a valid NSString title.
                     unsafe { msg_send![NSMenu::alloc(self.mtm), initWithTitle: &*text_of("")] };
                 app.setMainMenu(Some(&menu));
                 menu
             }
         };
         let submenu: Retained<NSMenu> =
+            // SAFETY: main-thread allocation initialized with a valid NSString title.
             unsafe { msg_send![NSMenu::alloc(self.mtm), initWithTitle: &*text_of(title)] };
         let sink_obj: &NSObject = &self.sink;
         for &(id, label) in commands {
+            // SAFETY: main-thread allocation; the selector is implemented by EventSink, which becomes
+            // the item's target below.
             let item = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     NSMenuItem::alloc(self.mtm),
@@ -238,6 +249,7 @@ impl AppKitHost {
             }
             submenu.addItem(&item);
         }
+        // SAFETY: main-thread allocation with a valid title and no action.
         let top = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(self.mtm),
