@@ -97,7 +97,7 @@ struct Counter;
 impl Program for Counter {
     type Model = i64;
     type Msg = Message;
-    fn update(value: &mut i64, msg: Message) { /* ... */ }
+    fn update(value: &mut i64, msg: Message) -> Task<Message> { /* ... */ Task::none() }
     fn view(value: &mut i64, ui: &mut Ui<'_, Message>) { /* ... */ }
 }
 // irui::run::<Counter>(0, "Counter", Size::new(300.0, 300.0))
@@ -120,9 +120,9 @@ impl Program for Counter {
 | `slider(0.0..=100.0, v, Msg::V).step(1.0)` | the same, inside `ui.add(..)` | |
 | `text_input("placeholder", &v).on_input(Msg::Changed)` | the same, inside `ui.add(..)` | `on_submit` isn't supported yet. |
 | `scrollable(..)` | `ui.virtual_scroll(..)` / `ui.virtual_list(..)` | Only visible rows are built. |
-| `Task<Message>` returned from `update` | `Task` (#77) | Until #77 lands, `update` returns nothing. |
-| `Subscription` (`time::every`) | `Program::subscription` with `Subscription::every` (#77) | |
-| `Theme::Dark` / styling closures | `Style` per widget. App-wide light and dark themes arrive with #78. | |
+| `Task<Message>` returned from `update` | `Task<Message>` (`none`, `done`, `perform`, `batch`, `map`, `abortable`...) | With `irui::application`, `update` may return `()` or a `Task`, as in Iced. See `examples/effects.rs`. |
+| `Subscription` (`time::every`) | `Program::subscription` returning `Subscription::every(period, msg)` | |
+| `Theme::Dark` / `.theme(..)` | `ui.set_theme(Theme::dark())` or `App::set_theme(..)`; `Style` per widget | |
 | `iced_test::simulator` | `TestHarness` (`click_text`, `type_text`, `find_access`, `a11y_snapshot`) | Built in. See [Testing](../../TESTING.md). |
 | `widget::Id` / `keyed_column` | `ui.key(u64)` before a widget, or `ui.scope("name", \|ui\| ..)` | Identity otherwise comes from the call site and order. |
 
