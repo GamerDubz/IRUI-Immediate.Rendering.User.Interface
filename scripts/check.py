@@ -29,7 +29,7 @@ def main() -> None:
             "-p", "irui-backend-baremetal", "--no-default-features", "--target", target)
     run(*cargo, "test", "--locked", "--workspace")
     run(*cargo, "test", "--locked", "-p", "irui", "--example", "data_grid", "--example", "panels",
-        "--example", "gallery")
+        "--example", "gallery", "--example", "widgets", "--example", "todo")
     for feature in ("window", "shaped-text", "kasuari-layout", "grapheme"):
         run(*cargo, "test", "--locked", "-p", "irui", "--features", feature)
     # GPU-less renderer tests (WGSL validation, instancing): GPU-dependent

@@ -35,8 +35,11 @@ def main() -> None:
     assert edit_manifest(anchor, anchor + '\nitoa = { version = "1", optional = true }') == 0
     assert edit_manifest(anchor, anchor + '\nitoa = "1"') == 2, "non-optional dep must be blocked"
     assert edit_manifest(anchor, anchor + '\negui = { version = "0.38", optional = true }') == 2
-    assert edit_manifest("[profile.release]", '[dev-dependencies]\niced = "0.14"\n\n[profile.release]') == 2
-    assert edit_manifest("[profile.release]", '[dev-dependencies]\nproptest = "1"\n\n[profile.release]') == 0, (
+    dev_heading = "[dev-dependencies]"
+    dev_anchor = dev_heading if dev_heading in manifest.splitlines() else "[profile.release]"
+    dev_suffix = "" if dev_anchor == dev_heading else "\n\n" + dev_anchor
+    assert edit_manifest(dev_anchor, f'{dev_heading}\niced = "0.14"{dev_suffix}') == 2
+    assert edit_manifest(dev_anchor, f'{dev_heading}\nproptest = "1"{dev_suffix}') == 0, (
         "dev-dependencies may be non-optional"
     )
     assert guard("Write", {"file_path": str(MANIFEST), "content": manifest + '\n[dependencies.foo]\nversion = "1"\n'}) == 2
