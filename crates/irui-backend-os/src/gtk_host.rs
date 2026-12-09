@@ -14,7 +14,7 @@
 //! Menus use the model-based `GtkPopoverMenuBar` + `GSimpleActionGroup`
 //! (the `GtkMenuBar` widget family was removed from current libgtk-4).
 
-use crate::{relative_rect, validate_menu, ControlEvents, NativeHost, MAX_PENDING};
+use crate::{relative_rect, validate_menu, ControlEvents, HostError, NativeHost, MAX_PENDING};
 use irui_core::core::{FastMap, NodeId};
 use irui_core::tree::{Kind, NodeSnapshot};
 use std::cell::{Cell, RefCell};
@@ -285,9 +285,9 @@ impl GtkHost {
     /// Install one menu, mirroring the Win32 host: labels must be nonempty
     /// and NUL-free, and the 1–64 command IDs distinct and nonzero.
     /// Replacement is not supported.
-    pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
+    pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), HostError> {
         if self.with_root(|i| Some(i.menu_installed)) == Some(true) {
-            return Err("a menu is already installed".into());
+            return Err(HostError::MenuAlreadyInstalled);
         }
         validate_menu(title, commands)?;
         // SAFETY: GLib/GTK constructors on the GTK owning thread; references transferred before unref.
@@ -341,13 +341,13 @@ impl GtkHost {
     /// Call after the first snapshot and again when the app changes the
     /// value. Echoing the current value leaves the entry untouched; a
     /// different value replaces the contents and any pending edit.
-    pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
-        let e = self.widget_of(id).ok_or("unknown node")?;
+    pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), HostError> {
+        let e = self.widget_of(id).ok_or(HostError::UnknownNode(id))?;
         let key = e as usize;
         if self.with_root(|i| Some(i.edits.contains_key(&key))) != Some(true) {
-            return Err("node is not a text input".into());
+            return Err(HostError::NotTextInput(id));
         }
-        let native = CString::new(value).map_err(|_| "text input value contains NUL")?;
+        let native = CString::new(value).map_err(|_| HostError::NulInText)?;
         if read_entry(e).as_deref() != Some(value) {
             let _g = SuppressGuard::new();
             // SAFETY: `e` is a live GtkEditable and `native` is NUL-terminated.

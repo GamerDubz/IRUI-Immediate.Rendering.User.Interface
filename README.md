@@ -110,8 +110,8 @@ impl Program for CounterApp {
         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
             ui.label(&format!("count: {count}"));
             ui.row(Style::default().gap(8.0), |ui| {
-                ui.button_msg("-", Msg::Dec);
-                ui.button_msg("+", Msg::Inc);
+                ui.add(Button::new("-").on_press(Msg::Dec));
+                ui.add(Button::new("+").on_press(Msg::Inc));
             });
         });
     }
@@ -127,6 +127,34 @@ handles a click inline, and keeping state in a `Signal<i32>` that the view
 reads with `.get()` marks dependent frames dirty when the signal changes
 (an equal-value `set` is a no-op). The [guide](GUIDE.md) covers all three
 styles.
+
+## Coming from egui or Iced?
+
+You can keep the app shape you already know. Both of these compile against IRUI:
+
+```rust,ignore
+// egui style: one `ui` method, widgets answer inline.
+impl ImmediateApp for MyApp {
+    fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+        ui.heading("Hello");
+        ui.add(Slider::new(&mut self.age, 0..=120).text("age"));
+        if ui.add(Button::new("Increment")).clicked() { self.age += 1; }
+    }
+}
+// irui::run::<Immediate<MyApp>>(MyApp::default(), "My app", Size::new(320.0, 240.0))
+
+// Iced style: state, messages, update and view as plain functions.
+fn view(value: &i64, ui: &mut Ui<'_, Message>) {
+    ui.add(button("+").on_press(Message::Increment));
+    ui.add(text(value).size(50.0));
+}
+// irui::application(i64::default, update, view).run()
+```
+
+The [egui guide](docs/migrating/from-egui.md) and [Iced guide](docs/migrating/from-iced.md)
+put complete apps side by side and map every common call.
+[`examples/from_egui.rs`](examples/from_egui.rs) and
+[`examples/from_iced.rs`](examples/from_iced.rs) are the ports.
 
 ## Cargo features
 
@@ -183,6 +211,24 @@ window, run `cargo run --locked --example panels -- --check-layout panels.layout
 
 `cargo run --locked --example widgets` renders every widget in the light and
 dark themes. See [docs/WIDGETS.md](docs/WIDGETS.md) for each widget's status.
+
+## CPU raster images and RAW previews
+
+For already-decoded images, use `irui::render::CpuRenderer::blit_rgba8` to
+composite tightly packed RGBA8 pixels into a CPU framebuffer. It validates
+the source and clips writes to the image's visible bounds without an extra
+allocation. This is a CPU drawing API, not a change to `ui.image(path, …)`
+or GPU textures.
+
+The [standalone RAW preview example](examples/raw-preview) uses FlashRaw
+outside IRUI's workspace and default dependencies. By default it exports
+the camera's embedded preview to PPM without demosaicing the RAW image.
+Pass `--full` to explicitly decode the sensor image instead:
+
+```sh
+cargo run --locked --release --manifest-path examples/raw-preview/Cargo.toml -- photo.DNG preview.ppm
+cargo run --locked --release --manifest-path examples/raw-preview/Cargo.toml -- photo.DNG full.ppm --full
+```
 
 ## Component workbench
 
@@ -296,6 +342,7 @@ cargo-semver-checks.
 ## Documentation
 
 - [Guide](GUIDE.md): state, signals, virtual lists and custom widgets
+- [Switching to IRUI](docs/migrating/README.md): guides for egui, Iced and other frameworks' users
 - [Architecture](ARCHITECTURE.md) and [design records](docs/adr): why IRUI works the way it does
 - [Testing](TESTING.md): headless input, pixel checks and GPU smoke runs
 - [Stability and versioning](docs/STABILITY.md): semver policy and what counts as public API

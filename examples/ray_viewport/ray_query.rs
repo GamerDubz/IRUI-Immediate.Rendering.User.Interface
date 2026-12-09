@@ -80,6 +80,8 @@ impl Tracer {
             [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             0,
             255,
+            0,
+            wgpu::AccelerationStructureInstanceFlags::empty(),
         ));
         let mut cmd = device.create_command_encoder(&Default::default());
         cmd.build_acceleration_structures(
@@ -192,7 +194,7 @@ impl Tracer {
             let _ = tx.send(r);
         });
         self.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(sub),
+            submission_index: sub,
             timeout: Some(Duration::from_secs(5)),
         })?;
         rx.recv_timeout(Duration::from_secs(1))??;

@@ -221,6 +221,19 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
+/// Why [`Image::from_png`] rejected a file: not a PNG, or a PNG that
+/// [`Image::to_png`] did not write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PngError(String);
+
+impl std::fmt::Display for PngError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PngError {}
+
 impl Image {
     /// Build from ARGB `u32` pixels (the CPU renderer's framebuffer format).
     pub fn from_argb(width: u32, height: u32, argb: &[u32]) -> Self {
@@ -245,8 +258,8 @@ impl Image {
     /// Decode a PNG written by [`to_png`](Self::to_png). PNGs re-saved by
     /// other tools (dynamic Huffman, other filters) are rejected: re-create
     /// such a snapshot with `IRUI_UPDATE_SNAPSHOTS=1`.
-    pub fn from_png(bytes: &[u8]) -> Result<Self, String> {
-        png::decode(bytes)
+    pub fn from_png(bytes: &[u8]) -> Result<Self, PngError> {
+        png::decode(bytes).map_err(PngError)
     }
 
     /// Count pixels whose largest channel difference exceeds `channel`;

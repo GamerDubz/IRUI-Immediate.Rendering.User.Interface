@@ -110,6 +110,14 @@ impl<M> Default for Task<M> {
     }
 }
 
+impl<M> From<()> for Task<M> {
+    /// No follow-up work, as in Iced: lets an `update` function that returns
+    /// `()` be used wherever `impl Into<Task<M>>` is accepted.
+    fn from((): ()) -> Self {
+        Self::none()
+    }
+}
+
 impl<M> std::fmt::Debug for Task<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Task")

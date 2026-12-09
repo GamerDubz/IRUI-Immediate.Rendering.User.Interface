@@ -62,7 +62,7 @@ impl Program for Effects {
     fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default(), |ui| {
             ui.label(&format!("status: {}", m.status));
-            ui.button_msg("load", Msg::Load);
+            ui.add(Button::new("load").on_press(Msg::Load));
         });
     }
     fn subscription(m: &Model) -> Subscription<Msg> {

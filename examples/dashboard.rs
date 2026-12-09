@@ -57,10 +57,10 @@ impl Program for Dash {
                         } else {
                             Color::from_hex(0x2a2a36)
                         };
-                        ui.button_msg_styled(
-                            n,
-                            Style::default().bg(c).font_size(14.0 * scale),
-                            Msg::Page(i as i32),
+                        ui.add(
+                            Button::new(*n)
+                                .style(Style::default().bg(c).font_size(14.0 * scale))
+                                .on_press(Msg::Page(i as i32)),
                         );
                     }
                     ui.spacer(Style::default().grow(1.0));
@@ -109,16 +109,16 @@ impl Program for Dash {
                             ("Larger", Msg::Larger),
                             ("Reset size", Msg::ResetText),
                         ] {
-                            ui.button_msg_styled(
-                                l,
-                                Style::default().bg(accent).font_size(14.0 * scale),
-                                a,
+                            ui.add(
+                                Button::new(l)
+                                    .style(Style::default().bg(accent).font_size(14.0 * scale))
+                                    .on_press(a),
                             );
                         }
                     });
                     let cb = txt(14.0).bg(bg);
-                    ui.checkbox_styled("dark mode", &mut m.dark, cb.clone());
-                    ui.checkbox_styled("wifi", &mut m.wifi, cb);
+                    ui.checkbox_styled(&mut m.dark, "dark mode", cb.clone());
+                    ui.checkbox_styled(&mut m.wifi, "wifi", cb);
                     ui.text_input(
                         &mut m.name,
                         "type your name…",

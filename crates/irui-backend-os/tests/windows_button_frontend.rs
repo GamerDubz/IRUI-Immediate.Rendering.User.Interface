@@ -5,6 +5,7 @@ use irui_backend_os::{windows_host::Win32Host, Projector};
 use irui_core::{core::Size, tree::Kind};
 use irui_frontends::effect::Task;
 use irui_frontends::ui::{FrameInput, Program, TestHarness, Ui};
+use irui_frontends::widget::Button;
 use windows::Win32::{
     Foundation::{LPARAM, WPARAM},
     UI::{
@@ -27,8 +28,8 @@ impl Program for Form {
         Task::none()
     }
     fn view(_: &mut Self::Model, ui: &mut Ui<'_, Action>) {
-        ui.button_msg("Save", Action::Save);
-        ui.button_msg("Cancel", Action::Cancel);
+        ui.add(Button::new("Save").on_press(Action::Save));
+        ui.add(Button::new("Cancel").on_press(Action::Cancel));
     }
 }
 

@@ -1,7 +1,7 @@
 //! Replay only the built-in, headless demo, with no host input.
 
 use super::cli::{write_image, VIEWPORT};
-use irui::{AccessRole, App, FrameInput, KeyAction, Point, Program, Size, Style, Task, Ui};
+use irui::{AccessRole, App, Button, FrameInput, KeyAction, Point, Program, Size, Style, Task, Ui};
 use serde_json::{json, Value};
 use std::{
     ffi::{OsStr, OsString},
@@ -23,7 +23,7 @@ impl Program for ReplayCounter {
     fn view(count: &mut u32, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
             ui.label_fmt(format_args!("count: {count}"));
-            if ui.button_enabled("+", true) {
+            if ui.add(Button::new("+").focusable(true)).clicked() {
                 *count += 1;
             }
         });

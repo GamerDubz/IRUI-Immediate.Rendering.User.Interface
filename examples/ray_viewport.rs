@@ -224,7 +224,15 @@ impl Program for Viewport {
     fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().padding_all(16.0).gap(10.0), |ui| {
             ui.label(m.mode);
-            if ui.button_enabled_styled("Switch camera", true, Style::default().height(44.0)) {
+            if ui
+                .add(
+                    Button::new("Switch camera")
+                        .enabled(true)
+                        .focusable(true)
+                        .style(Style::default().height(44.0)),
+                )
+                .clicked()
+            {
                 m.camera = !m.camera;
             }
             ui.custom(

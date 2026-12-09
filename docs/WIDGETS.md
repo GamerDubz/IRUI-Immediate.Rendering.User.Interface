@@ -12,7 +12,7 @@ it opens a window.
 | Widget | Status | `Ui` method | Notes |
 | --- | --- | --- | --- |
 | Label | Stable | `label`, `label_styled`, `label_fmt` | Wraps to its box |
-| Button | Stable | `button`, `button_enabled`, `button_msg` | Keyboard focus, disabled state |
+| Button | Stable | `button`, `ui.add(Button::new(..).enabled(..).focusable(..).on_press(..))` | Keyboard focus, disabled state |
 | Checkbox | Stable | `checkbox`, `checkbox_signal` | |
 | Text input / area | Stable | `text_input`, `text_area`, `text_editor` | IME preview |
 | Slider | Stable | `slider`, `slider_signal` | |

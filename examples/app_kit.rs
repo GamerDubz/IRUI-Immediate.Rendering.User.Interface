@@ -56,10 +56,24 @@ impl ImmediateApp for Explorer {
             |ui| {
                 ui.label_styled(&title, Style::default().font_size(20.0));
                 ui.row(Style::default().gap(6.0), |ui| {
-                    if ui.button_enabled(&undo, self.history.can_undo()) {
+                    if ui
+                        .add(
+                            Button::new(&undo)
+                                .enabled(self.history.can_undo())
+                                .focusable(true),
+                        )
+                        .clicked()
+                    {
                         self.history.undo(&mut self.open);
                     }
-                    if ui.button_enabled(&redo, self.history.can_redo()) {
+                    if ui
+                        .add(
+                            Button::new(&redo)
+                                .enabled(self.history.can_redo())
+                                .focusable(true),
+                        )
+                        .clicked()
+                    {
                         self.history.redo(&mut self.open);
                     }
                     if ui.button(&commands) {

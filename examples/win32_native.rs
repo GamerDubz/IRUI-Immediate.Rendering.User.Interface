@@ -35,13 +35,14 @@ impl ImmediateApp for Form {
 }
 
 #[cfg(target_os = "windows")]
-fn main() -> Result<(), String> {
+fn main() -> Result<(), HostError> {
     let form = Form {
         count: 0,
         name: String::new(),
         volume: 0.5,
     };
-    run_native::<Immediate<Form>>(form, "IRUI on Win32", Size::new(320.0, 260.0))
+    run_native::<Immediate<Form>>(form, "IRUI on Win32", Size::new(320.0, 260.0))?;
+    Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]

@@ -508,6 +508,57 @@ fn strip_row<const STRIP: bool>(row: usize, first: u32) -> usize {
 }
 
 impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
+    /// Largest source accepted by [`Self::blit_rgba8`]: 16,777,216 pixels (64 MiB).
+    pub const MAX_RGBA8_PIXELS: u32 = 1 << 24;
+
+    /// Composite tightly packed, straight-alpha RGBA8 over the framebuffer.
+    ///
+    /// Draws at the integer destination `(x, y)` without scaling or allocation.
+    /// The image is clipped to the surface; pixels outside it are untouched.
+    /// This does not retain the image or update scene damage.
+    /// Blending uses the same opaque-destination convention as scene rendering.
+    /// Returns `false` without writing for an empty, oversized, or wrong-length
+    /// source, or mismatched framebuffer storage. Fully clipped images succeed.
+    pub fn blit_rgba8(&mut self, x: i32, y: i32, width: u32, height: u32, rgba: &[u8]) -> bool {
+        let Some(pixels) = width.checked_mul(height) else {
+            return false;
+        };
+        if !(1..=Self::MAX_RGBA8_PIXELS).contains(&pixels)
+            || usize::try_from(pixels).ok().and_then(|n| n.checked_mul(4)) != Some(rgba.len())
+        {
+            return false;
+        }
+        let fb = self.fb.as_mut();
+        let dst_stride = self.w as usize;
+        if dst_stride.checked_mul(self.h as usize) != Some(fb.len()) {
+            return false;
+        }
+        let (x, y) = (i64::from(x), i64::from(y));
+        let (left, top) = (x.max(0), y.max(0));
+        let right = (x + i64::from(width)).min(i64::from(self.w));
+        let bottom = (y + i64::from(height)).min(i64::from(self.h));
+        if left >= right || top >= bottom {
+            return true;
+        }
+        let span = (right - left) as usize;
+        let src_stride = width as usize * 4;
+        let src_x = (left - x) as usize * 4;
+        let mut written = 0;
+        for row in top..bottom {
+            let src = (row - y) as usize * src_stride + src_x;
+            let dst = row as usize * dst_stride + left as usize;
+            let (source, _) = rgba[src..src + span * 4].as_chunks::<4>();
+            for (pixel, &[r, g, b, a]) in fb[dst..dst + span].iter_mut().zip(source) {
+                if a != 0 {
+                    *pixel = Self::blend(*pixel, Color::rgba(r, g, b, a));
+                    written += 1;
+                }
+            }
+        }
+        self.pixels_written += written;
+        true
+    }
+
     /// The colour at `(x, y)`. Panics if out of bounds.
     pub fn pixel(&self, x: u32, y: u32) -> Color {
         Color::from_argb(self.fb.as_ref()[(y * self.w + x) as usize])
@@ -889,6 +940,55 @@ mod tests {
     }
     fn dmg(r: Rect) -> Damage {
         Damage { rects: vec![r] }
+    }
+
+    #[test]
+    fn rgba8_blit_clips_composites_and_preserves_the_rest() {
+        let bg = Color::rgb(32, 64, 96);
+        let mut storage = [bg.to_argb(); 11];
+        let mut r = CpuRenderer::from_pixels(3, 3, bg, &mut storage[1..10]).unwrap();
+        // The first row and column are clipped. The remaining four pixels
+        // cover opaque, translucent, and fully transparent input.
+        let mut source = [0; 3 * 3 * 4];
+        source[16..24].copy_from_slice(&[255, 0, 0, 128, 0, 0, 255, 255]);
+        source[28..36].copy_from_slice(&[0, 255, 0, 0, 255, 255, 255, 255]);
+        assert!(r.blit_rgba8(-1, -1, 3, 3, &source));
+        assert_eq!(
+            &*r.fb,
+            &[
+                Color::rgb(144, 32, 48).to_argb(),
+                Color::rgb(0, 0, 255).to_argb(),
+                bg.to_argb(),
+                bg.to_argb(),
+                Color::WHITE.to_argb(),
+                bg.to_argb(),
+                bg.to_argb(),
+                bg.to_argb(),
+                bg.to_argb(),
+            ]
+        );
+        assert_eq!(r.pixels_written, 3);
+        assert!(r.blit_rgba8(2, 2, 2, 2, &[255; 16]));
+        assert_eq!(r.pixel(2, 2), Color::WHITE);
+        assert_eq!(r.pixels_written, 4);
+        assert_eq!(storage[0], bg.to_argb());
+        assert_eq!(storage[10], bg.to_argb());
+    }
+
+    #[test]
+    fn rgba8_blit_rejects_invalid_input_without_writing() {
+        let mut r = CpuRenderer::new(2, 2, Color::BLACK);
+        assert!(!r.blit_rgba8(0, 0, 0, 4, &[]));
+        assert!(!r.blit_rgba8(0, 0, u32::MAX, 2, &[]));
+        assert!(!r.blit_rgba8(0, 0, CpuRenderer::<Vec<u32>>::MAX_RGBA8_PIXELS + 1, 1, &[]));
+        assert!(!r.blit_rgba8(0, 0, 1, 1, &[255; 3]));
+        assert!(!r.blit_rgba8(0, 0, 1, 1, &[255; 5]));
+        assert!(r.blit_rgba8(i32::MIN, i32::MAX, 1, 1, &[255; 4]));
+        assert!(r.blit_rgba8(i32::MAX, 0, 1, 1, &[255; 4]));
+        r.w = u32::MAX;
+        assert!(!r.blit_rgba8(0, 0, 1, 1, &[255; 4]));
+        assert_eq!(r.fb, [Color::BLACK.to_argb(); 4]);
+        assert_eq!(r.pixels_written, 0);
     }
 
     #[test]

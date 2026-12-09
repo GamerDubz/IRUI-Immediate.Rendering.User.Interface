@@ -1,0 +1,164 @@
+// Included with the wgpu API for this renderer already in scope.
+use crate::GpuError;
+use std::sync::mpsc::{channel, TryRecvError};
+use std::time::{Duration, Instant};
+use wgpu::{
+    Buffer, BufferDescriptor, BufferUsages, Device, Extent3d, Queue, Texture, TextureDimension,
+    TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
+};
+
+pub(crate) fn tex2d(
+    dev: &Device,
+    label: Option<&str>,
+    [width, height]: [u32; 2],
+    format: TextureFormat,
+    usage: TextureUsages,
+) -> Texture {
+    dev.create_texture(&texture_descriptor! {
+        label,
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    })
+}
+
+pub(crate) fn buf(dev: &Device, label: &str, size: u64, usage: BufferUsages) -> Buffer {
+    dev.create_buffer(&BufferDescriptor {
+        label: Some(label),
+        size,
+        usage,
+        mapped_at_creation: false,
+    })
+}
+
+pub(crate) fn tex_view(t: &Texture) -> TextureView {
+    t.create_view(&TextureViewDescriptor::default())
+}
+
+pub(crate) fn offscreen_instance() -> wgpu::Instance {
+    let d = wgpu::InstanceDescriptor::new_without_display_handle();
+    #[cfg(test)]
+    let d = if std::env::var_os("IRUI_VELLO_PROBE").is_some() {
+        d.with_env()
+    } else {
+        d
+    };
+    wgpu::Instance::new(d)
+}
+
+pub(crate) fn request_device(
+    adapter: &wgpu::Adapter,
+    label: &str,
+    features: wgpu::Features,
+) -> Result<(Device, Queue), GpuError> {
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some(label),
+        required_features: features,
+        ..Default::default()
+    }))
+    .map_err(|error| GpuError::RequestDevice(Box::new(error)))
+}
+
+pub(crate) fn request_offscreen(
+    label: &str,
+    ts: bool,
+) -> Result<(Device, Queue, String), GpuError> {
+    let adapter = pollster::block_on(
+        offscreen_instance().request_adapter(&wgpu::RequestAdapterOptions::default()),
+    )
+    .map_err(|error| GpuError::RequestAdapter(Box::new(error)))?;
+    let feats = if ts {
+        adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+    } else {
+        wgpu::Features::empty()
+    };
+    let (dev, q) = request_device(&adapter, label, feats)?;
+    Ok((dev, q, adapter.get_info().name))
+}
+
+pub(crate) fn map_read<T>(
+    dev: &wgpu::Device,
+    b: &wgpu::Buffer,
+    secs: u64,
+    f: impl FnOnce(&[u8]) -> T,
+) -> Result<T, GpuError> {
+    let (tx, rx) = channel();
+    b.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        match rx.try_recv() {
+            Ok(Ok(())) => break,
+            Ok(Err(e)) => return Err(GpuError::BufferMap(Box::new(e))),
+            Err(TryRecvError::Empty) => {
+                if Instant::now() > deadline {
+                    return Err(GpuError::ReadbackTimedOut);
+                }
+                let _ = dev.poll(wgpu::PollType::Poll);
+                std::thread::yield_now();
+            }
+            Err(TryRecvError::Disconnected) => return Err(GpuError::ReadbackCancelled),
+        }
+    }
+    let out = f(&b.slice(..).get_mapped_range().expect("readback mapping"));
+    b.unmap();
+    Ok(out)
+}
+
+pub(crate) fn rgba8(
+    dev: &wgpu::Device,
+    q: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    (w, h): (u32, u32),
+    buf_label: &str,
+    enc_label: &str,
+) -> Result<Vec<u8>, GpuError> {
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let pitch = (w * 4).div_ceil(align) * align;
+    let rb = buf(
+        dev,
+        buf_label,
+        (pitch * h) as u64,
+        wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    );
+    let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some(enc_label),
+    });
+    enc.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &rb,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pitch),
+                rows_per_image: Some(h),
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    q.submit(Some(enc.finish()));
+    map_read(dev, &rb, 10, |m| {
+        m.chunks(pitch as usize)
+            .flat_map(|row| &row[..(w * 4) as usize])
+            .copied()
+            .collect()
+    })
+}
