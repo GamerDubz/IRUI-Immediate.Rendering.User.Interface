@@ -121,6 +121,8 @@ file-dialog = ["dep:rfd"]
 # UI Automation through the controls (`irui::run_native`). Windows only;
 # a no-op on other targets.
 win32 = ["dep:irui-backend-os", "irui-backend-os/windows"]
+# Save/load app state as JSON in the platform config folder (persist.rs).
+persist = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
 # Layer 2 core; dependency-free itself, see crates/irui-core.
@@ -137,6 +139,7 @@ irui-backend-tui = { path = "crates/irui-backend-tui", version = "0.1.1" }
 # Layer 4 native OS hosts, see crates/irui-backend-os (feature `win32`).
 irui-backend-os = { path = "crates/irui-backend-os", version = "0.1.1", optional = true }
 serde_json = { version = "1.0.157", optional = true }
+serde = { version = "1.0.230", optional = true, features = ["derive"] }
 png = { version = "0.18.1", optional = true }
 resvg = { version = "0.51", default-features = false, optional = true }
 # Kept for examples/vello_windowed.rs direct use (see `window` feature).

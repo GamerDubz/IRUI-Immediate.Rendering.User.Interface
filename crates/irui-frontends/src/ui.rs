@@ -2398,6 +2398,14 @@ impl<P: Program> App<P> {
     }
 }
 
+impl<M> Ui<'_, M> {
+    /// This frame's raw input (pointer, keys, text). Lets widgets built
+    /// outside this module, such as [`crate::kit`], react to keys.
+    pub fn input(&self) -> &FrameInput {
+        self.input
+    }
+}
+
 /// Headless test harness (Masonry `TestHarness` pattern): drive a `Program`
 /// with simulated input and assert on model, scene texts, accessibility
 /// tree and pixels — no window involved.

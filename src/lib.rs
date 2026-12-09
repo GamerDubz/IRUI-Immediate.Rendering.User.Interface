@@ -74,6 +74,7 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("softbuffer", cfg!(feature = "softbuffer")),
     ("file-dialog", cfg!(feature = "file-dialog")),
     ("win32", cfg!(feature = "win32")),
+    ("persist", cfg!(feature = "persist")),
 ];
 
 /// Optional features compiled into this build (for tooling/diagnostics).
@@ -97,6 +98,8 @@ pub use irui_backend_os::windows_host::run as run_native;
 pub mod clipboard;
 #[cfg(feature = "file-dialog")]
 pub mod file_dialog;
+#[cfg(feature = "persist")]
+pub mod persist;
 #[cfg(feature = "svg-icons")]
 pub mod svg;
 #[cfg(feature = "tiny-skia")]
@@ -116,10 +119,10 @@ pub use irui_layout::shaping;
 
 pub mod prelude;
 
-pub use irui_core::{anim, core, executor, geom, text_doc, text_edit, theme};
+pub use irui_core::{anim, core, executor, fuzzy, geom, history, i18n, text_doc, text_edit, theme};
 #[cfg(feature = "automation")]
 pub use irui_frontends::automation;
-pub use irui_frontends::{effect, extend, ui};
+pub use irui_frontends::{effect, extend, kit, snapshot, ui};
 
 /// Scene types and devices from `irui-core`, plus the terminal device.
 pub mod render {
@@ -180,6 +183,9 @@ pub use irui_core::core::{
     ShapedText, Signal, Size, Style, TextCache, TextEditor, TextSystem,
 };
 pub use irui_core::executor::{Executor, TaskId};
+pub use irui_core::fuzzy::{fuzzy_filter, fuzzy_match, FuzzyMatch};
+pub use irui_core::history::History;
+pub use irui_core::i18n::{Arg, Catalog, Localizer};
 pub use irui_core::render::{
     batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem,
 };

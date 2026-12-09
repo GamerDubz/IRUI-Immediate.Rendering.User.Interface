@@ -131,6 +131,7 @@ need. Commonly used features:
 | `svg-icons`, `png-output` | Small rasterized SVG icons; PNG screenshots for the CLI |
 | `automation` | A loopback endpoint (`IRUI_AUTOMATION=1`) that tests and AI agents use to drive a running app |
 | `mcp` | The `irui` CLI and its [MCP server](docs/cli.md), which can attach to any app built with `automation` |
+| `persist` | Save app state as JSON in the platform config folder ([app kit](docs/APP_KIT.md)) |
 
 The [manifest](Cargo.toml) documents the remaining backends: alternative
 layout (`taffy-layout`, `kasuari-layout`), text (`parley-text`) and rendering
@@ -150,7 +151,9 @@ cargo run --locked --example counter
 
 - [Guide](GUIDE.md) for state, signals, virtual lists and custom widgets.
 - [Examples](examples) for headless, windowed, terminal and editor demos.
-- [Testing](TESTING.md) for input simulation and GPU smoke runs.
+- [Testing](TESTING.md) for input simulation, snapshot tests and GPU smoke runs.
+- [App kit](docs/APP_KIT.md) for undo/redo, toasts, a command palette, a tree
+  view, translations and saved state.
 
 Run the [two-pane layout demo](examples/panels.rs) with
 `cargo run --locked --features window --example panels -- --layout panels.layout`.
