@@ -2,9 +2,10 @@
 //!
 //! [`Store`] keeps one JSON file per key in the platform's config folder and
 //! writes it atomically (temp file, flush, rename), so a crash mid-save
-//! leaves the old file intact. A save whose content did not change since the
-//! last load or save is skipped, so calling [`Store::save`] after every
-//! `update` costs a serialisation and no disk write.
+//! leaves the old file intact. On Windows, publication retries briefly when
+//! another handle blocks replacement. A save whose content did not change
+//! since the last load or save is skipped, so calling [`Store::save`] after
+//! every `update` costs a serialisation and no disk write.
 //!
 //! ```no_run
 //! use irui::persist::Store;
@@ -224,9 +225,33 @@ fn temporary_write(path: &Path, bytes: &[u8]) -> std::io::Result<tempfile::Named
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // Close the temp handle before publishing it, so Windows can replace it again.
-    temporary_write(path, bytes)?
-        .into_temp_path()
-        .persist(path)?;
+    let temp = temporary_write(path, bytes)?.into_temp_path();
+    #[cfg(windows)]
+    let temp = {
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        const RETRY_DELAYS_MS: [u64; 5] = [5, 10, 20, 40, 80];
+
+        let mut temp = temp;
+        for delay in RETRY_DELAYS_MS {
+            match temp.persist(path) {
+                Ok(()) => return Ok(()),
+                Err(e)
+                    if matches!(
+                        e.error.raw_os_error(),
+                        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                    ) =>
+                {
+                    // Replacement can fail while another writer or reader holds the target.
+                    temp = e.path;
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                Err(e) => return Err(e.error),
+            }
+        }
+        temp
+    };
+    temp.persist(path)?;
     Ok(())
 }
 
@@ -339,6 +364,43 @@ mod tests {
         let value = Store::at(dir).load::<String>("shared").unwrap().unwrap();
         assert!(values.contains(&value));
         assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retries_atomic_save_while_reader_blocks_replacement() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::Duration;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let mut store = Store::at(scratch.path());
+        assert!(store.save("shared", "old").unwrap());
+        let path = store.path("shared");
+        const FILE_SHARE_READ: u32 = 1;
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(
+            store.save("shared", "blocked"),
+            Err(PersistError::Io(..))
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "\"old\"\n");
+
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                drop(reader);
+            });
+            assert!(store.save("shared", "new").unwrap());
+        });
+
+        assert_eq!(
+            store.load::<String>("shared").unwrap().as_deref(),
+            Some("new")
+        );
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 1);
     }
 
     #[test]
