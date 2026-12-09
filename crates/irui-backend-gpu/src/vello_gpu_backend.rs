@@ -5,10 +5,12 @@
 //! wgpu texture. Images use the same deterministic tint as the other
 //! backends (placeholder parity — there is no texture upload path yet).
 
-use crate::gpu::{
-    border_rects, present_surface, request_offscreen, request_surface, tex2d, tex_view,
-};
+use crate::gpu::border_rects;
+use crate::wgpu30::{present_surface, request_offscreen, request_surface, rgba8, tex2d, tex_view};
 use crate::GpuError;
+use ::wgpu30 as wgpu;
+/// The wgpu 30 API used by [`VelloDevice`] for externally owned devices and surfaces.
+pub use ::wgpu30 as vello_wgpu;
 use irui_core::core::*;
 use irui_core::render::*;
 use kurbo::{
@@ -98,8 +100,7 @@ impl VelloDevice {
         Self::new_with(dev, q, w, h)
     }
 
-    /// Offscreen vello renderer on a caller-shared wgpu device/queue (e.g.
-    /// the quad pipeline's — same wgpu major since the wgpu-30 unification).
+    /// Offscreen Vello renderer on a caller-shared [`vello_wgpu`] device and queue.
     pub fn new_with(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -173,7 +174,7 @@ impl VelloDevice {
 
     /// Read back the offscreen target as RGBA8 rows (tightly packed).
     pub fn read_rgba8(&self) -> Result<Vec<u8>, GpuError> {
-        crate::readback::rgba8(
+        rgba8(
             &self.device,
             &self.queue,
             &self.texture,
@@ -322,8 +323,8 @@ mod tests {
         );
 
         let mut quad = crate::gpu::WgpuRenderer::new_offscreen(65, 3).unwrap();
-        let mut vello =
-            VelloDevice::new_with(quad.device().clone(), quad.queue().clone(), 65, 3).unwrap();
+        let (device, queue, _) = request_offscreen("irui-vello-shared-test", false).unwrap();
+        let mut vello = VelloDevice::new_with(device, queue, 65, 3).unwrap();
         let rows = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
         let strip = std::array::from_fn::<_, 3, _>(|y| DisplayItem::Rect {
             rect: Rect::new(0.0, y as f32, 65.0, 1.0),

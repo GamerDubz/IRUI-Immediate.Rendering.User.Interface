@@ -4,14 +4,18 @@
 //! quad + per-instance data, Glacex-style), text samples a glyph atlas
 //! backed by a built-in 5×7 font or an on-demand Unicode coverage cache.
 
+#[cfg(test)]
+use crate::wgpu31::surface_config;
+use crate::wgpu31::{
+    buf, map_read, present_surface, request_offscreen, request_surface, rgba8, tex2d, tex_view,
+};
 use crate::GpuError;
 use irui_core::core::*;
 use irui_core::render::*;
 use wgpu::{
     BindGroup, BindGroupEntry, BindGroupLayout, BindGroupLayoutEntry, BindingResource, BindingType,
-    Buffer, BufferDescriptor, BufferUsages, Device, Extent3d, Queue, Surface, SurfaceCapabilities,
-    SurfaceConfiguration, Texture, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureUsages, TextureView, TextureViewDescriptor,
+    Buffer, BufferUsages, Device, Extent3d, Queue, Surface, SurfaceConfiguration, Texture,
+    TextureFormat, TextureUsages, TextureView,
 };
 
 #[cfg(feature = "shaped-text")]
@@ -183,42 +187,6 @@ fn write_mask(px: &mut [u8], stride: u32, x: u32, y: u32, g: &GlyphImage) {
     }
 }
 
-pub(crate) fn tex2d(
-    dev: &Device,
-    label: Option<&str>,
-    [width, height]: [u32; 2],
-    format: TextureFormat,
-    usage: TextureUsages,
-) -> Texture {
-    dev.create_texture(&TextureDescriptor {
-        label,
-        size: Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format,
-        usage,
-        view_formats: &[],
-    })
-}
-
-pub(crate) fn buf(dev: &Device, label: &str, size: u64, usage: BufferUsages) -> Buffer {
-    dev.create_buffer(&BufferDescriptor {
-        label: Some(label),
-        size,
-        usage,
-        mapped_at_creation: false,
-    })
-}
-
-pub(crate) fn tex_view(t: &Texture) -> TextureView {
-    t.create_view(&TextureViewDescriptor::default())
-}
-
 fn create_mask_texture(dev: &Device, size: [u32; 2]) -> Texture {
     tex2d(
         dev,
@@ -346,126 +314,6 @@ fn build_instances(
                 );
             }
         }
-    }
-}
-
-pub(crate) fn offscreen_instance() -> wgpu::Instance {
-    let d = wgpu::InstanceDescriptor::new_without_display_handle();
-    #[cfg(test)]
-    let d = if std::env::var_os("IRUI_VELLO_PROBE").is_some() {
-        d.with_env()
-    } else {
-        d
-    };
-    wgpu::Instance::new(d)
-}
-
-pub(crate) fn request_device(
-    adapter: &wgpu::Adapter,
-    label: &str,
-    features: wgpu::Features,
-) -> Result<(Device, Queue), GpuError> {
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some(label),
-        required_features: features,
-        required_limits: wgpu::Limits::default(),
-        memory_hints: wgpu::MemoryHints::default(),
-        trace: wgpu::Trace::Off,
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-    }))
-    .map_err(GpuError::RequestDevice)
-}
-
-pub(crate) fn request_offscreen(
-    label: &str,
-    ts: bool,
-) -> Result<(Device, Queue, String), GpuError> {
-    let adapter = pollster::block_on(
-        offscreen_instance().request_adapter(&wgpu::RequestAdapterOptions::default()),
-    )
-    .map_err(GpuError::RequestAdapter)?;
-    let feats = if ts {
-        adapter.features() & wgpu::Features::TIMESTAMP_QUERY
-    } else {
-        wgpu::Features::empty()
-    };
-    let (dev, q) = request_device(&adapter, label, feats)?;
-    Ok((dev, q, adapter.get_info().name))
-}
-
-pub(crate) fn surface_config(
-    caps: &SurfaceCapabilities,
-    format: TextureFormat,
-    width: u32,
-    height: u32,
-) -> SurfaceConfiguration {
-    SurfaceConfiguration {
-        usage: TextureUsages::RENDER_ATTACHMENT,
-        format,
-        width: width.max(1),
-        height: height.max(1),
-        present_mode: *caps
-            .present_modes
-            .first()
-            .unwrap_or(&wgpu::PresentMode::Fifo),
-        alpha_mode: *caps
-            .alpha_modes
-            .first()
-            .unwrap_or(&wgpu::CompositeAlphaMode::Auto),
-        view_formats: vec![],
-        desired_maximum_frame_latency: 2,
-        color_space: wgpu::SurfaceColorSpace::Auto,
-    }
-}
-
-pub(crate) fn request_surface(
-    inst: &wgpu::Instance,
-    surface: &Surface<'static>,
-    label: &str,
-    ts: bool,
-    width: u32,
-    height: u32,
-    pick: impl FnOnce(&[TextureFormat]) -> Option<TextureFormat>,
-) -> Result<(Device, Queue, SurfaceConfiguration, String), GpuError> {
-    let adapter = pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
-        compatible_surface: Some(surface),
-        ..Default::default()
-    }))
-    .map_err(GpuError::RequestAdapter)?;
-    let caps = surface.get_capabilities(&adapter);
-    let fmt = pick(&caps.formats).ok_or(GpuError::NoSurfaceFormat)?;
-    let feats = if ts {
-        adapter.features() & wgpu::Features::TIMESTAMP_QUERY
-    } else {
-        wgpu::Features::empty()
-    };
-    let (dev, q) = request_device(&adapter, label, feats)?;
-    let cfg = surface_config(&caps, fmt, width, height);
-    surface.configure(&dev, &cfg);
-    Ok((dev, q, cfg, adapter.get_info().name))
-}
-
-pub(crate) fn present_surface(
-    surface: &Surface<'static>,
-    dev: &Device,
-    q: &Queue,
-    cfg: Option<&SurfaceConfiguration>,
-    draw: impl FnOnce(&TextureView),
-) {
-    match surface.get_current_texture() {
-        wgpu::CurrentSurfaceTexture::Success(frame)
-        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-            let view = tex_view(&frame.texture);
-            draw(&view);
-            drop(view);
-            q.present(frame);
-        }
-        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-            if let Some(c) = cfg {
-                surface.configure(dev, c);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -832,7 +680,7 @@ impl WgpuRenderer {
         Ok(r)
     }
 
-    /// Shared wgpu device (e.g. hand to `VelloDevice::new_with`).
+    /// Shared wgpu 31 device.
     pub fn device(&self) -> &Device {
         &self.device
     }
@@ -1012,7 +860,7 @@ impl WgpuRenderer {
         enc.copy_buffer_to_buffer(src, 0, rb, 0, 16);
         self.queue.submit(Some(enc.finish()));
         let period = self.queue.get_timestamp_period() as f64;
-        if let Ok(Some(us)) = crate::readback::map_read(&self.device, rb, 5, |m| {
+        if let Ok(Some(us)) = map_read(&self.device, rb, 5, |m| {
             (m.len() >= 16).then(|| {
                 let t0 = u64::from_le_bytes(m[0..8].try_into().unwrap());
                 let t1 = u64::from_le_bytes(m[8..16].try_into().unwrap());
@@ -1030,7 +878,7 @@ impl WgpuRenderer {
         Ok((
             w,
             h,
-            crate::readback::rgba8(
+            rgba8(
                 &self.device,
                 &self.queue,
                 tex,
@@ -1085,7 +933,7 @@ mod tests {
     #[test]
     fn config_instances_wgsl_and_batches() {
         use wgpu::{CompositeAlphaMode as A, PresentMode as P, TextureFormat as F};
-        let mut caps = SurfaceCapabilities::default();
+        let mut caps = wgpu::SurfaceCapabilities::default();
         caps.alpha_modes.clear();
         let fb = surface_config(&caps, F::Bgra8Unorm, 0, 0);
         assert_eq!(
@@ -1237,10 +1085,13 @@ mod tests {
     #[cfg(feature = "glyphon-eval")]
     #[test]
     fn glyphon_renders_sample_text_and_times_against_builtin_path() {
+        use crate::wgpu30::{request_offscreen, rgba8, tex2d, tex_view};
+        use ::wgpu30::{self as wgpu, TextureFormat, TextureUsages};
         let Some(mut gpu) = test_offscreen(200, 24) else {
             return;
         };
-        let (dev, q) = (gpu.device().clone(), gpu.queue().clone());
+        let (dev, q, _) =
+            request_offscreen("irui-glyphon", false).expect("request a wgpu 30 device for Glyphon");
         let cache = glyphon::Cache::new(&dev);
         let mut vp = glyphon::Viewport::new(&dev, &cache);
         let mut atlas = glyphon::TextAtlas::new(&dev, &q, &cache, TextureFormat::Rgba8UnormSrgb);
@@ -1310,8 +1161,7 @@ mod tests {
             ren.render(&atlas, &vp, &mut pass).unwrap();
         }
         q.submit(Some(enc.finish()));
-        let gpx = crate::readback::rgba8(&dev, &q, &target, (200, 24), "glyphon-rb", "glyphon-cp")
-            .unwrap();
+        let gpx = rgba8(&dev, &q, &target, (200, 24), "glyphon-rb", "glyphon-cp").unwrap();
         assert!(gpx.chunks(4).any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0));
         let mut inr = Interner::new();
         let items = [DisplayItem::Text(TextItem {

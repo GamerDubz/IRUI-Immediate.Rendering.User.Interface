@@ -11,9 +11,9 @@ use std::fmt;
 #[non_exhaustive]
 pub enum GpuError {
     /// No adapter matched the request (no GPU, or none compatible with the surface).
-    RequestAdapter(wgpu::RequestAdapterError),
+    RequestAdapter(Box<dyn std::error::Error + Send + Sync>),
     /// The adapter refused to open a device.
-    RequestDevice(wgpu::RequestDeviceError),
+    RequestDevice(Box<dyn std::error::Error + Send + Sync>),
     /// The window could not provide a wgpu surface.
     CreateSurface(wgpu::CreateSurfaceError),
     /// The surface offers none of the texture formats this renderer can draw to.
@@ -21,7 +21,7 @@ pub enum GpuError {
     /// Readback was asked of a renderer that draws to a window, not a texture.
     NotOffscreen,
     /// Mapping the readback buffer failed.
-    BufferMap(wgpu::BufferAsyncError),
+    BufferMap(Box<dyn std::error::Error + Send + Sync>),
     /// The GPU did not finish the readback before the deadline.
     ReadbackTimedOut,
     /// The readback callback was dropped before it reported a result.
@@ -51,10 +51,10 @@ impl fmt::Display for GpuError {
 impl std::error::Error for GpuError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::RequestAdapter(e) => Some(e),
-            Self::RequestDevice(e) => Some(e),
+            Self::RequestAdapter(e) => Some(e.as_ref()),
+            Self::RequestDevice(e) => Some(e.as_ref()),
             Self::CreateSurface(e) => Some(e),
-            Self::BufferMap(e) => Some(e),
+            Self::BufferMap(e) => Some(e.as_ref()),
             #[cfg(feature = "vello")]
             Self::Vello(e) => Some(e),
             _ => None,

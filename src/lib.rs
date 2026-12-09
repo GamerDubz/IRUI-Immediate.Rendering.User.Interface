@@ -93,6 +93,8 @@ pub use irui_backend_os::windows_host;
 /// (feature `win32`, Windows only). `size` is in logical pixels.
 #[cfg(all(feature = "win32", target_os = "windows"))]
 pub use irui_backend_os::windows_host::run as run_native;
+#[cfg(all(feature = "win32", target_os = "windows"))]
+pub use irui_backend_os::HostError;
 
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
@@ -173,7 +175,7 @@ pub use irui_backend_cpu::tiny_skia_backend::TinySkiaDevice;
 #[cfg(feature = "vello-cpu")]
 pub use irui_backend_cpu::vello_backend::VelloCpuDevice;
 #[cfg(feature = "vello")]
-pub use irui_backend_gpu::vello_gpu_backend::VelloDevice;
+pub use irui_backend_gpu::vello_gpu_backend::{vello_wgpu, VelloDevice};
 #[cfg(feature = "tui")]
 pub use irui_backend_tui::run_tui;
 pub use irui_backend_tui::TerminalDevice;

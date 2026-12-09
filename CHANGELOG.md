@@ -25,6 +25,8 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   `..FrameInput::default()` for fields your host does not provide.
 - Exhaustive matches on `KeyAction` and `ClientKey` need to handle the new
   navigation keys.
+- The quad renderer uses wgpu 31. Vello uses wgpu 30 through `irui::vello_wgpu`;
+  its constructors accept devices and surfaces from that version.
 
 ### Added
 

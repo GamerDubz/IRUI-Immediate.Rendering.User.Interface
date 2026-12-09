@@ -27,7 +27,9 @@
 //!     .unwrap();
 //! ```
 
-use crate::{relative_rect, validate_menu, ControlEvents, HostError, NativeHost, Projector, MAX_PENDING};
+use crate::{
+    relative_rect, validate_menu, ControlEvents, HostError, NativeHost, Projector, MAX_PENDING,
+};
 use irui_core::core::{Color, FastMap, NodeId, Size};
 use irui_core::tree::{Kind, NodeSnapshot};
 use irui_frontends::ui::{AccessValue, App, FrameInput, Program, PLACEHOLDER_FG};
