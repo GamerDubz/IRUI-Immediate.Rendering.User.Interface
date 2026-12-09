@@ -105,6 +105,8 @@ tui = ["irui-backend-tui/crossterm"]
 persistent-arena = ["irui-core/persistent-arena", "irui-frontends/persistent-arena"]
 # Native file dialogs via rfd (FileDialog seam on App).
 file-dialog = ["dep:rfd"]
+# Save/load app state as JSON in the platform config folder (persist.rs).
+persist = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
 # Layer 2 core; dependency-free itself, see crates/irui-core.
@@ -119,6 +121,7 @@ irui-backend-cpu = { path = "crates/irui-backend-cpu", version = "0.1.1" }
 # Layer 4 terminal target, see crates/irui-backend-tui.
 irui-backend-tui = { path = "crates/irui-backend-tui", version = "0.1.1" }
 serde_json = { version = "1.0.157", optional = true }
+serde = { version = "1.0.230", optional = true, features = ["derive"] }
 png = { version = "0.18.1", optional = true }
 resvg = { version = "0.51", default-features = false, optional = true }
 # Kept for examples/vello_windowed.rs direct use (see `window` feature).

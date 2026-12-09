@@ -1606,6 +1606,7 @@ dependencies = [
  "pollster",
  "resvg",
  "rfd",
+ "serde",
  "serde_json",
  "wgpu",
  "winit",
