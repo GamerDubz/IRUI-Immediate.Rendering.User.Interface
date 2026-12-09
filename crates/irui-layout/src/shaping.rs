@@ -110,6 +110,10 @@ impl CosmicTextSystem {
 }
 
 impl TextSystem for CosmicTextSystem {
+    fn stable_glyphs(&self) -> bool {
+        true
+    }
+
     fn glyph_outline(&self, ch: char, px: f32) -> Option<(f32, Vec<OutlineCmd>)> {
         self.outline_for(ch, px)
     }

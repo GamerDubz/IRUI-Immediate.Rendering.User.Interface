@@ -636,6 +636,12 @@ pub trait TextSystem {
     fn glyph(&self, _ch: char, _px: f32) -> Option<GlyphImage> {
         None
     }
+    /// Whether this instance always returns the same glyph for a scalar
+    /// and size, independent of prior calls. Defaults to false for plugins.
+    #[doc(hidden)]
+    fn stable_glyphs(&self) -> bool {
+        false
+    }
     /// Vector outline of one glyph at `px` size `(advance, commands)`,
     /// pixel space relative to the glyph origin, y down from the baseline.
     /// `None` = bitmap-only backend (vector-text devices like vello skip

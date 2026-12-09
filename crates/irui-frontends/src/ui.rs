@@ -2142,13 +2142,19 @@ impl<P: Program> App<P> {
         } else {
             Some(self.scene_chunk_y.as_slice())
         };
-        self.renderer.render_with_chunks(
-            &self.scene,
-            &self.interner,
-            &damage,
-            self.text_cache.system(),
-            chunk_y,
-        );
+        let sys = self.text_cache.system();
+        if let Some(sys) = sys.filter(|_| track_ink) {
+            self.renderer.render_with_ink(
+                &self.scene,
+                &self.interner,
+                &damage,
+                sys,
+                &self.ink_damage,
+            );
+        } else {
+            self.renderer
+                .render_with_chunks(&self.scene, &self.interner, &damage, sys, chunk_y);
+        }
 
         if !used_incremental {
             std::mem::swap(&mut self.retained.rects, &mut self.new_rects);
