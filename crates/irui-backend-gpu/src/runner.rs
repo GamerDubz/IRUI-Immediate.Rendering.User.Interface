@@ -3,12 +3,15 @@
 
 use crate::gpu::WgpuRenderer;
 use irui_core::core::*;
-use irui_frontends::ui::{App, FrameInput, Program};
+#[cfg(feature = "accesskit-winit")]
+use irui_frontends::ui::FrameInput;
+use irui_frontends::ui::{App, Program};
+use irui_frontends::winit_input::{InputResponse, WinitInput};
 use std::sync::Arc;
 // ---------------------------------------------------------------- winit runner
 
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
 
@@ -34,16 +37,6 @@ impl From<accesskit_winit::Event> for RunnerEvent {
     }
 }
 
-// Match FrameInput's physical-pixel coordinates for touchpads and convert
-// discrete wheel lines into a short, predictable distance.
-fn wheel_pixels(delta: winit::event::MouseScrollDelta) -> f32 {
-    use winit::event::MouseScrollDelta;
-    match delta {
-        MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
-        MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
-    }
-}
-
 struct Runner<P: Program> {
     model: Option<P::Model>,
     title: String,
@@ -51,12 +44,7 @@ struct Runner<P: Program> {
     app: Option<App<P>>,
     window: Option<Arc<Window>>,
     renderer: Option<WgpuRenderer>,
-    mouse: Option<Point>,
-    mouse_down: bool,
-    click_edge: bool,
-    scroll_y: f32,
-    text: String,
-    backspace: bool,
+    input: WinitInput,
     trace_path: Option<std::path::PathBuf>,
     /// Set from `IRUI_SMOKE_SECONDS`: exit after this long (smoke runs).
     deadline: Option<std::time::Instant>,
@@ -70,11 +58,6 @@ struct Runner<P: Program> {
     adapter: Option<accesskit_winit::Adapter>,
     #[cfg(feature = "accesskit-winit")]
     pending_click: Option<NodeId>,
-    modifiers: winit::keyboard::ModifiersState,
-    pending_paste: Option<String>,
-    pending_key: Option<irui_core::core::KeyAction>,
-    pending_comp: Option<String>,
-    pending_commit: Option<String>,
 }
 
 impl<P: Program> Runner<P> {
@@ -271,145 +254,20 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                 }
                 self.request_redraw();
             }
-            WindowEvent::CursorLeft { .. } => self.mouse = None,
-            WindowEvent::MouseWheel { delta, .. } => {
-                if self.mouse.is_some() {
-                    self.scroll_y += wheel_pixels(delta);
-                    self.request_redraw();
-                }
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.mouse = Some(Point::new(position.x as f32, position.y as f32));
-                self.request_redraw();
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => {
-                self.mouse_down = true;
-                self.click_edge = true;
-                self.request_redraw();
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Left,
-                ..
-            } => {
-                self.mouse_down = false;
-                self.request_redraw();
-            }
-            WindowEvent::KeyboardInput { event: key, .. } => {
-                use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
-                if key.state != ElementState::Pressed {
-                    return;
-                }
-                if key.logical_key == Key::Named(NamedKey::Escape) {
-                    event_loop.exit();
-                    return;
-                }
-                if key.physical_key == PhysicalKey::Code(KeyCode::Backspace) {
-                    self.backspace = true;
-                }
-                self.pending_key = match key.physical_key {
-                    PhysicalKey::Code(KeyCode::Tab) => Some(if self.modifiers.shift_key() {
-                        irui_core::core::KeyAction::BackTab
-                    } else {
-                        irui_core::core::KeyAction::Tab
-                    }),
-                    PhysicalKey::Code(KeyCode::ArrowLeft) => Some(irui_core::core::KeyAction::Left),
-                    PhysicalKey::Code(KeyCode::ArrowRight) => {
-                        Some(irui_core::core::KeyAction::Right)
-                    }
-                    PhysicalKey::Code(KeyCode::Home) => Some(irui_core::core::KeyAction::Home),
-                    PhysicalKey::Code(KeyCode::End) => Some(irui_core::core::KeyAction::End),
-                    PhysicalKey::Code(KeyCode::PageUp) => Some(irui_core::core::KeyAction::PageUp),
-                    PhysicalKey::Code(KeyCode::PageDown) => {
-                        Some(irui_core::core::KeyAction::PageDown)
-                    }
-                    PhysicalKey::Code(KeyCode::Delete) => Some(irui_core::core::KeyAction::Delete),
-                    PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) if !key.repeat => {
-                        Some(irui_core::core::KeyAction::Enter)
-                    }
-                    PhysicalKey::Code(KeyCode::Space) if !key.repeat => {
-                        Some(irui_core::core::KeyAction::Space)
-                    }
-                    _ => None,
-                };
-                #[cfg(feature = "clipboard")]
-                if key.physical_key == PhysicalKey::Code(KeyCode::KeyV)
-                    && self.modifiers.control_key()
-                {
-                    if let Ok(mut cb) = arboard::Clipboard::new() {
-                        if let Ok(text) = cb.get_text() {
-                            self.pending_paste = Some(text);
-                        }
-                    }
-                }
-                if let Some(t) = &key.text {
-                    for ch in t.chars() {
-                        if ch == '\n' || !ch.is_control() {
-                            self.text.push(ch);
-                        }
-                    }
-                }
-                self.request_redraw();
-            }
-            WindowEvent::ModifiersChanged(m) => {
-                self.modifiers = m.state();
-            }
-            WindowEvent::Ime(ime) => {
-                use winit::event::Ime;
-                match ime {
-                    Ime::Commit(s) => {
-                        self.pending_commit = Some(s);
-                        self.pending_comp = None;
-                    }
-                    Ime::Preedit(s, _) if s.is_empty() => self.pending_comp = None,
-                    Ime::Preedit(s, _) => self.pending_comp = Some(s),
-                    _ => {}
-                }
-                self.request_redraw();
-            }
             WindowEvent::RedrawRequested => {
                 let (Some(app), Some(renderer)) = (&mut self.app, &mut self.renderer) else {
                     return;
                 };
-                let (mouse, click_edge) = (self.mouse, self.click_edge);
-                #[cfg(feature = "ui-events-winit")]
-                let (mouse, click_edge, mouse_down) = {
-                    let acc = self.ui_input.take();
-                    (
-                        acc.mouse.or(mouse),
-                        click_edge || acc.click_edge,
-                        acc.mouse_down,
-                    )
-                };
-                #[cfg(not(feature = "ui-events-winit"))]
-                let mouse_down = self.mouse_down;
-                let mouse = if self.scroll_y != 0.0 {
-                    self.mouse
-                } else {
-                    mouse
-                };
-                let input = FrameInput {
-                    mouse,
-                    click_edge,
-                    mouse_down,
-                    scroll_y: std::mem::take(&mut self.scroll_y),
-                    text: std::mem::take(&mut self.text),
-                    backspace: self.backspace,
-                    paste: self.pending_paste.take(),
-                    ime_composition: self.pending_comp.clone(),
-                    ime_commit: self.pending_commit.take(),
-                    key: self.pending_key.take(),
+                let input = self.input.take_frame(
+                    #[cfg(feature = "ui-events-winit")]
+                    Some(self.ui_input.take()),
+                    #[cfg(not(feature = "ui-events-winit"))]
+                    None,
                     #[cfg(feature = "accesskit-winit")]
-                    access_click: self.pending_click.take(),
+                    self.pending_click.take(),
                     #[cfg(not(feature = "accesskit-winit"))]
-                    access_click: None,
-                };
-                self.click_edge = false;
-                self.backspace = false;
+                    None,
+                );
                 app.frame_with(&input, renderer);
                 #[cfg(feature = "accesskit-winit")]
                 if self.adapter.is_some() {
@@ -419,7 +277,16 @@ impl<P: Program> ApplicationHandler<RunnerEvent> for Runner<P> {
                     }
                 }
             }
-            _ => {}
+            event => match self.input.on_event(event, || {
+                #[cfg(feature = "clipboard")]
+                return arboard::Clipboard::new().ok()?.get_text().ok();
+                #[cfg(not(feature = "clipboard"))]
+                None
+            }) {
+                InputResponse::Redraw => self.request_redraw(),
+                InputResponse::Exit => event_loop.exit(),
+                InputResponse::NoRedraw => {}
+            },
         }
     }
 }
@@ -439,12 +306,7 @@ pub fn run_windowed<P: Program>(
         app: None,
         window: None,
         renderer: None,
-        mouse: None,
-        mouse_down: false,
-        click_edge: false,
-        scroll_y: 0.0,
-        text: String::new(),
-        backspace: false,
+        input: WinitInput::default(),
         trace_path: std::env::var_os("IRUI_TRACE_FILE").map(Into::into),
         deadline: std::env::var("IRUI_SMOKE_SECONDS")
             .ok()
@@ -460,11 +322,6 @@ pub fn run_windowed<P: Program>(
         reducer: ui_events_winit::WindowEventReducer::default(),
         #[cfg(feature = "ui-events-winit")]
         ui_input: irui_frontends::input::UiEventsInput::new(),
-        modifiers: winit::keyboard::ModifiersState::empty(),
-        pending_paste: None,
-        pending_key: None,
-        pending_comp: None,
-        pending_commit: None,
     };
     let event_loop = EventLoop::<RunnerEvent>::with_user_event().build()?;
     runner.proxy = Some(event_loop.create_proxy());
