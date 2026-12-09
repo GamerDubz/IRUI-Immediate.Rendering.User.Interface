@@ -12,6 +12,7 @@
 //! Runtime behaviour is exercised on macOS; everywhere else this module
 //! is only type-checked (`cargo check --target x86_64-apple-darwin`).
 
+use crate::apple_control_events::ControlEvents;
 use crate::NativeHost;
 use irui_core::core::{FastMap, NodeId, Rect};
 use irui_core::tree::{Kind, NodeSnapshot};
@@ -30,24 +31,13 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-const MAX_PENDING: usize = 64;
+const MAX_MENU_COMMANDS: usize = 64;
 
 #[derive(Debug, Default)]
 struct EventState {
-    buttons: FastMap<usize, NodeId>,
-    pending: VecDeque<NodeId>,
-    edits: FastMap<usize, Edit>,
-    changed: VecDeque<NodeId>,
-    sliders: FastMap<usize, NodeId>,
-    slider_changed: VecDeque<NodeId>,
+    controls: ControlEvents,
     menu_ids: Vec<u16>,
     menu_pending: VecDeque<u16>,
-}
-
-#[derive(Debug)]
-struct Edit {
-    id: NodeId,
-    bound: bool,
 }
 
 define_class!(
@@ -61,28 +51,13 @@ define_class!(
         #[unsafe(method(clicked:))]
         fn clicked(&self, sender: &NSObject) {
             let key = sender as *const NSObject as usize;
-            let mut state = self.ivars().borrow_mut();
-            if let Some(&id) = state.buttons.get(&key) {
-                if state.pending.len() < MAX_PENDING {
-                    state.pending.push_back(id);
-                }
-            }
+            self.ivars().borrow_mut().controls.click(key);
         }
 
         #[unsafe(method(textCommitted:))]
         fn text_committed(&self, sender: &NSTextField) {
             let key = sender as *const NSTextField as *const NSObject as usize;
-            let mut state = self.ivars().borrow_mut();
-            let bind = state
-                .edits
-                .get(&key)
-                .filter(|edit| edit.bound)
-                .map(|edit| edit.id);
-            if let Some(id) = bind {
-                if !state.changed.contains(&id) {
-                    state.changed.push_back(id);
-                }
-            }
+            self.ivars().borrow_mut().controls.text_edited(key);
         }
 
         #[unsafe(method(menuClicked:))]
@@ -92,7 +67,7 @@ define_class!(
                 return;
             }
             let mut state = self.ivars().borrow_mut();
-            if state.menu_ids.contains(&(tag as u16)) && state.menu_pending.len() < MAX_PENDING {
+            if state.menu_ids.contains(&(tag as u16)) && state.menu_pending.len() < MAX_MENU_COMMANDS {
                 state.menu_pending.push_back(tag as u16);
             }
         }
@@ -100,12 +75,7 @@ define_class!(
         #[unsafe(method(sliderMoved:))]
         fn slider_moved(&self, sender: &NSSlider) {
             let key = sender as *const NSSlider as *const NSObject as usize;
-            let mut state = self.ivars().borrow_mut();
-            if let Some(&id) = state.sliders.get(&key) {
-                if !state.slider_changed.contains(&id) {
-                    state.slider_changed.push_back(id);
-                }
-            }
+            self.ivars().borrow_mut().controls.slider_moved(key);
         }
     }
 );
@@ -197,7 +167,7 @@ impl AppKitHost {
         direct.or_else(|| {
             self.state(|state| {
                 // AppKit gives keyboard focus to the field editor during a text edit.
-                state.edits.values().find_map(|edit| {
+                state.controls.edits.values().find_map(|edit| {
                     let field = as_control::<NSTextField>(self.map.get(&edit.id)?);
                     let editor = field.currentEditor()?;
                     let editor: &NSResponder = &editor;
@@ -209,20 +179,20 @@ impl AppKitHost {
 
     /// Take the oldest pending button-class activation after a runloop turn.
     pub fn next_button_click(&mut self) -> Option<NodeId> {
-        self.state(|s| s.pending.pop_front())
+        self.state(|s| s.controls.next_click())
     }
 
     /// Drain the latest committed text for one bound NSTextField. Changes
     /// coalesce per control until drained, like the Win32 host.
     pub fn next_text_edit(&mut self) -> Option<(NodeId, String)> {
-        let id = self.state(|s| s.changed.pop_front())?;
+        let id = self.state(|s| s.controls.next_edit())?;
         let view = as_control::<NSTextField>(self.map.get(&id)?);
         Some((id, view.stringValue().to_string()))
     }
 
     /// Drain the latest native value (0..1) for one changed NSSlider.
     pub fn next_slider_value(&mut self) -> Option<(NodeId, f64)> {
-        let id = self.state(|s| s.slider_changed.pop_front())?;
+        let id = self.state(|s| s.controls.next_slider())?;
         let view = as_control::<NSSlider>(self.map.get(&id)?);
         let pos = view.doubleValue().clamp(0.0, 100.0);
         Some((id, pos / 100.0))
@@ -236,7 +206,7 @@ impl AppKitHost {
             return Err("a menu is already installed".into());
         }
         let valid_label = |label: &str| !label.is_empty() && !label.contains('\0');
-        if !valid_label(title) || commands.is_empty() || commands.len() > MAX_PENDING {
+        if !valid_label(title) || commands.is_empty() || commands.len() > MAX_MENU_COMMANDS {
             return Err("expected a menu title and 1–64 commands".into());
         }
         for (i, &(id, label)) in commands.iter().enumerate() {
@@ -312,7 +282,7 @@ impl AppKitHost {
         let view = self.map.get(&id).ok_or("unknown node")?;
         let key = key_of(view);
         self.state(|s| {
-            s.edits.get_mut(&key)?.bound = false;
+            s.controls.edits.get_mut(&key)?.bound = false;
             Some(())
         })
         .ok_or("node is not a text input")?;
@@ -320,43 +290,17 @@ impl AppKitHost {
         if field.stringValue().to_string() != value {
             field.setStringValue(&text_of(value));
         }
-        self.state(|s| {
-            if let Some(edit) = s.edits.get_mut(&key) {
-                edit.bound = true;
-                s.changed.retain(|&changed| changed != id);
-            }
-            Some(())
-        });
+        self.state(|s| s.controls.bind_edit(key, id));
         Ok(())
     }
 
-    fn state<T>(&self, f: impl FnOnce(&mut EventState) -> Option<T>) -> Option<T> {
+    fn state<T>(&self, f: impl FnOnce(&mut EventState) -> T) -> T {
         f(&mut self.sink.ivars().borrow_mut())
     }
 
     fn register(&self, view: &Retained<NSView>, node: &NodeSnapshot) {
         let key = key_of(view);
-        self.state(|s| {
-            match node.kind {
-                Kind::Button | Kind::Checkbox => {
-                    s.buttons.insert(key, node.id);
-                }
-                Kind::TextInput => {
-                    s.edits.insert(
-                        key,
-                        Edit {
-                            id: node.id,
-                            bound: false,
-                        },
-                    );
-                }
-                Kind::Slider => {
-                    s.sliders.insert(key, node.id);
-                }
-                _ => {}
-            }
-            Some(())
-        });
+        self.state(|s| s.controls.register(key, node.kind, node.id));
     }
 
     /// Frame in the superview's coordinate space: snapshot rects are
@@ -380,7 +324,7 @@ impl AppKitHost {
     fn apply_state(&self, view: &Retained<NSView>, node: &NodeSnapshot) {
         view.setFrame(self.frame_for(node));
         let bound_edit = node.kind == Kind::TextInput
-            && self.state(|s| s.edits.get(&key_of(view)).map(|e| e.bound)) == Some(true);
+            && self.state(|s| s.controls.edits.get(&key_of(view)).map(|e| e.bound)) == Some(true);
         match node.kind {
             Kind::Label | Kind::Image => {
                 as_control::<NSTextField>(view).setStringValue(&text_of(&node.text));
@@ -499,15 +443,7 @@ impl NativeHost for AppKitHost {
         self.rects.remove(&id);
         if let Some(view) = self.map.remove(&id) {
             let key = key_of(&view);
-            self.state(|s| {
-                s.buttons.remove(&key);
-                s.pending.retain(|&pending| pending != id);
-                s.edits.remove(&key);
-                s.changed.retain(|&changed| changed != id);
-                s.sliders.remove(&key);
-                s.slider_changed.retain(|&changed| changed != id);
-                Some(())
-            });
+            self.state(|s| s.controls.remove(key, id));
             view.removeFromSuperview();
         }
     }
