@@ -87,6 +87,51 @@ jobs:
       - run: cargo install --locked cargo-deny@0.22.3
       - run: cargo deny --locked check
 
+  semver:
+    name: Public API changes (cargo-semver-checks, advisory)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig1-dev libwayland-dev
+      - run: cargo install --locked cargo-semver-checks@0.52.0
+      # Breaking changes are allowed between minor releases, so this reports
+      # them in the job summary instead of failing. Release tags run the
+      # blocking check (release.yml). See docs/STABILITY.md.
+      - name: Compare the public API with the base branch
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          if cargo semver-checks --workspace --baseline-rev "origin/$BASE" > semver.txt 2>&1; then
+            echo "### No breaking public API changes" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning title=Breaking API change::This PR changes the public API in a breaking way. Note it in CHANGELOG.md; it needs a minor release (docs/STABILITY.md)."
+            { echo "### Breaking public API changes"; echo; echo '```'; tail -c 60000 semver.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cat semver.txt
+
+  published-dependencies:
+    name: Tests without the repository's [patch.crates-io] pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig1-dev libwayland-dev
+      # People installing from crates.io never see [patch.crates-io], so
+      # drop it and resolve the patched crates from crates.io, then run the
+      # suite. irui-backend-os has no patched dependencies and needs GTK to link.
+      - name: Remove the patch section
+        run: python3 -c "import pathlib; p = pathlib.Path('Cargo.toml'); s = p.read_text(); p.write_text(s[:s.index('[patch.crates-io]')])"
+      - run: cargo +stable test --workspace --all-features --exclude irui-backend-os --exclude irui-backend-gpu
+      # GPU tests skip themselves without an adapter, except the vello one.
+      - run: cargo +stable test -p irui-backend-gpu --features renderer,shaped-text
+
   appkit-runtime:
     name: AppKit host tests (macOS)
     runs-on: macos-26-intel

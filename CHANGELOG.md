@@ -8,6 +8,14 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
+- docs.rs builds every crate with all features and labels each feature-gated
+  item with the feature it needs. CI builds the docs the same way.
+- A [stability policy](docs/STABILITY.md): what counts as public API and what
+  patch and minor releases may change. Pull requests get an advisory
+  cargo-semver-checks report; release tags fail if the version bump is too small.
+- CI checks dependencies with cargo-deny (advisories, licenses, sources) and runs
+  the tests without the repository's `[patch.crates-io]` pins, so crates.io users
+  get the same results. Dependabot proposes Cargo and GitHub Actions updates weekly.
 
 ### Changed
 
