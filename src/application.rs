@@ -38,23 +38,24 @@ use crate::ui::{App, Program, TestHarness, Ui};
 
 /// An app made of a state value and `update`/`view` functions. Created by
 /// [`application`]; it is its own [`Program`] and model.
-pub struct Application<S, M, U, V> {
+pub struct Application<S, M, U, V, R = ()> {
     state: S,
     update: U,
     view: V,
     title: String,
     size: Size,
-    _msg: PhantomData<fn(M)>,
+    _msg: PhantomData<fn(M) -> R>,
 }
 
 /// Creates an [`Application`] from a function that builds the initial state,
 /// an `update` function and a `view` function, like `iced::application`.
-/// The update function can return a [`Task`] or `()` for a synchronous update.
+///
+/// `update` may return `()` or a [`Task`] for follow-up work, as in Iced.
 pub fn application<S, M, U, V, R>(
     boot: impl FnOnce() -> S,
     update: U,
     view: V,
-) -> Application<S, M, U, V>
+) -> Application<S, M, U, V, R>
 where
     M: Clone,
     U: Fn(&mut S, M) -> R,
@@ -71,7 +72,7 @@ where
     }
 }
 
-impl<S, M, U, V, R> Application<S, M, U, V>
+impl<S, M, U, V, R> Application<S, M, U, V, R>
 where
     M: Clone,
     U: Fn(&mut S, M) -> R,
@@ -125,7 +126,7 @@ where
     }
 }
 
-impl<S, M, U, V, R> Program for Application<S, M, U, V>
+impl<S, M, U, V, R> Program for Application<S, M, U, V, R>
 where
     M: Clone,
     U: Fn(&mut S, M) -> R,
