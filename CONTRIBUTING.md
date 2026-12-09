@@ -23,6 +23,14 @@ rustup toolchain install stable --profile minimal --component clippy,rustfmt --t
 python scripts/check.py
 ```
 
+For a machine-readable report, run `python scripts/check.py --json-report report.json`
+with a new output path. The exit status and console output are unchanged.
+The report records each command and its exit code, including which checks did
+not run after a failure. It reports command results, not individual test cases:
+a passing command can contain skipped tests. `gpu_required` records whether
+`IRUI_REQUIRE_GPU` was set; `separate_gpu_job` records the scheduling option.
+Neither field certifies that a GPU test ran.
+
 GitHub also checks Linux feature combinations and runs the AppKit, GTK, and
 Windows GPU suites. The GPU job requires an adapter for readback tests.
 For all-feature checks on Linux, install the GTK4 development library
