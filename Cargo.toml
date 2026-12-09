@@ -152,6 +152,9 @@ arboard = { version = "3", default-features = false, optional = true }
 accesskit = { version = "0.25", optional = true }
 rfd = { version = "0.18", optional = true }
 
+[dev-dependencies]
+tempfile = "3.27.0"
+
 [[example]]
 name = "bench_shaped_draw"
 required-features = ["shaped-text"]

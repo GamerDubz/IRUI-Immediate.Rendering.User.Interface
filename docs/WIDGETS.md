@@ -1,10 +1,9 @@
 # Widgets
 
-Every built-in widget, how finished it is, and where to see it. Run
-`cargo run --example widgets` to render the gallery to
-`target/widgets-dark.ppm` and `target/widgets-light.ppm` with
-`cargo run --example widgets --no-default-features`; with default features
-it opens a window.
+Every built-in widget, how finished it is, and where to see it.
+`cargo run --example widgets` opens the gallery. Add
+`--no-default-features` to write `target/widgets-dark.ppm`
+and `target/widgets-light.ppm` headlessly.
 
 ![Widget gallery, dark theme](images/widgets-dark.png)
 ![Widget gallery, light theme](images/widgets-light.png)

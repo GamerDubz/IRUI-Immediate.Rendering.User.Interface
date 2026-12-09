@@ -43,7 +43,8 @@ renders through a GPU renderer, a software rasterizer or a terminal.
 lines of app code. It saves to a Markdown task list on a background thread
 after every change (a `Task` from `update`), reorders by drag and drop, filters
 with tabs, asks before clearing finished tasks, and follows the light or dark
-theme. Run it with `cargo run --example todo`.
+theme. Run it with `cargo run --example todo`. Open a plain Markdown task
+list in one instance at a time.
 
 | Dark | Light |
 | --- | --- |

@@ -15,9 +15,15 @@
 //! `--screenshots` runs headless and writes the README images to
 //! `target/todo-*.ppm`.
 use irui::*;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const SIZE: Size = Size { w: 560.0, h: 640.0 };
+const ROOT_PADDING: f32 = 24.0;
+const CONTROL_HEIGHT: f32 = 44.0;
+const FOOTER_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = CONTROL_HEIGHT + 4.0;
 const FILTERS: [&str; 3] = ["All", "Active", "Done"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,12 +46,19 @@ struct Tasks {
     next_id: u64,
     draft: String,
     filter: usize,
+    scroll: ScrollController,
     light: bool,
     confirm_clear: bool,
     save: SaveState,
     /// Bumped on every change so an older save finishing late can't mark
     /// a newer state as saved.
     revision: u64,
+    persisted: Arc<Mutex<PersistedList>>,
+}
+
+struct PersistedList {
+    revision: u64,
+    text: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -63,22 +76,29 @@ enum Msg {
 }
 
 impl Tasks {
-    fn open(file: PathBuf) -> Self {
-        let items = std::fs::read_to_string(&file)
-            .map(|s| parse(&s))
-            .unwrap_or_default();
-        let next_id = items.iter().map(|i| i.id + 1).max().unwrap_or(1);
-        Self {
+    fn open(file: PathBuf) -> io::Result<Self> {
+        let open = || {
+            let text = read_list(&file)?;
+            let items = parse(text.as_deref().unwrap_or_default())?;
+            Ok::<_, io::Error>((text, items))
+        };
+        let (text, items) = open().map_err(|error| {
+            io::Error::new(error.kind(), format!("open {}: {error}", file.display()))
+        })?;
+        let next_id = items.len() as u64 + 1;
+        Ok(Self {
             file,
             items,
             next_id,
             draft: String::new(),
             filter: 0,
+            scroll: ScrollController::new(ROW_HEIGHT),
             light: false,
             confirm_clear: false,
             save: SaveState::Saved,
             revision: 0,
-        }
+            persisted: Arc::new(Mutex::new(PersistedList { revision: 0, text })),
+        })
     }
 
     fn left(&self) -> usize {
@@ -93,15 +113,38 @@ impl Tasks {
         }
     }
 
-    /// Write the list to disk off the UI thread.
     fn save(&mut self) -> Task<Msg> {
         self.revision += 1;
+        if self.save == SaveState::Saving {
+            return Task::none();
+        }
+        self.start_save()
+    }
+
+    fn start_save(&mut self) -> Task<Msg> {
         self.save = SaveState::Saving;
-        let (rev, path, text) = (self.revision, self.file.clone(), render(&self.items));
+        let (revision, path, text) = (self.revision, self.file.clone(), render(&self.items));
+        let persisted = Arc::clone(&self.persisted);
         Task::spawn_blocking(
-            move || write_atomic(&path, &text).map_err(|e| e.to_string()),
-            move |r| Msg::Saved(rev, r),
+            move || persist(&path, text, revision, &persisted).map_err(|error| error.to_string()),
+            move |result| Msg::Saved(revision, result),
         )
+    }
+}
+
+impl Drop for Tasks {
+    fn drop(&mut self) {
+        // The event loop can close before it handles the pending save reply.
+        if self.save == SaveState::Saving {
+            if let Err(error) = persist(
+                &self.file,
+                render(&self.items),
+                self.revision,
+                &self.persisted,
+            ) {
+                eprintln!("Could not save {}: {error}", self.file.display());
+            }
+        }
     }
 }
 
@@ -113,35 +156,82 @@ fn render(items: &[Item]) -> String {
         .collect()
 }
 
-fn parse(text: &str) -> Vec<Item> {
-    text.lines()
-        .filter_map(|l| {
-            let l = l.trim_start();
-            let (done, rest) = match l.strip_prefix("- [ ] ") {
-                Some(r) => (false, r),
-                None => (true, l.strip_prefix("- [x] ").or(l.strip_prefix("- [X] "))?),
-            };
-            Some((done, rest.trim().to_owned()))
-        })
-        .filter(|(_, t)| !t.is_empty())
-        .enumerate()
-        .map(|(n, (done, text))| Item {
-            id: n as u64 + 1,
-            text,
+fn parse(text: &str) -> io::Result<Vec<Item>> {
+    let mut items = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let task = line
+            .strip_prefix("- [ ] ")
+            .map(|text| (false, text))
+            .or_else(|| {
+                line.strip_prefix("- [x] ")
+                    .or_else(|| line.strip_prefix("- [X] "))
+                    .map(|text| (true, text))
+            });
+        let (done, task) = task
+            .filter(|(_, task)| !task.trim().is_empty())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "line {} is not a task. Choose a plain Markdown task list",
+                        index + 1
+                    ),
+                )
+            })?;
+        items.push(Item {
+            id: items.len() as u64 + 1,
+            text: task.to_owned(),
             done,
-        })
-        .collect()
+        });
+    }
+    Ok(items)
 }
 
-/// Write to a temporary file next to `path`, then rename it into place, so
-/// a crash mid-write never leaves a half-written list.
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
+fn read_list(path: &Path) -> io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
-    let tmp = path.with_extension("md.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+}
+
+fn persist(
+    path: &Path,
+    text: String,
+    revision: u64,
+    saved: &Mutex<PersistedList>,
+) -> io::Result<()> {
+    let mut saved = saved
+        .lock()
+        .map_err(|_| io::Error::other("list writer stopped"))?;
+    if revision <= saved.revision {
+        return Ok(());
+    }
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    staged.write_all(text.as_bytes())?;
+    staged.as_file().sync_all()?;
+    let staged = staged.into_temp_path();
+    if read_list(path)? != saved.text {
+        return Err(io::Error::other(
+            "the list changed on disk. Reopen it before editing",
+        ));
+    }
+    if saved.text.is_some() {
+        staged.persist(path)?;
+    } else {
+        staged.persist_noclobber(path)?;
+    }
+    saved.text = Some(text);
+    saved.revision = revision;
+    Ok(())
 }
 
 struct TasksApp;
@@ -209,13 +299,14 @@ impl Program for TasksApp {
                 m.items.retain(|i| !i.done);
                 m.save()
             }
-            Msg::Saved(rev, result) => {
-                if rev == m.revision {
-                    m.save = match result {
-                        Ok(()) => SaveState::Saved,
-                        Err(e) => SaveState::Failed(e),
-                    };
+            Msg::Saved(revision, result) => {
+                if revision != m.revision {
+                    return m.start_save();
                 }
+                m.save = match result {
+                    Ok(()) => SaveState::Saved,
+                    Err(error) => SaveState::Failed(error),
+                };
                 Task::none()
             }
         }
@@ -228,55 +319,57 @@ impl Program for TasksApp {
             Theme::dark()
         });
         let t = *ui.theme();
-        ui.root_style(Style::default().padding_all(24.0).gap(t.space_lg));
+        ui.root_style(Style::default().padding_all(ROOT_PADDING).gap(t.space_lg));
+        let controls = Style::default().height(CONTROL_HEIGHT).align(Align::Center);
+        let page_height = ui.viewport().unwrap_or(SIZE).h
+            - 2.0 * (ROOT_PADDING + t.space_sm)
+            - 4.0 * t.space_lg
+            - 3.0 * CONTROL_HEIGHT
+            - FOOTER_HEIGHT;
 
         // Header: title, count, theme switch.
-        ui.row(
-            Style::default().align(Align::Center).gap(t.space_md),
-            |ui| {
-                ui.label_styled("Tasks", Style::default().font_size(28.0));
-                let left = m.left();
-                ui.label_fmt_styled(
-                    format_args!("{left} left"),
-                    Style::default().fg(t.text_muted).grow(1.0),
-                );
-                ui.toggle("Light", &mut m.light);
-                ui.tooltip("Switch between the dark and light theme");
-            },
-        );
+        ui.row(controls.clone().gap(t.space_md), |ui| {
+            ui.label_styled("Tasks", Style::default().font_size(28.0));
+            let left = m.left();
+            ui.label_fmt_styled(
+                format_args!("{left} left"),
+                Style::default().fg(t.text_muted).grow(1.0),
+            );
+            ui.toggle(&mut m.light, "Light");
+            ui.tooltip("Switch between the dark and light theme");
+        });
 
         // New task: type and press Enter, or click Add.
-        ui.row(
-            Style::default().gap(t.space_md).align(Align::Center),
-            |ui| {
-                ui.text_input(
-                    &mut m.draft,
-                    "What needs doing?",
-                    Style::default().grow(1.0),
-                );
-                let enter = ui.last_focused() && ui.input().key == Some(KeyAction::Enter);
-                let can_add = !m.draft.trim().is_empty();
-                if (ui.button_enabled("Add", can_add) || enter) && can_add {
-                    ui.pending.push(Msg::Add);
-                }
-            },
-        );
+        ui.row(controls.clone().gap(t.space_md), |ui| {
+            ui.text_input(
+                &mut m.draft,
+                "What needs doing?",
+                Style::default().grow(1.0),
+            );
+            let enter = ui.last_focused() && ui.input().key == Some(KeyAction::Enter);
+            let can_add = !m.draft.trim().is_empty();
+            let add = ui.add(Button::new("Add").enabled(can_add).focusable(true));
+            if (add.clicked() || enter) && can_add {
+                ui.pending.push(Msg::Add);
+            }
+        });
 
-        ui.row(
-            Style::default().align(Align::Center).gap(t.space_md),
-            |ui| {
-                ui.tabs(&mut m.filter, &FILTERS);
-                ui.spacer(Style::default().grow(1.0));
-                ui.menu_button("More", |ui| {
-                    if ui.menu_item("Mark all done") {
-                        ui.pending.push(Msg::MarkAllDone);
-                    }
-                    if ui.menu_item("Clear done...") {
-                        ui.pending.push(Msg::AskClearDone);
-                    }
-                });
-            },
-        );
+        ui.row(controls.gap(t.space_md), |ui| {
+            let previous_filter = m.filter;
+            ui.tabs(&mut m.filter, &FILTERS);
+            if previous_filter != m.filter {
+                m.scroll.scroll_to_row(0);
+            }
+            ui.spacer(Style::default().grow(1.0));
+            ui.menu_button("More", |ui| {
+                if ui.menu_item("Mark all done") {
+                    ui.pending.push(Msg::MarkAllDone);
+                }
+                if ui.menu_item("Clear done...") {
+                    ui.pending.push(Msg::AskClearDone);
+                }
+            });
+        });
 
         // The list. Each row is both a drag source and a drop target, so a
         // task dropped on another lands just before it.
@@ -285,10 +378,9 @@ impl Program for TasksApp {
             .border(t.border)
             .radius(t.radius_lg)
             .padding_all(t.space_sm)
-            .gap(2.0)
             .grow(1.0);
         ui.column(list, |ui| {
-            let shown: Vec<Item> = m.items.iter().filter(|i| m.visible(i)).cloned().collect();
+            let shown: Vec<&Item> = m.items.iter().filter(|item| m.visible(item)).collect();
             if shown.is_empty() {
                 let empty = match (m.items.is_empty(), m.filter) {
                     (true, _) => "Nothing yet. Add your first task above.",
@@ -299,39 +391,50 @@ impl Program for TasksApp {
                     empty,
                     Style::default().fg(t.text_muted).padding_all(t.space_lg),
                 );
+                return;
             }
-            for item in &shown {
-                ui.key(item.id);
-                let row = Style::default().radius(t.radius_md);
-                let dropped = ui.drop_target(row, |ui| {
-                    let handle = Style::default()
-                        .row()
-                        .gap(t.space_md)
-                        .align(Align::Center)
-                        .padding(Edges::symmetric(t.space_md, 6.0));
-                    ui.drag_source(item.id, handle, |ui| {
-                        ui.label_styled("::", Style::default().fg(t.text_muted));
-                        ui.tooltip("Drag to reorder");
-                        let mut done = item.done;
-                        let fg = if done { t.text_muted } else { t.text };
-                        if ui.checkbox_styled(&item.text, &mut done, Style::default().fg(fg)) {
-                            ui.pending.push(Msg::Toggle(item.id));
-                        }
-                        ui.spacer(Style::default().grow(1.0));
-                        let del = Style::default()
-                            .bg(Color::TRANSPARENT)
-                            .fg(t.text_muted)
-                            .padding(Edges::symmetric(8.0, 4.0));
-                        ui.key(item.id);
-                        if ui.button_styled("Delete", del) {
-                            ui.pending.push(Msg::Delete(item.id));
-                        }
+            ui.virtual_scroll(
+                &mut m.scroll,
+                shown.len(),
+                page_height,
+                |index| shown[index].id,
+                |id| shown.iter().position(|item| item.id == id),
+                |ui, index, _| {
+                    let item = shown[index];
+                    let row = Style::default().radius(t.radius_md);
+                    let dropped = ui.drop_target(row, |ui| {
+                        let handle = Style::default()
+                            .row()
+                            .gap(t.space_md)
+                            .align(Align::Center)
+                            .padding(Edges::symmetric(t.space_md, 6.0));
+                        ui.drag_source(item.id, handle, |ui| {
+                            ui.label_styled("::", Style::default().fg(t.text_muted));
+                            ui.tooltip("Drag to reorder");
+                            let mut done = item.done;
+                            let fg = if done { t.text_muted } else { t.text };
+                            if ui.checkbox_styled(&mut done, &item.text, Style::default().fg(fg)) {
+                                ui.pending.push(Msg::Toggle(item.id));
+                            }
+                            ui.spacer(Style::default().grow(1.0));
+                            let del = Style::default()
+                                .bg(Color::TRANSPARENT)
+                                .fg(t.text_muted)
+                                .padding(Edges::symmetric(8.0, 4.0));
+                            ui.key(item.id);
+                            if ui
+                                .add(Button::new("Delete").style(del).focusable(true))
+                                .clicked()
+                            {
+                                ui.pending.push(Msg::Delete(item.id));
+                            }
+                        });
                     });
-                });
-                if let Some(from) = dropped {
-                    ui.pending.push(Msg::MoveBefore(from, item.id));
-                }
-            }
+                    if let Some(from) = dropped {
+                        ui.pending.push(Msg::MoveBefore(from, item.id));
+                    }
+                },
+            );
         });
 
         // Footer: where the list lives and whether it is saved.
@@ -340,17 +443,26 @@ impl Program for TasksApp {
             SaveState::Saving => ("Saving...", t.text_muted),
             SaveState::Failed(_) => ("Could not save", t.danger),
         };
-        ui.row(Style::default().gap(t.space_md), |ui| {
-            ui.label_styled(status, Style::default().fg(color).font_size(t.font_size_sm));
-            if let SaveState::Failed(e) = &m.save {
-                ui.tooltip(e);
-            }
-            let file = m.file.display().to_string();
-            ui.label_styled(
-                &file,
-                Style::default().fg(t.text_muted).font_size(t.font_size_sm),
-            );
-        });
+        ui.row(
+            Style::default().height(FOOTER_HEIGHT).gap(t.space_md),
+            |ui| {
+                ui.label_styled(status, Style::default().fg(color).font_size(t.font_size_sm));
+                if let SaveState::Failed(e) = &m.save {
+                    ui.tooltip(e);
+                }
+                let path = m.file.display().to_string();
+                let name = m
+                    .file
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .unwrap_or(&path);
+                ui.label_styled(
+                    name,
+                    Style::default().fg(t.text_muted).font_size(t.font_size_sm),
+                );
+                ui.tooltip(&path);
+            },
+        );
 
         if m.confirm_clear {
             let n = m.items.len() - m.left();
@@ -363,10 +475,16 @@ impl Program for TasksApp {
                     Style::default().gap(t.space_md).justify(Justify::End),
                     |ui| {
                         let cancel = Style::default().bg(t.surface_raised).fg(t.text);
-                        if ui.button_styled("Cancel", cancel) {
+                        if ui
+                            .add(Button::new("Cancel").style(cancel).focusable(true))
+                            .clicked()
+                        {
                             ui.pending.push(Msg::CancelClear);
                         }
-                        if ui.button_styled("Clear", Style::default().bg(t.danger)) {
+                        let clear = Button::new("Clear")
+                            .style(Style::default().bg(t.danger))
+                            .focusable(true);
+                        if ui.add(clear).clicked() {
                             ui.pending.push(Msg::ClearDone);
                         }
                     },
@@ -384,11 +502,11 @@ fn default_file() -> PathBuf {
     home.join("irui-tasks.md")
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--screenshots") {
-        screenshots().expect("write screenshots");
-        return;
+        screenshots()?;
+        return Ok(());
     }
     let file = args
         .iter()
@@ -396,24 +514,29 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(default_file);
     #[cfg(feature = "window")]
-    run::<TasksApp>(Tasks::open(file), "Tasks", SIZE).expect("open window");
+    {
+        run::<TasksApp>(Tasks::open(file)?, "Tasks", SIZE)
+    }
     #[cfg(not(feature = "window"))]
     {
         let _ = file;
-        eprintln!("the window needs the default `window` feature; try --screenshots");
-        std::process::exit(2);
+        Err(
+            io::Error::other("the window needs the default window feature; try --screenshots")
+                .into(),
+        )
     }
 }
 
 fn sample(file: PathBuf) -> Tasks {
-    let mut m = Tasks::open(file);
+    let mut m = Tasks::open(file).expect("open an empty screenshot or test list");
     m.items = parse(
         "- [ ] Write the release notes\n\
          - [x] Add light and dark themes\n\
          - [ ] Record the demo GIF\n\
          - [ ] Review the Win32 host PR\n\
          - [x] Fix the column layout bug\n",
-    );
+    )
+    .expect("valid sample task list");
     m.next_id = 6;
     m
 }
@@ -421,15 +544,12 @@ fn sample(file: PathBuf) -> Tasks {
 /// Render the README screenshots and the frames of the demo GIF.
 fn screenshots() -> std::io::Result<()> {
     std::fs::create_dir_all("target/todo-gif")?;
-    let file = PathBuf::from("target/todo-screenshot.md");
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("tasks.md");
     for light in [false, true] {
-        let mut app = App::<TasksApp>::new(
-            Tasks {
-                light,
-                ..sample(file.clone())
-            },
-            SIZE,
-        );
+        let mut model = sample(file.clone());
+        model.light = light;
+        let mut app = App::<TasksApp>::new(model, SIZE);
         app.frame(&FrameInput::default());
         app.frame(&FrameInput::default());
         let name = if light { "light" } else { "dark" };
@@ -499,15 +619,14 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn temp_file(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("irui-todo-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir.join("tasks.md")
-    }
-
-    fn harness(name: &str) -> (TestHarness<TasksApp>, PathBuf) {
-        let file = temp_file(name);
-        (TestHarness::new(Tasks::open(file.clone()), SIZE), file)
+    fn harness() -> (TestHarness<TasksApp>, tempfile::TempDir, PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("tasks.md");
+        (
+            TestHarness::new(Tasks::open(file.clone()).unwrap(), SIZE),
+            directory,
+            file,
+        )
     }
 
     fn settle(h: &mut TestHarness<TasksApp>) {
@@ -517,8 +636,8 @@ mod tests {
 
     #[test]
     fn parse_and_render_round_trip() {
-        let text = "- [ ] One\n- [x] Two\nnot a task\n- [X] Three\n";
-        let items = parse(text);
+        let text = "- [ ] One\n- [x] Two\n\n- [X] Three\n";
+        let items = parse(text).unwrap();
         assert_eq!(items.len(), 3);
         assert!(!items[0].done && items[1].done && items[2].done);
         assert_eq!(render(&items), "- [ ] One\n- [x] Two\n- [x] Three\n");
@@ -526,7 +645,7 @@ mod tests {
 
     #[test]
     fn add_with_enter_saves_to_disk() {
-        let (mut h, file) = harness("add");
+        let (mut h, _directory, file) = harness();
         assert!(h.texts().iter().any(|t| t.starts_with("Nothing yet")));
         h.click_text("What needs doing?");
         h.type_text("Buy milk");
@@ -537,12 +656,12 @@ mod tests {
         assert_eq!(h.app.model.save, SaveState::Saved);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "- [ ] Buy milk\n");
         // Reopening reads it back.
-        assert_eq!(Tasks::open(file).items[0].text, "Buy milk");
+        assert_eq!(Tasks::open(file).unwrap().items[0].text, "Buy milk");
     }
 
     #[test]
     fn add_button_is_disabled_for_blank_input() {
-        let (mut h, _) = harness("blank");
+        let (mut h, _directory, _) = harness();
         h.click_text("What needs doing?");
         h.type_text("   ");
         h.click_text("Add");
@@ -551,7 +670,7 @@ mod tests {
 
     #[test]
     fn toggle_filter_and_delete() {
-        let (mut h, file) = harness("toggle");
+        let (mut h, _directory, file) = harness();
         h.app.model = sample(file.clone());
         h.frame(&FrameInput::default());
         h.click_text("Write the release notes");
@@ -577,7 +696,7 @@ mod tests {
 
     #[test]
     fn drag_moves_a_task_before_another() {
-        let (mut h, file) = harness("drag");
+        let (mut h, _directory, file) = harness();
         h.app.model = sample(file);
         h.frame(&FrameInput::default());
         let center = |r: Rect| Point::new(r.x + 20.0, r.y + r.h / 2.0);
@@ -603,7 +722,7 @@ mod tests {
 
     #[test]
     fn clear_done_asks_first() {
-        let (mut h, file) = harness("clear");
+        let (mut h, _directory, file) = harness();
         h.app.model = sample(file);
         h.frame(&FrameInput::default());
         h.click_text("More");
@@ -621,10 +740,9 @@ mod tests {
 
     #[test]
     fn a_failed_save_is_shown() {
-        // A directory where the file should be makes the rename fail.
-        let file = temp_file("fail");
-        std::fs::create_dir_all(&file).unwrap();
-        let mut h = TestHarness::<TasksApp>::new(Tasks::open(file), SIZE);
+        let (mut h, _directory, file) = harness();
+        // Make the path unwritable after the app has opened.
+        std::fs::create_dir(&file).unwrap();
         h.click_text("What needs doing?");
         h.type_text("Doomed");
         h.press(KeyAction::Enter);
@@ -634,8 +752,77 @@ mod tests {
     }
 
     #[test]
+    fn rapid_edits_save_the_newest_revision_when_the_app_closes() {
+        let (mut h, _directory, file) = harness();
+        for text in ["First", "Second", "Third"] {
+            h.app.model.draft = text.to_owned();
+            h.app.dispatch(Msg::Add);
+            h.frame(&FrameInput::default());
+        }
+        drop(h);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "- [ ] First\n- [ ] Second\n- [ ] Third\n"
+        );
+    }
+
+    #[test]
+    fn late_save_cannot_replace_a_newer_file() {
+        let (h, _directory, file) = harness();
+        let saved = &h.app.model.persisted;
+        persist(&file, "- [ ] New\n".to_owned(), 2, saved).unwrap();
+        persist(&file, "- [ ] Old\n".to_owned(), 1, saved).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "- [ ] New\n");
+    }
+
+    #[test]
+    fn an_unrelated_markdown_file_is_not_opened_as_a_list() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("notes.md");
+        let notes = "# Project notes\n- [ ] Review PR\n";
+        std::fs::write(&file, notes).unwrap();
+        assert!(
+            matches!(Tasks::open(file.clone()), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), notes);
+    }
+
+    #[test]
+    fn outside_edits_are_preserved() {
+        let (mut h, _directory, file) = harness();
+        let outside = "- [ ] Added outside the app\n";
+        std::fs::write(&file, outside).unwrap();
+        h.app.model.draft = "My task".to_owned();
+        h.app.dispatch(Msg::Add);
+        h.frame(&FrameInput::default());
+        settle(&mut h);
+        assert!(matches!(h.app.model.save, SaveState::Failed(_)));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), outside);
+    }
+
+    #[test]
+    fn long_lists_can_scroll_to_the_last_task() {
+        let (mut h, _directory, _) = harness();
+        h.app.model.items = parse(
+            &(0..40)
+                .map(|n| format!("- [ ] Task {n}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        h.frame(&FrameInput::default());
+        assert!(!h.texts().iter().any(|text| text == "Task 39"));
+        let row = h.app.find_rect("Task 0").unwrap();
+        h.frame(&FrameInput {
+            mouse: Some(Point::new(row.x + row.w / 2.0, row.y + row.h / 2.0)),
+            scroll_y: 40.0 * ROW_HEIGHT,
+            ..Default::default()
+        });
+        assert!(h.texts().iter().any(|text| text == "Task 39"));
+    }
+
+    #[test]
     fn idle_frames_are_skipped() {
-        let (mut h, file) = harness("idle");
+        let (mut h, _directory, file) = harness();
         h.app.model = sample(file);
         h.frame(&FrameInput::default());
         h.frame(&FrameInput::default());
