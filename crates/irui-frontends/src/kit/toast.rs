@@ -29,7 +29,7 @@
 //! let mut app = App::<Demo>::new(Toasts::new(), Size::new(320.0, 200.0));
 //! app.model.success("Saved");
 //! app.frame(&FrameInput::default());
-//! assert!(app.scene_texts().iter().any(|t| t == "Saved"));
+//! assert!(app.find_rect("Saved").is_some());
 //! assert!(app.wake_deadline().is_some());
 //! ```
 
@@ -277,8 +277,8 @@ mod tests {
         t.success("Saved");
         t.error("Disk full");
         let mut h = TestHarness::<Immediate<View>>::new(View(t), Size::new(400.0, 300.0));
-        let texts = h.texts();
-        assert!(texts.iter().any(|s| s == "Saved") && texts.iter().any(|s| s == "Disk full"));
+        // Node lookup, not scene texts: with shaped fonts a label may wrap.
+        assert!(h.app.find_rect("Saved").is_some() && h.app.find_rect("Disk full").is_some());
         assert!(h.click_text("x"));
         h.frame(&Default::default());
         assert_eq!(h.app.model.0.len(), 1);
@@ -288,7 +288,7 @@ mod tests {
         } else {
             "Saved"
         };
-        assert!(h.texts().contains(&left) && !h.texts().iter().any(|s| s == gone));
+        assert!(h.app.find_rect(&left).is_some() && h.app.find_rect(gone).is_none());
     }
 
     #[test]
