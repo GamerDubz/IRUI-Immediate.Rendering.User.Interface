@@ -1,14 +1,19 @@
-//! Cooperative frame-stepped task executor.
+//! Cooperative frame-stepped task executor (Blit `executor/` analogue):
+//! named tasks stepped once per frame from `App::frame_with` (before the
+//! view). A task returns `true` when finished. Tasks typically mutate
+//! `Signal`s, whose change then wakes/redraws through the normal pipeline.
 
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// Handle to a task spawned on an [`Executor`], used to cancel it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TaskId(pub u64);
 
 type TaskFn = Box<dyn FnMut() -> bool>;
 
+/// Runs named tasks one step per frame. See the module docs.
 pub struct Executor {
     tasks: Vec<(TaskId, String, TaskFn)>,
     next_id: u64,
@@ -22,6 +27,7 @@ impl Default for Executor {
 }
 
 impl Executor {
+    /// An executor with no tasks.
     pub fn new() -> Self {
         Self {
             tasks: Vec::new(),
@@ -29,23 +35,29 @@ impl Executor {
             completed: Vec::new(),
         }
     }
+    /// Adds a task that runs once per frame until it returns `true`.
     pub fn spawn(&mut self, name: impl Into<String>, f: impl FnMut() -> bool + 'static) -> TaskId {
         let id = TaskId(self.next_id);
         self.next_id += 1;
         self.tasks.push((id, name.into(), Box::new(f)));
         id
     }
+    /// Removes a task before it finishes. Returns whether it was still active.
     pub fn cancel(&mut self, id: TaskId) -> bool {
         let before = self.tasks.len();
         self.tasks.retain(|(t, _, _)| *t != id);
         self.tasks.len() != before
     }
+    /// Number of tasks still running.
     pub fn active_count(&self) -> usize {
         self.tasks.len()
     }
+    /// Names of finished tasks, oldest first.
     pub fn completed_names(&self) -> &[String] {
         &self.completed
     }
+    /// Step every active task once; finished tasks are removed and recorded.
+    /// Returns the number of tasks still active afterwards.
     pub fn step_all(&mut self) -> usize {
         let mut i = 0;
         while i < self.tasks.len() {

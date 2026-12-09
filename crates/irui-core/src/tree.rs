@@ -1,4 +1,6 @@
-//! Retained element tree, flex/grid layout with structural-hash caching, diffing, and scene building.
+//! Retained element tree (arena + sibling linked lists, no per-node allocation),
+//! single-pass flex layout with a structural-hash cache, frame diffing into
+//! damage rects, and scene building (GPUI's "elements -> scene" step).
 
 use crate::core::*;
 use crate::geom::floorf;
@@ -8,84 +10,147 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// What a node is: a layout container or one of the built-in widgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// A layout box with children and no content of its own.
     Container,
+    /// Static text.
     Label,
+    /// A clickable button with a text label.
     Button,
+    /// A single-line editable text field.
     TextInput,
+    /// A checkbox with a label.
     Checkbox,
+    /// A horizontal slider; `Node::value` holds its position.
     Slider,
+    /// A progress bar; `Node::value` holds the fraction done.
     Progress,
+    /// An image loaded from the path in `Node::text`.
     Image,
+    /// User widget supplied through the `CustomWidget` trait (see `extend`).
     Custom,
 }
 
+/// A widget from another toolkit (Floem/Xilem-style custom view) hosted inside
+/// IRUI's tree: it measures itself, paints into the shared scene, and
+/// receives pointer events. Implementations are recreated by the view each
+/// frame (immediate mode) and registered by node id for layout/paint.
 pub trait CustomWidget: 'static {
+    /// Natural size given the space available.
     fn measure(&self, avail: Size) -> Size;
+    /// Appends the scene items that draw this widget inside `rect`.
     fn paint(&self, rect: Rect, out: &mut Vec<DisplayItem>);
+    /// Return true if consumed. `clicked` is a press edge inside `rect`
+    /// (from last frame's layout, like every other widget). Once pressed,
+    /// the widget captures the pointer: subsequent `dragging` events are
+    /// delivered even outside `rect`, ending with `released`.
     fn on_event(&self, _rect: Rect, _ev: &WidgetEvent) -> bool {
         false
     }
+    /// Repaint-request protocol: change this value when internal state that
+    /// affects painting changes. It is mixed into the node's own-hash, so
+    /// diffing damages the widget exactly when the key changes.
     fn damage_key(&self) -> u64 {
         0
     }
+    /// Optional accessibility description; without it screen readers see a
+    /// blank custom control.
     fn accessibility(&self) -> Option<AccessInfo> {
         None
     }
+    /// Whether this widget participates in keyboard focus (Tab cycling,
+    /// click-to-focus, gated editing like the built-in text widgets).
     fn focusable(&self) -> bool {
         false
     }
 }
 
+/// What assistive technology should hear about a custom widget.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessInfo {
+    /// The kind of control.
     pub role: AccessRole,
+    /// Accessible name read by screen readers.
     pub label: String,
 }
+/// Accessibility role of a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessRole {
+    /// A pressable button (also used for checkboxes).
     Button,
+    /// A slider.
     Slider,
+    /// An editable text field.
     TextInput,
+    /// A progress bar.
     ProgressBar,
+    /// Static text.
     Text,
+    /// A container or custom control with no more specific role.
     Generic,
 }
 
+/// Pointer state passed to [`CustomWidget::on_event`].
 #[derive(Debug, Clone, Copy)]
 pub struct WidgetEvent {
+    /// Pointer position, if the pointer is over the window.
     pub mouse: Option<Point>,
+    /// The primary button was pressed this frame inside the widget.
     pub clicked: bool,
+    /// The button is held after a press that started inside the widget.
     pub dragging: bool,
+    /// The button was released this frame, ending a press.
     pub released: bool,
 }
 
+/// Custom widgets for the current frame, keyed by node.
 pub type WidgetRegistry = FastMap<NodeId, Box<dyn CustomWidget>>;
 
+/// One node of the retained tree. Children form a singly linked list through arena indices.
 #[derive(Debug, Clone)]
 pub struct Node {
+    /// Stable identity, used to match nodes across frames.
     pub id: NodeId,
+    /// Container or widget kind.
     pub kind: Kind,
+    /// Label, field text or image path, interned.
     pub text: InternId,
+    /// Slider position 0..1; otherwise unused.
     pub value: f64,
+    /// Checkbox state.
     pub checked: bool,
     #[doc(hidden)]
     pub disabled: bool,
     #[doc(hidden)]
     pub keyboard_button: bool,
+    /// Layout and paint style.
     pub style: Style,
+    /// Arena index of the first child.
     pub first_child: Option<usize>,
+    /// Arena index of the last child.
     pub last_child: Option<usize>,
+    /// Arena index of the next sibling.
     pub next_sibling: Option<usize>,
+    /// Number of direct children.
     pub child_count: u32,
+    /// Structural hash of this subtree, filled by `hash_subtree` each frame.
     pub hash: u64,
+    /// Hash of this node's own fields only (no children). This is what frame
+    /// diffing compares: a changed leaf damages itself, not every ancestor.
     pub own_hash: u64,
+    /// `CustomWidget::damage_key` snapshot (0 for built-in widgets), mixed
+    /// into `own_hash`.
     pub custom_hash: u64,
+    /// Motion key for frame-to-frame rect interpolation (0 = static).
+    /// See `Ui::motion`.
     pub motion_key: u64,
+    /// Number of nodes in this subtree (including self), filled by `hash_subtree`.
     pub subtree_size: u32,
 }
 impl Node {
+    /// A childless node with default style and no content.
     #[inline]
     pub fn new(id: NodeId, kind: Kind) -> Self {
         Self {
@@ -110,18 +175,29 @@ impl Node {
     }
 }
 
+/// One node of the live accessibility tree (`App::accessibility_tree`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessNode {
+    /// Node identity.
     pub id: NodeId,
+    /// Parent in the accessibility tree; `None` for the root.
     pub parent: Option<NodeId>,
+    /// Accessibility role.
     pub role: AccessRole,
+    /// Accessible name.
     pub label: String,
+    /// Bounds in window coordinates.
     pub rect: Rect,
+    /// Whether this node has keyboard focus.
     pub focused: bool,
+    /// Whether the control ignores input.
     pub disabled: bool,
+    /// Whether the control can take keyboard focus.
     pub focusable: bool,
 }
 
+/// Snapshot a subtree as a standalone template (links remapped to template
+/// indices, root's `next_sibling` cleared) for `Ui::memo` cloning.
 pub fn capture_subtree(arena: &Arena<Node>, root: usize) -> Vec<Node> {
     fn visit(a: &Arena<Node>, idx: usize, map: &mut FastMap<usize, usize>, out: &mut Vec<Node>) {
         map.insert(idx, out.len());
@@ -146,6 +222,7 @@ pub fn capture_subtree(arena: &Arena<Node>, root: usize) -> Vec<Node> {
     out
 }
 
+/// Children of `idx` in order, without mutating the arena.
 pub fn children(arena: &Arena<Node>, idx: usize) -> Vec<usize> {
     let (mut out, mut cur) = (Vec::new(), arena.get(idx).first_child);
     while let Some(i) = cur {
@@ -155,6 +232,7 @@ pub fn children(arena: &Arena<Node>, idx: usize) -> Vec<usize> {
     out
 }
 
+/// Fills `hash`, `own_hash` and `subtree_size` for the subtree at `idx` and returns its structural hash.
 pub fn hash_subtree(arena: &mut Arena<Node>, idx: usize) -> u64 {
     fn rec(nodes: &mut [Node], idx: usize) -> (u64, u32) {
         let (own, first) = {
@@ -193,19 +271,25 @@ pub fn hash_subtree(arena: &mut Arena<Node>, idx: usize) -> u64 {
     rec(arena.as_mut_slice(), idx).0
 }
 
+/// Measured sizes keyed by subtree hash and available size, so unchanged subtrees skip measuring.
 #[derive(Default)]
 pub struct LayoutCache {
     map: FastMap<(u64, u32, u32), Size>,
+    /// Lookups answered from the cache.
     pub hits: u64,
+    /// Lookups that had to measure.
     pub misses: u64,
 }
 impl LayoutCache {
+    /// Forgets every measurement.
     pub fn clear(&mut self) {
         self.map.clear();
     }
+    /// Number of cached measurements.
     pub fn len(&self) -> usize {
         self.map.len()
     }
+    /// Whether the cache is empty.
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
@@ -515,6 +599,7 @@ fn fixed_text_input_height(node: &Node) -> Option<Size> {
         .map(|h| Size::new(0.0, h))
 }
 
+/// intrinsic (border-box, excl. own margin) size. Cached by structural hash.
 pub fn measure(
     arena: &Arena<Node>,
     interner: &Interner,
@@ -525,6 +610,7 @@ pub fn measure(
 ) -> Size {
     measure_ex(arena, interner, text, cache, idx, avail, None)
 }
+/// `measure` with a custom-widget registry (for `Kind::Custom` subtrees).
 #[allow(clippy::too_many_arguments)]
 pub fn measure_ex(
     arena: &Arena<Node>,
@@ -544,6 +630,8 @@ pub fn measure_ex(
     }
     .measure(idx, avail)
 }
+/// Top-down arrangement. `rects`/`order` (DFS paint order) are rebuilt each
+/// non-skipped frame; measuring is what the cache saves.
 #[allow(clippy::too_many_arguments)]
 pub fn arrange(
     arena: &Arena<Node>,
@@ -557,6 +645,7 @@ pub fn arrange(
 ) {
     arrange_ex(arena, interner, text, cache, idx, rect, rects, order, None);
 }
+/// `arrange` with a custom-widget registry (for `Kind::Custom` subtrees).
 #[allow(clippy::too_many_arguments)]
 pub fn arrange_ex(
     arena: &Arena<Node>,
@@ -579,11 +668,14 @@ pub fn arrange_ex(
     .arrange(idx, rect, rects, order, &mut Vec::new());
 }
 
+/// Regions to repaint this frame. Nearby rectangles are merged, and past eight they collapse into one bounding box.
 #[derive(Default, Clone)]
 pub struct Damage {
+    /// Rectangles to repaint.
     pub rects: Vec<Rect>,
 }
 impl Damage {
+    /// Adds a region, merging it into an existing one when that is cheaper than drawing both.
     pub fn add(&mut self, r: Rect) {
         if r.is_empty() {
             return;
@@ -605,38 +697,62 @@ impl Damage {
             self.rects.push(all);
         }
     }
+    /// Whether there is nothing to repaint.
     pub fn is_empty(&self) -> bool {
         self.rects.iter().all(Rect::is_empty)
     }
+    /// The smallest rectangle covering every damaged region.
     pub fn bounds(&self) -> Rect {
         self.rects.iter().fold(Rect::EMPTY, |a, r| a.union(*r))
     }
+    /// Removes every region.
     pub fn clear(&mut self) {
         self.rects.clear();
     }
 }
 
+/// Last frame's laid-out state, kept to diff against the next frame.
 #[derive(Default)]
 pub struct Retained {
+    /// Rectangle of each node.
     pub rects: FastMap<NodeId, Rect>,
+    /// Own-hash of each node.
     pub hashes: FastMap<NodeId, u64>,
+    /// Kind and text of each node, for the accessibility tree.
     pub info: FastMap<NodeId, (Kind, InternId)>,
+    /// Node IDs in paint order.
     pub order: Vec<NodeId>,
 }
 
+/// Wire-ready snapshot of one arena node for the patch protocol: its
+/// identity, parent link, kind, resolved text, laid-out rect and the
+/// node's own style. Produced by `App::arena_snapshot()` in the
+/// front-ends; diffed/encoded by `irui-backend-web`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeSnapshot {
+    /// Zero-based paint order among children of the same parent.
     pub sibling_index: usize,
+    /// Node identity.
     pub id: NodeId,
+    /// Parent node; `None` for the root.
     pub parent: Option<NodeId>,
+    /// Container or widget kind.
     pub kind: Kind,
+    /// Resolved label or field text.
     pub text: String,
+    /// Laid-out rectangle in window coordinates.
     pub rect: Rect,
+    /// The node's own style.
     pub style: Style,
+    /// Slider/progress fraction 0..1 (0.0 for other kinds).
     pub value: f64,
+    /// Checkbox state (false for other kinds).
     pub checked: bool,
 }
 
+/// Uniform-grid spatial index over retained rects (rstar-style hit testing
+/// without the dependency): point queries touch one cell plus the
+/// always-checked `large` list (rects spanning many cells).
 pub struct SpatialIndex {
     cell: f32,
     map: FastMap<(i32, i32), Vec<(usize, NodeId)>>,
@@ -652,6 +768,7 @@ impl Default for SpatialIndex {
     }
 }
 impl SpatialIndex {
+    /// Indexes `rects` for hit testing; `order` is paint order, so later entries are on top.
     pub fn build(rects: &FastMap<NodeId, Rect>, order: &[NodeId]) -> Self {
         let mut ix = Self::default();
         let cell = ix.cell;
@@ -679,6 +796,7 @@ impl SpatialIndex {
         }
         ix
     }
+    /// Candidate node ids containing `p`, topmost (latest paint order) first.
     pub fn query(&self, p: Point, rects: &FastMap<NodeId, Rect>) -> Vec<NodeId> {
         let key = (
             floorf(p.x / self.cell) as i32,
@@ -700,6 +818,7 @@ impl SpatialIndex {
     }
 }
 
+/// Diff new layout against the retained frame -> damaged screen rects.
 pub fn diff(
     old: &Retained,
     new_rects: &FastMap<NodeId, Rect>,
@@ -948,6 +1067,8 @@ fn run_scene(
     .walk(idx);
 }
 
+/// Walk the laid-out tree into the pooled scene buffer. `ui_state` carries the
+/// pointer position so buttons can paint their hover variant.
 pub fn build_scene(
     arena: &Arena<Node>,
     idx: usize,
@@ -959,6 +1080,7 @@ pub fn build_scene(
 ) {
     run_scene(arena, idx, rects, interner, text, hover, items, None, None);
 }
+/// `build_scene` with a custom-widget registry (for `Kind::Custom` subtrees).
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene_ex(
     arena: &Arena<Node>,
@@ -974,6 +1096,8 @@ pub fn build_scene_ex(
         arena, idx, rects, interner, text, hover, items, customs, None,
     );
 }
+/// `build_scene_ex` with viewport culling for nodes confined to their
+/// layout rect. Children still recurse so overflowing descendants paint.
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene_ex_vp(
     arena: &Arena<Node>,

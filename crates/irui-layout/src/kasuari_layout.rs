@@ -1,4 +1,8 @@
-//! Kasuari linear-constraint solver plugin (feature `kasuari-layout`).
+//! kasuari linear-constraint solver plugin (feature `kasuari-layout`): solves each container's children as a Cassowary
+//! system — direction, gap, padding, explicit/measured sizes, grow
+//! distribution, justify and align — behind the same `arrange` seam as
+//! the built-in solver and taffy. Grid containers and margined children
+//! fall back to the built-in solver for that subtree.
 
 use irui_core::core::*;
 use irui_core::tree::{arrange_ex, children, measure_ex, LayoutCache, Node, WidgetRegistry};
@@ -23,6 +27,7 @@ fn sum_expr(vars: &[Variable]) -> Expression {
         .fold(Expression::from(0.0), |a, v| a + Expression::from(*v))
 }
 
+/// Arrange via per-container kasuari solves (feature `kasuari-layout`).
 #[allow(clippy::too_many_arguments)]
 pub fn arrange_kasuari(
     arena: &Arena<Node>,
