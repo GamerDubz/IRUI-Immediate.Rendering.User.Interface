@@ -857,13 +857,6 @@ impl<P: Program> Win32App<P> {
             .wake_deadline()
             .is_some_and(|t| t <= Instant::now());
         let mut painted = resized;
-        #[cfg(feature = "automation")]
-        if let Some(auto) = &self.automation {
-            // Agents' clicks and keys render here, so the window shows them.
-            painted |= auto.poll_with(&mut self.app, |app, input| {
-                app.frame(input);
-            }) > 0;
-        }
         if inputs.is_empty() && (resized || woke || due) {
             painted |= !self.app.frame(&FrameInput::default()).skipped;
         }
@@ -879,6 +872,12 @@ impl<P: Program> Win32App<P> {
                 }
             }
             painted |= !self.app.frame(&input).skipped;
+        }
+        #[cfg(feature = "automation")]
+        if let Some(automation) = &self.automation {
+            automation.poll_with(&mut self.app, |app, input| {
+                painted |= !app.frame(input).skipped;
+            });
         }
         if painted {
             self.project();
@@ -1224,20 +1223,28 @@ mod tests {
         }
         let mut w = Win32App::<Count>::new(0, "auto", Size::new(240.0, 120.0)).unwrap();
         let addr = w.enable_automation("127.0.0.1:0").unwrap();
+        let wake = waker(w.host().root());
+        let (send, receive) = std::sync::mpsc::channel();
         let client = std::thread::spawn(move || {
-            let mut s = std::net::TcpStream::connect(addr).unwrap();
-            s.write_all(b"{\"cmd\":\"click\",\"label\":\"Add\",\"id\":1}\n")
-                .unwrap();
-            let mut line = String::new();
-            BufReader::new(s).read_line(&mut line).unwrap();
-            line
+            let click = || -> std::io::Result<String> {
+                let mut stream = std::net::TcpStream::connect(addr)?;
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+                stream.write_all(b"{\"cmd\":\"click\",\"label\":\"Add\",\"id\":1}\n")?;
+                let mut line = String::new();
+                BufReader::new(stream).read_line(&mut line)?;
+                Ok(line)
+            };
+            send.send(click()).unwrap();
+            wake();
         });
-        let start = Instant::now();
-        while !client.is_finished() && start.elapsed() < std::time::Duration::from_secs(10) {
-            assert!(w.pump(false));
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        let reply = client.join().unwrap();
+        let reply = loop {
+            match receive.try_recv() {
+                Ok(reply) => break reply.unwrap(),
+                Err(std::sync::mpsc::TryRecvError::Empty) => assert!(w.pump(true)),
+                Err(error) => panic!("automation test client stopped: {error}"),
+            }
+        };
+        client.join().unwrap();
         assert!(reply.contains("\"ok\":true"), "{reply}");
         assert_eq!(w.app.model, 1);
         // The window shows what the agent did.
@@ -1246,6 +1253,8 @@ mod tests {
         let label = snap.iter().find(|n| n.kind == Kind::Label).unwrap();
         let lh = w.host().hwnd_of(label.id).unwrap();
         assert_eq!(read_edit(lh).unwrap_or_default(), "Count 1");
+        drop(w);
+        assert!(irui_frontends::automation::Automation::bind(addr, || {}).is_ok());
     }
 
     #[test]

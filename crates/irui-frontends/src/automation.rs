@@ -87,6 +87,8 @@ impl Job {
 pub struct Automation {
     rx: Receiver<Job>,
     addr: SocketAddr,
+    stopping: Arc<AtomicBool>,
+    listener: Option<thread::JoinHandle<()>>,
 }
 
 impl Automation {
@@ -110,17 +112,38 @@ impl Automation {
         let addr = listener.local_addr()?;
         let (tx, rx) = mpsc::channel();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
-        thread::Builder::new()
+        let stopping = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::clone(&stopping);
+        let listener = thread::Builder::new()
             .name("irui-automation".into())
             .spawn(move || {
-                for stream in listener.incoming().flatten() {
+                for connection in listener.incoming() {
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let stream = match connection {
+                        Ok(stream) => stream,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            eprintln!("irui automation: accept failed: {error}");
+                            break;
+                        }
+                    };
                     let (tx, wake) = (tx.clone(), wake.clone());
-                    let _ = thread::Builder::new()
+                    if let Err(error) = thread::Builder::new()
                         .name("irui-automation-conn".into())
-                        .spawn(move || serve_connection(stream, &tx, &*wake));
+                        .spawn(move || serve_connection(stream, &tx, &*wake))
+                    {
+                        eprintln!("irui automation: could not serve connection: {error}");
+                    }
                 }
             })?;
-        Ok(Self { rx, addr })
+        Ok(Self {
+            rx,
+            addr,
+            stopping,
+            listener: Some(listener),
+        })
     }
 
     /// Start the endpoint when [`ENV_VAR`] is set: `1` picks a free port on
@@ -178,6 +201,28 @@ impl Automation {
         match self.rx.recv_timeout(timeout) {
             Ok(job) => job.answer(app, &mut frame) + self.poll_with(app, frame),
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => 0,
+        }
+    }
+}
+
+impl Drop for Automation {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
+        let Some(listener) = self.listener.take() else {
+            return;
+        };
+        // Wake the blocking accept without polling while the host is idle.
+        if !listener.is_finished() {
+            match TcpStream::connect_timeout(&self.addr, Duration::from_millis(250)) {
+                Err(error) if !listener.is_finished() => {
+                    eprintln!("irui automation: could not wake listener for shutdown: {error}");
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if listener.join().is_err() {
+            eprintln!("irui automation: listener thread panicked");
         }
     }
 }
@@ -674,6 +719,8 @@ mod tests {
         let endpoint = Automation {
             rx,
             addr: "127.0.0.1:0".parse().unwrap(),
+            stopping: Arc::new(AtomicBool::new(false)),
+            listener: None,
         };
         let mut app = App::<Counter>::new(0, Size::new(100.0, 100.0));
         app.frame(&FrameInput::default());
@@ -696,6 +743,14 @@ mod tests {
             assert_eq!(result.recv(), Err(mpsc::RecvError));
             assert_eq!(app.model, 0);
         }
+    }
+
+    #[test]
+    fn dropping_endpoint_releases_its_listener() {
+        let automation = Automation::bind("127.0.0.1:0", || {}).unwrap();
+        let addr = automation.local_addr();
+        drop(automation);
+        assert!(Automation::bind(addr, || {}).is_ok());
     }
 
     #[test]
