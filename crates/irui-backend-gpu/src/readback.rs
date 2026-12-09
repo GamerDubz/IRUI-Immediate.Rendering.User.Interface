@@ -1,4 +1,5 @@
 use crate::gpu::buf;
+use crate::GpuError;
 use std::sync::mpsc::{channel, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -7,7 +8,7 @@ pub(crate) fn map_read<T>(
     b: &wgpu::Buffer,
     secs: u64,
     f: impl FnOnce(&[u8]) -> T,
-) -> Result<T, String> {
+) -> Result<T, GpuError> {
     let (tx, rx) = channel();
     b.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
@@ -16,15 +17,15 @@ pub(crate) fn map_read<T>(
     loop {
         match rx.try_recv() {
             Ok(Ok(())) => break,
-            Ok(Err(e)) => return Err(format!("map failed: {e:?}")),
+            Ok(Err(e)) => return Err(GpuError::BufferMap(e)),
             Err(TryRecvError::Empty) => {
                 if Instant::now() > deadline {
-                    return Err("readback timed out".into());
+                    return Err(GpuError::ReadbackTimedOut);
                 }
                 let _ = dev.poll(wgpu::PollType::Poll);
                 std::thread::yield_now();
             }
-            Err(TryRecvError::Disconnected) => return Err("map channel closed".into()),
+            Err(TryRecvError::Disconnected) => return Err(GpuError::ReadbackCancelled),
         }
     }
     let out = f(&b.slice(..).get_mapped_range().expect("readback mapping"));
@@ -39,7 +40,7 @@ pub(crate) fn rgba8(
     (w, h): (u32, u32),
     buf_label: &str,
     enc_label: &str,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, GpuError> {
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let pitch = (w * 4).div_ceil(align) * align;
     let rb = buf(

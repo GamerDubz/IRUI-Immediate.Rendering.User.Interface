@@ -7,6 +7,10 @@
 #![warn(missing_docs)]
 
 #[cfg(feature = "renderer")]
+mod error;
+#[cfg(feature = "renderer")]
+pub use error::GpuError;
+#[cfg(feature = "renderer")]
 pub mod gpu;
 #[cfg(feature = "renderer")]
 mod readback;

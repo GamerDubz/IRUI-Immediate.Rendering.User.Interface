@@ -12,7 +12,7 @@
 //! Runtime behaviour is exercised on macOS; everywhere else this module
 //! is only type-checked (`cargo check --target x86_64-apple-darwin`).
 
-use crate::{validate_menu, ControlEvents, NativeHost};
+use crate::{validate_menu, ControlEvents, HostError, NativeHost};
 use irui_core::core::{FastMap, NodeId, Rect};
 use irui_core::tree::{Kind, NodeSnapshot};
 use objc2::rc::Retained;
@@ -180,9 +180,9 @@ impl AppKitHost {
     /// Install one menu, mirroring the Win32 host: labels must be nonempty
     /// and NUL-free, and the 1–64 command IDs distinct and nonzero.
     /// Replacement is not supported. Commands arrive as menu item tags.
-    pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), String> {
+    pub fn install_menu(&mut self, title: &str, commands: &[(u16, &str)]) -> Result<(), HostError> {
         if self.menu.is_some() {
-            return Err("a menu is already installed".into());
+            return Err(HostError::MenuAlreadyInstalled);
         }
         validate_menu(title, commands)?;
         let app = NSApplication::sharedApplication(self.mtm);
@@ -232,14 +232,14 @@ impl AppKitHost {
     /// text. Call after the first snapshot and again when the app changes
     /// the value. Echoing the current value leaves caret and selection
     /// alone; a different value replaces the contents.
-    pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
-        let view = self.map.get(&id).ok_or("unknown node")?;
+    pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), HostError> {
+        let view = self.map.get(&id).ok_or(HostError::UnknownNode(id))?;
         let key = key_of(view);
         self.state(|s| {
             s.edits.get_mut(&key)?.bound = false;
             Some(())
         })
-        .ok_or("node is not a text input")?;
+        .ok_or(HostError::NotTextInput(id))?;
         let field = as_ctrl::<NSTextField>(view);
         if field.stringValue().to_string() != value {
             field.setStringValue(&ns(value));
