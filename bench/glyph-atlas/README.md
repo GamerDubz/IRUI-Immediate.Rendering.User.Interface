@@ -1,8 +1,8 @@
 # Glyph atlas packing comparison
 
 ```sh
-cargo run --release --locked --manifest-path compare-bench/glyph-atlas/Cargo.toml
-cargo test --release --locked --manifest-path compare-bench/glyph-atlas/Cargo.toml
+cargo run --release --locked --manifest-path bench/glyph-atlas/Cargo.toml
+cargo test --release --locked --manifest-path bench/glyph-atlas/Cargo.toml
 ```
 
 The standalone benchmark compares the **production IRUI shelf allocator** with

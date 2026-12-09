@@ -134,7 +134,7 @@ position. The **Last interaction** panel reports focus, CPU frame time,
 layout cache hits, and repaint area after input or a window resize.
 See the [virtual list guide](GUIDE.md#4-widgets--virtual-lists--examplesdashboardrs).
 The gallery takes inspiration from [Fastframe](https://fastframe.dev/components/)
-without pulling egui into IRUI. The standalone [Fastframe comparison](compare-bench/fastframe-list/)
+without pulling egui into IRUI. The standalone [Fastframe comparison](https://github.com/QromaDigital/IRUI-compare-bench/tree/main/fastframe-list)
 measures fixed-viewport updates without adding a core dependency.
 
 ## Read-only data grid
