@@ -23,6 +23,8 @@ pub use crate::text_edit::EditCommand;
 pub use crate::theme::{Theme, ThemeMode};
 pub use crate::tree::{AccessInfo, AccessRole, CustomWidget, WidgetEvent};
 pub use crate::ui::{App, FrameInput, Program, ScrollController, TestHarness, TextView, Ui};
+pub use crate::extend::{Immediate, ImmediateApp, NoMsg};
+pub use crate::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
 
 #[cfg(feature = "window")]
 pub use crate::run;

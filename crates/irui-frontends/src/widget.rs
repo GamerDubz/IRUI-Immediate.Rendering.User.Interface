@@ -1,0 +1,747 @@
+//! Widget builders for people coming from egui or Iced.
+//!
+//! IRUI's core widgets are methods on [`Ui`] (`ui.button("Save")`). This
+//! module adds the builder shapes the two most popular Rust UI libraries use,
+//! on top of those same methods, so code ports over with few changes:
+//!
+//! - **egui style**: build a widget value and hand it to [`Ui::add`], then
+//!   ask the [`Response`] what happened.
+//!
+//!   ```
+//!   # use irui_frontends::{ui::Ui, widget::*};
+//!   # fn view(ui: &mut Ui<'_, ()>, age: &mut u32) {
+//!   ui.add(Slider::new(age, 0..=120).text("age"));
+//!   if ui.add(Button::new("Increment")).clicked() {
+//!       *age += 1;
+//!   }
+//!   # }
+//!   ```
+//!
+//! - **Iced style**: the lowercase helper functions take the current value and
+//!   a message constructor, and queue that message for
+//!   [`Program::update`](crate::ui::Program::update) when the user acts.
+//!
+//!   ```
+//!   # use irui_frontends::{ui::Ui, widget::*};
+//!   # #[derive(Clone)] enum Msg { Inc, Volume(f32), Name(String) }
+//!   # struct State { volume: f32, name: String }
+//!   # fn view(s: &State, ui: &mut Ui<'_, Msg>) {
+//!   ui.add(button("+").on_press(Msg::Inc));
+//!   ui.add(slider(0.0..=100.0, s.volume, Msg::Volume));
+//!   ui.add(text_input("Your name", &s.name).on_input(Msg::Name));
+//!   # }
+//!   ```
+//!
+//! Both styles create exactly the same nodes as the `Ui` methods, so they mix
+//! freely with them and with each other in one view.
+//!
+//! Differences worth knowing:
+//!
+//! - A [`Button`] with no `on_press` is **enabled** (egui behaviour), so an
+//!   immediate-mode `if ui.add(Button::new("x")).clicked()` works. Use
+//!   [`Button::enabled`]`(false)` or [`Button::on_press_maybe`]`(None)` to
+//!   disable it, as Iced does when `on_press` is missing.
+//! - Iced-style widgets are *controlled*: they show the value you pass and
+//!   send a message with the new one. Nothing changes until `update` stores it.
+
+use std::borrow::Cow;
+use std::ops::RangeInclusive;
+
+use irui_core::core::Style;
+
+use crate::ui::Ui;
+
+/// What happened to a widget this frame, returned by [`Ui::add`].
+///
+/// Like egui's `Response`, but plain data: widgets in IRUI report clicks and
+/// edits, and layout queries go through [`App`](crate::ui::App) after the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Response {
+    clicked: bool,
+    changed: bool,
+}
+
+impl Response {
+    /// A response with the given flags. For custom [`Widget`] impls.
+    pub fn new(clicked: bool, changed: bool) -> Self {
+        Self { clicked, changed }
+    }
+
+    /// The widget was activated this frame (mouse click, or Enter/Space while
+    /// it has keyboard focus).
+    pub fn clicked(&self) -> bool {
+        self.clicked
+    }
+
+    /// The widget's value changed this frame (text edited, checkbox toggled,
+    /// slider moved).
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// Combines two responses, like egui's `Response | Response`.
+    pub fn union(self, other: Response) -> Response {
+        Response {
+            clicked: self.clicked || other.clicked,
+            changed: self.changed || other.changed,
+        }
+    }
+}
+
+impl std::ops::BitOr for Response {
+    type Output = Response;
+    fn bitor(self, rhs: Response) -> Response {
+        self.union(rhs)
+    }
+}
+
+/// Something that can be added to a [`Ui`] with [`Ui::add`].
+///
+/// Implement it for your own widget structs to get the same
+/// `ui.add(MyWidget::new(..))` shape as the built-in builders. Mark the
+/// method `#[track_caller]` so each call site gets its own widget identity.
+pub trait Widget<M> {
+    /// Adds the widget to `ui` and reports what happened.
+    fn ui(self, ui: &mut Ui<'_, M>) -> Response;
+}
+
+impl<M> Ui<'_, M> {
+    /// Adds a widget value built with this module's builders (or your own
+    /// [`Widget`] impl), egui style: `ui.add(Button::new("Save")).clicked()`.
+    #[track_caller]
+    pub fn add(&mut self, widget: impl Widget<M>) -> Response {
+        widget.ui(self)
+    }
+
+    /// Lays out the widgets added in `f` left to right and returns what `f`
+    /// returns. Same as egui's `ui.horizontal`; see [`Ui::row`] to pass a
+    /// [`Style`].
+    #[track_caller]
+    pub fn horizontal<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let mut out = None;
+        self.row(Style::default().gap(8.0), |ui| out = Some(f(ui)));
+        out.expect("row runs its closure")
+    }
+
+    /// Lays out the widgets added in `f` top to bottom and returns what `f`
+    /// returns. Same as egui's `ui.vertical`; see [`Ui::column`] to pass a
+    /// [`Style`].
+    #[track_caller]
+    pub fn vertical<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let mut out = None;
+        self.column(Style::default().gap(8.0), |ui| out = Some(f(ui)));
+        out.expect("column runs its closure")
+    }
+
+    /// A large label for section titles, like egui's `ui.heading`.
+    #[track_caller]
+    pub fn heading(&mut self, text: &str) {
+        self.label_styled(text, Style::default().font_size(20.0));
+    }
+
+    /// Empty space of `amount` logical pixels, like egui's `ui.add_space`.
+    #[track_caller]
+    pub fn add_space(&mut self, amount: f32) {
+        self.spacer(Style::default().size(amount, amount));
+    }
+
+    /// A one-line text field editing `text`, like egui's
+    /// `ui.text_edit_singleline`. Same as [`Ui::text_input`] with no
+    /// placeholder.
+    #[track_caller]
+    pub fn text_edit_singleline(&mut self, text: &mut String) -> Response {
+        self.add(TextEdit::singleline(text))
+    }
+
+    /// A multi-line text field editing `text`, like egui's
+    /// `ui.text_edit_multiline`. Same as [`Ui::text_area`] with no
+    /// placeholder.
+    #[track_caller]
+    pub fn text_edit_multiline(&mut self, text: &mut String) -> Response {
+        self.add(TextEdit::multiline(text))
+    }
+}
+
+/// A clickable button. egui: `Button::new("Save")`; Iced: [`button`]`("Save")`.
+#[must_use = "add the button with `ui.add(..)`"]
+pub struct Button<'a, M> {
+    text: Cow<'a, str>,
+    style: Style,
+    enabled: bool,
+    focusable: bool,
+    on_press: Option<M>,
+}
+
+impl<'a, M> Button<'a, M> {
+    /// A button showing `text`. Enabled until told otherwise.
+    pub fn new(text: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            text: text.into(),
+            style: Style::default(),
+            enabled: true,
+            focusable: false,
+            on_press: None,
+        }
+    }
+
+    /// Queues `msg` for `update` when the button is pressed (Iced's
+    /// `on_press`).
+    pub fn on_press(mut self, msg: M) -> Self {
+        self.on_press = Some(msg);
+        self
+    }
+
+    /// Like [`on_press`](Self::on_press), but `None` disables the button, as
+    /// in Iced.
+    pub fn on_press_maybe(mut self, msg: Option<M>) -> Self {
+        self.enabled = msg.is_some();
+        self.on_press = msg;
+        self
+    }
+
+    /// Enables or disables the button. A disabled button is greyed out and
+    /// never reports a click.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Lets the button take keyboard focus (Tab) and activate with Enter or
+    /// Space, like [`Ui::button_enabled`]. Off by default, like [`Ui::button`]:
+    /// the first focusable widget in a view takes focus, so a focusable button
+    /// placed above a text field would take typing away from it.
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// Sets the button's [`Style`] (background colour, padding, size...).
+    pub fn style(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+}
+
+impl<M> Widget<M> for Button<'_, M> {
+    #[track_caller]
+    fn ui(self, ui: &mut Ui<'_, M>) -> Response {
+        let clicked = if self.focusable || !self.enabled {
+            ui.button_enabled_styled(&self.text, self.enabled, self.style)
+        } else {
+            ui.button_styled(&self.text, self.style)
+        };
+        if clicked {
+            if let Some(msg) = self.on_press {
+                ui.pending.push(msg);
+            }
+        }
+        Response::new(clicked, false)
+    }
+}
+
+/// A text label. egui: `Label::new("Hi")`; Iced: [`text`]`("Hi")`.
+#[must_use = "add the label with `ui.add(..)`"]
+pub struct Label<'a> {
+    text: Cow<'a, str>,
+    style: Style,
+}
+
+impl<'a> Label<'a> {
+    /// A label showing `text`.
+    pub fn new(text: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            text: text.into(),
+            style: Style::default(),
+        }
+    }
+
+    /// Sets the text size in logical pixels (Iced's `text(..).size(..)`).
+    pub fn size(mut self, size: f32) -> Self {
+        self.style = self.style.font_size(size);
+        self
+    }
+
+    /// Sets the label's [`Style`].
+    pub fn style(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+}
+
+impl<M> Widget<M> for Label<'_> {
+    #[track_caller]
+    fn ui(self, ui: &mut Ui<'_, M>) -> Response {
+        ui.label_styled(&self.text, self.style);
+        Response::default()
+    }
+}
+
+/// Either a value the widget edits in place (egui) or a copy it reports
+/// changes to (Iced).
+enum Bound<'a, T> {
+    Mut(&'a mut T),
+    Value(T),
+}
+
+impl<T: Clone> Bound<'_, T> {
+    fn get(&self) -> T {
+        match self {
+            Bound::Mut(v) => (*v).clone(),
+            Bound::Value(v) => v.clone(),
+        }
+    }
+    fn set(&mut self, new: T) {
+        match self {
+            Bound::Mut(v) => **v = new,
+            Bound::Value(v) => *v = new,
+        }
+    }
+}
+
+/// A checkbox. egui: `Checkbox::new(&mut checked, "Agree")`; Iced:
+/// [`checkbox`]`(checked).label("Agree").on_toggle(Msg::Agree)`.
+#[must_use = "add the checkbox with `ui.add(..)`"]
+pub struct Checkbox<'a, M> {
+    value: Bound<'a, bool>,
+    label: Cow<'a, str>,
+    style: Style,
+    on_toggle: Option<Box<dyn Fn(bool) -> M + 'a>>,
+}
+
+impl<'a, M> Checkbox<'a, M> {
+    /// A checkbox that flips `checked` in place when clicked (egui argument
+    /// order: value first, then label).
+    pub fn new(checked: &'a mut bool, label: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            value: Bound::Mut(checked),
+            label: label.into(),
+            style: Style::default(),
+            on_toggle: None,
+        }
+    }
+
+    /// Sets the text next to the box.
+    pub fn label(mut self, label: impl Into<Cow<'a, str>>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// Queues `f(new_state)` for `update` when the box is toggled.
+    pub fn on_toggle(mut self, f: impl Fn(bool) -> M + 'a) -> Self {
+        self.on_toggle = Some(Box::new(f));
+        self
+    }
+
+    /// Sets the checkbox's [`Style`].
+    pub fn style(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+}
+
+impl<M> Widget<M> for Checkbox<'_, M> {
+    #[track_caller]
+    fn ui(mut self, ui: &mut Ui<'_, M>) -> Response {
+        let mut v = self.value.get();
+        let changed = ui.checkbox_styled(&self.label, &mut v, self.style);
+        if changed {
+            self.value.set(v);
+            if let Some(f) = &self.on_toggle {
+                ui.pending.push(f(v));
+            }
+        }
+        Response::new(changed, changed)
+    }
+}
+
+/// A number a [`Slider`] can edit: the primitive integer and float types.
+pub trait SliderNumber: Copy + PartialOrd {
+    /// Converts to `f64` for interpolation.
+    fn to_f64(self) -> f64;
+    /// Converts back, rounding integers to the nearest value.
+    fn from_f64(v: f64) -> Self;
+}
+
+macro_rules! slider_number {
+    (float: $($t:ty),*; int: $($i:ty),*) => {
+        $(impl SliderNumber for $t {
+            fn to_f64(self) -> f64 { self as f64 }
+            fn from_f64(v: f64) -> Self { v as $t }
+        })*
+        $(impl SliderNumber for $i {
+            fn to_f64(self) -> f64 { self as f64 }
+            fn from_f64(v: f64) -> Self { v.round() as $i }
+        })*
+    };
+}
+slider_number!(float: f32, f64; int: i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+
+/// A horizontal slider over a range. egui:
+/// `Slider::new(&mut age, 0..=120).text("age")`; Iced:
+/// [`slider`]`(0.0..=100.0, volume, Msg::Volume).step(1.0)`.
+#[must_use = "add the slider with `ui.add(..)`"]
+pub struct Slider<'a, T, M> {
+    value: Bound<'a, T>,
+    range: RangeInclusive<T>,
+    step: Option<f64>,
+    text: Option<Cow<'a, str>>,
+    style: Style,
+    on_change: Option<Box<dyn Fn(T) -> M + 'a>>,
+}
+
+impl<'a, T: SliderNumber, M> Slider<'a, T, M> {
+    /// A slider that edits `value` in place within `range`.
+    pub fn new(value: &'a mut T, range: RangeInclusive<T>) -> Self {
+        Self {
+            value: Bound::Mut(value),
+            range,
+            step: None,
+            text: None,
+            style: Style::default(),
+            on_change: None,
+        }
+    }
+
+    /// Snaps the value to multiples of `step` from the start of the range.
+    /// Integer sliders always land on whole numbers.
+    pub fn step(mut self, step: impl Into<f64>) -> Self {
+        let s = step.into();
+        self.step = (s > 0.0).then_some(s);
+        self
+    }
+
+    /// Shows `text` to the right of the slider, like egui's `Slider::text`.
+    pub fn text(mut self, text: impl Into<Cow<'a, str>>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+
+    /// Queues `f(new_value)` for `update` when the user moves the slider.
+    pub fn on_change(mut self, f: impl Fn(T) -> M + 'a) -> Self {
+        self.on_change = Some(Box::new(f));
+        self
+    }
+
+    /// Sets the slider's [`Style`] (for example its width).
+    pub fn style(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+
+    fn fraction(&self, v: T) -> f64 {
+        let (lo, hi) = (self.range.start().to_f64(), self.range.end().to_f64());
+        if hi > lo {
+            ((v.to_f64() - lo) / (hi - lo)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    fn value_at(&self, frac: f64) -> T {
+        let (lo, hi) = (self.range.start().to_f64(), self.range.end().to_f64());
+        let mut v = lo + frac * (hi - lo);
+        if let Some(step) = self.step {
+            v = lo + ((v - lo) / step).round() * step;
+        }
+        T::from_f64(v.clamp(lo.min(hi), hi.max(lo)))
+    }
+}
+
+impl<T: SliderNumber, M> Widget<M> for Slider<'_, T, M> {
+    #[track_caller]
+    fn ui(mut self, ui: &mut Ui<'_, M>) -> Response {
+        let old = self.value.get();
+        let text = self.text.take();
+        let style = std::mem::take(&mut self.style);
+        let frac = self.fraction(old);
+        let (moved, new_frac) = match &text {
+            Some(t) => {
+                let mut out = (false, frac);
+                ui.row(Style::default().gap(8.0), |ui| {
+                    out = ui.slider(frac, style);
+                    ui.label(t);
+                });
+                out
+            }
+            None => ui.slider(frac, style),
+        };
+        let moved = moved.then(|| self.value_at(new_frac));
+        let changed = moved.is_some_and(|v| v != old);
+        if let (true, Some(v)) = (changed, moved) {
+            self.value.set(v);
+            if let Some(f) = &self.on_change {
+                ui.pending.push(f(v));
+            }
+        }
+        Response::new(false, changed)
+    }
+}
+
+/// A text field. egui: `TextEdit::singleline(&mut name).hint_text("Name")`;
+/// Iced: [`text_input`]`("Name", &name).on_input(Msg::Name)`.
+#[must_use = "add the text field with `ui.add(..)`"]
+pub struct TextEdit<'a, M> {
+    value: Bound<'a, String>,
+    hint: Cow<'a, str>,
+    multiline: bool,
+    style: Style,
+    on_input: Option<Box<dyn Fn(String) -> M + 'a>>,
+}
+
+impl<'a, M> TextEdit<'a, M> {
+    fn with(value: Bound<'a, String>, multiline: bool) -> Self {
+        Self {
+            value,
+            hint: Cow::Borrowed(""),
+            multiline,
+            style: Style::default(),
+            on_input: None,
+        }
+    }
+
+    /// A one-line field editing `text` in place.
+    pub fn singleline(text: &'a mut String) -> Self {
+        Self::with(Bound::Mut(text), false)
+    }
+
+    /// A multi-line field editing `text` in place.
+    pub fn multiline(text: &'a mut String) -> Self {
+        Self::with(Bound::Mut(text), true)
+    }
+
+    /// Grey text shown while the field is empty (Iced calls it the
+    /// placeholder).
+    pub fn hint_text(mut self, hint: impl Into<Cow<'a, str>>) -> Self {
+        self.hint = hint.into();
+        self
+    }
+
+    /// Queues `f(new_text)` for `update` on every edit.
+    pub fn on_input(mut self, f: impl Fn(String) -> M + 'a) -> Self {
+        self.on_input = Some(Box::new(f));
+        self
+    }
+
+    /// Sets the field's [`Style`].
+    pub fn style(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+}
+
+impl<M> Widget<M> for TextEdit<'_, M> {
+    #[track_caller]
+    fn ui(self, ui: &mut Ui<'_, M>) -> Response {
+        let Self {
+            mut value,
+            hint,
+            multiline,
+            style,
+            on_input,
+        } = self;
+        let changed = {
+            let edit = |buf: &mut String| {
+                if multiline {
+                    ui.text_area(buf, &hint, style)
+                } else {
+                    ui.text_input(buf, &hint, style)
+                }
+            };
+            match &mut value {
+                Bound::Mut(buf) => edit(buf),
+                Bound::Value(buf) => edit(buf),
+            }
+        };
+        if changed {
+            if let Some(f) = &on_input {
+                ui.pending.push(f(value.get()));
+            }
+        }
+        Response::new(false, changed)
+    }
+}
+
+/// Iced's `button`: a [`Button`] showing `text`.
+pub fn button<'a, M>(text: impl Into<Cow<'a, str>>) -> Button<'a, M> {
+    Button::new(text)
+}
+
+/// Iced's `text`: a [`Label`] showing anything that implements `Display`.
+pub fn text<'a>(content: impl std::fmt::Display) -> Label<'a> {
+    Label::new(content.to_string())
+}
+
+/// Iced's `checkbox`: shows `is_checked`; add `.label(..)` and
+/// `.on_toggle(..)`. The value you pass is not changed in place.
+pub fn checkbox<'a, M>(is_checked: bool) -> Checkbox<'a, M> {
+    Checkbox {
+        value: Bound::Value(is_checked),
+        label: Cow::Borrowed(""),
+        style: Style::default(),
+        on_toggle: None,
+    }
+}
+
+/// Iced's `slider`: shows `value` within `range` and queues `on_change(new)`
+/// when the user moves it.
+pub fn slider<'a, T: SliderNumber, M>(
+    range: RangeInclusive<T>,
+    value: T,
+    on_change: impl Fn(T) -> M + 'a,
+) -> Slider<'a, T, M> {
+    Slider {
+        value: Bound::Value(value),
+        range,
+        step: None,
+        text: None,
+        style: Style::default(),
+        on_change: Some(Box::new(on_change)),
+    }
+}
+
+/// Iced's `text_input`: shows `value` (or `placeholder` while empty); add
+/// `.on_input(Msg::Changed)` to receive edits.
+pub fn text_input<'a, M>(placeholder: &'a str, value: &str) -> TextEdit<'a, M> {
+    TextEdit::with(Bound::Value(value.to_owned()), false).hint_text(placeholder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{FrameInput, Program, TestHarness};
+    use irui_core::core::{Point, Size};
+    use irui_core::tree::AccessRole;
+
+    #[derive(Default)]
+    struct Egui {
+        name: String,
+        age: u32,
+        agree: bool,
+        clicks: u32,
+    }
+    struct EguiApp;
+    impl Program for EguiApp {
+        type Model = Egui;
+        type Msg = ();
+        fn update(_: &mut Egui, _: ()) {}
+        fn view(m: &mut Egui, ui: &mut Ui<'_, ()>) {
+            ui.heading("Hello");
+            ui.horizontal(|ui| {
+                ui.label("Your name: ");
+                ui.text_edit_singleline(&mut m.name);
+            });
+            ui.add(
+                Slider::new(&mut m.age, 0..=120)
+                    .text("age")
+                    .style(Style::default().width(120.0)),
+            );
+            ui.add(Checkbox::new(&mut m.agree, "Agree"));
+            if ui.add(Button::new("Increment")).clicked() {
+                m.clicks += 1;
+            }
+            ui.add_space(4.0);
+            ui.add(Label::new(format!("age {}", m.age)));
+        }
+    }
+
+    #[test]
+    fn egui_shapes_edit_in_place() {
+        let mut h = TestHarness::<EguiApp>::new(
+            Egui {
+                age: 42,
+                ..Default::default()
+            },
+            Size::new(400.0, 300.0),
+        );
+        h.frame(&FrameInput::default());
+        assert!(h.texts().iter().any(|t| t == "Hello"));
+        assert!(h.click_text("Increment"));
+        h.frame(&FrameInput::default());
+        assert_eq!(h.app.model.clicks, 1);
+        assert!(h.click_text("Agree"));
+        assert!(h.app.model.agree);
+        let field = h.find_all_access(AccessRole::TextInput)[0].id;
+        assert!(h.click_access(field));
+        h.type_text("Ann");
+        assert_eq!(h.app.model.name, "Ann");
+        // Drag across the slider: the far right end is 120.
+        let r = h.find_all_access(AccessRole::Slider)[0].rect;
+        h.drag(
+            Point::new(r.x + 1.0, r.y + r.h / 2.0),
+            Point::new(r.x + r.w, r.y + r.h / 2.0),
+        );
+        assert_eq!(h.app.model.age, 120);
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Inc,
+        Volume(f32),
+        Name(String),
+        Agree(bool),
+    }
+    #[derive(Default)]
+    struct Iced {
+        count: i32,
+        volume: f32,
+        name: String,
+        agree: bool,
+        log: Vec<Msg>,
+    }
+    struct IcedApp;
+    impl Program for IcedApp {
+        type Model = Iced;
+        type Msg = Msg;
+        fn update(m: &mut Iced, msg: Msg) {
+            m.log.push(msg.clone());
+            match msg {
+                Msg::Inc => m.count += 1,
+                Msg::Volume(v) => m.volume = v,
+                Msg::Name(n) => m.name = n,
+                Msg::Agree(a) => m.agree = a,
+            }
+        }
+        fn view(m: &mut Iced, ui: &mut Ui<'_, Msg>) {
+            let m = &*m;
+            ui.add(text(m.count).size(24.0));
+            ui.add(button("+").on_press(Msg::Inc));
+            ui.add(button("disabled").on_press_maybe(None));
+            ui.add(checkbox(m.agree).label("Agree").on_toggle(Msg::Agree));
+            ui.add(text_input("Your name", &m.name).on_input(Msg::Name));
+            ui.add(
+                slider(0.0..=100.0, m.volume, Msg::Volume)
+                    .step(10.0)
+                    .style(Style::default().width(100.0)),
+            );
+        }
+    }
+
+    #[test]
+    fn iced_shapes_send_messages() {
+        let mut h = TestHarness::<IcedApp>::new(Iced::default(), Size::new(400.0, 300.0));
+        h.frame(&FrameInput::default());
+        assert!(h.click_text("+"));
+        assert_eq!(h.app.model.count, 1);
+        assert!(h.texts().iter().any(|t| t == "1"));
+        assert!(h.click_text("disabled"));
+        assert_eq!(h.app.model.log, vec![Msg::Inc]);
+        assert!(h.click_text("Agree"));
+        assert!(h.app.model.agree);
+        let field = h.find_all_access(AccessRole::TextInput)[0].id;
+        assert!(h.click_access(field));
+        h.type_text("Bo");
+        assert_eq!(h.app.model.name, "Bo");
+        let r = h.find_all_access(AccessRole::Slider)[0].rect;
+        h.drag(
+            Point::new(r.x, r.y + r.h / 2.0),
+            Point::new(r.x + r.w * 0.52, r.y + r.h / 2.0),
+        );
+        assert_eq!(h.app.model.volume, 50.0);
+    }
+
+    #[test]
+    fn response_union() {
+        let r = Response::new(true, false) | Response::new(false, true);
+        assert!(r.clicked() && r.changed());
+    }
+}

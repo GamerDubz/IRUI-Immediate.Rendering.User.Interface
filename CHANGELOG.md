@@ -56,6 +56,23 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   - `irui::persist` (feature `persist`): atomic JSON state files in the
     platform config folder that skip unchanged writes.
 - `Ui::input()` exposes the frame's raw input to widgets outside `ui.rs`.
+- egui- and Iced-shaped widget builders in `irui::widget`: `ui.add(Button::new("Save")).clicked()`,
+  `Slider::new(&mut age, 0..=120).text("age")` over any integer or float range,
+  `Checkbox::new(&mut on, "Label")`, `TextEdit::singleline(&mut s).hint_text(..)`,
+  and Iced's `button("+").on_press(Msg)`, `text(..)`, `checkbox(v).label(..).on_toggle(..)`,
+  `slider(range, v, Msg::Changed)` and `text_input(placeholder, &v).on_input(..)`.
+  `ui.add` returns a `Response` with `clicked()` and `changed()`. Your own widgets
+  can implement `Widget`. All of these build the same nodes as the existing `Ui` methods.
+- egui-named `Ui` helpers: `horizontal`, `vertical`, `heading`, `add_space`,
+  `text_edit_singleline`, `text_edit_multiline`.
+- `irui::application(boot, update, view)`: an Iced-style app from plain functions,
+  with `.title(..)`, `.window_size(..)`, `.run()` (feature `window`), `.into_app()`
+  and `.into_harness()`.
+- Standard conversions: `Point`/`Size` from `(f32, f32)` and `[f32; 2]` (and back),
+  `Default` for `Point`, `Size` and `Rect`, `Edges` from `f32`, `[h, v]` and
+  `[top, right, bottom, left]`, `Color` from `[u8; 3]`, `[u8; 4]` and `(u8, u8, u8)`.
+- The prelude now also exports `ImmediateApp`, `Immediate`, `NoMsg` and the widget
+  builder types.
 - Bare-metal frame loop (`irui_backend_baremetal::screen`): a `no_std`
   immediate-mode builder with touch and button-focus input, layout and
   damage tracking, and framebuffer-free strip streaming

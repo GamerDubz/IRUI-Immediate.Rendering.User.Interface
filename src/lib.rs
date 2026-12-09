@@ -122,7 +122,10 @@ pub mod prelude;
 pub use irui_core::{anim, core, executor, fuzzy, geom, history, i18n, text_doc, text_edit, theme};
 #[cfg(feature = "automation")]
 pub use irui_frontends::automation;
-pub use irui_frontends::{effect, extend, kit, snapshot, ui};
+pub use irui_frontends::{effect, extend, kit, snapshot, ui, widget};
+
+pub mod application;
+pub use application::application;
 
 /// Scene types and devices from `irui-core`, plus the terminal device.
 pub mod render {
