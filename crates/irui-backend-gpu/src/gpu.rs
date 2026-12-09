@@ -1082,68 +1082,14 @@ impl WgpuRenderer {
     pub fn read_offscreen(&self) -> Result<(u32, u32, Vec<u8>), String> {
         let tex = self.offscreen.as_ref().ok_or("not an offscreen renderer")?;
         let (w, h) = (tex.width(), tex.height());
-        let row_pitch = (w * 4).div_ceil(256) * 256;
-        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("irui-readback"),
-            size: (row_pitch * h) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("irui-copy"),
-            });
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row_pitch),
-                    rows_per_image: Some(h),
-                },
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit(Some(enc.finish()));
-        let (tx, rx) = std::sync::mpsc::channel();
-        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            match rx.try_recv() {
-                Ok(Ok(())) => break,
-                Ok(Err(e)) => return Err(format!("map failed: {e:?}")),
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    if std::time::Instant::now() > deadline {
-                        return Err("readback timed out".into());
-                    }
-                    let _ = self.device.poll(wgpu::PollType::Poll);
-                    std::thread::yield_now();
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    return Err("map channel closed".into())
-                }
-            }
-        }
-        let mapped = buf.slice(..).get_mapped_range().expect("readback mapping");
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for row in mapped.chunks(row_pitch as usize) {
-            out.extend_from_slice(&row[..(w * 4) as usize]);
-        }
-        drop(mapped);
-        buf.unmap();
+        let out = crate::readback::rgba8(
+            &self.device,
+            &self.queue,
+            tex,
+            (w, h),
+            "irui-readback",
+            "irui-copy",
+        )?;
         Ok((w, h, out))
     }
 }
