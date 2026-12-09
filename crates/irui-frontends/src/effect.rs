@@ -104,12 +104,6 @@ pub struct Task<M> {
     ops: Vec<(Op<M>, Option<AbortHandle>)>,
 }
 
-impl<M> From<()> for Task<M> {
-    fn from((): ()) -> Self {
-        Self::none()
-    }
-}
-
 impl<M> Default for Task<M> {
     fn default() -> Self {
         Self::none()

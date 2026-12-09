@@ -224,7 +224,7 @@ impl<M> Ui<'_, M> {
     /// An on/off switch with a label. Click it, or focus it and press Space
     /// or Enter. Returns true when it flipped.
     #[track_caller]
-    pub fn toggle(&mut self, text: &str, on: &mut bool) -> bool {
+    pub fn toggle(&mut self, on: &mut bool, text: &str) -> bool {
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
         let hit = self.activated(id) | self.key_activated(id);
@@ -702,7 +702,7 @@ mod tests {
                 ui.radio_value(&mut m.radio, 0, "Small");
                 ui.radio_value(&mut m.radio, 1, "Large");
             });
-            ui.toggle("Wi-Fi", &mut m.on);
+            ui.toggle(&mut m.on, "Wi-Fi");
             ui.tabs(&mut m.tab, &["One", "Two"]);
             ui.separator();
             ui.collapsing("More", false, |ui| ui.label("Hidden body"));

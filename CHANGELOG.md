@@ -19,6 +19,7 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   - `ui.button_enabled(t, en)` → `ui.add(Button::new(t).enabled(en).focusable(true)).clicked()`
   - add `.style(s)` for the `_styled` variants.
   `ui.button(t)` stays as the short form.
+- `Ui::toggle` also takes the value first: `ui.toggle(&mut on, "Wi-Fi")`.
 - `Program::update` returns `Task<Msg>`. Return `Task::none()` when there is no
   follow-up work (see the effects entry below).
 - Exhaustive `FrameInput` literals need the new input fields. Use

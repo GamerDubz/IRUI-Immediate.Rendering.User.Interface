@@ -144,7 +144,7 @@ impl Program for Demo {
             Style::default().align(Align::Center).gap(t.space_lg),
             |ui| {
                 ui.label_styled("IRUI widgets", Style::default().font_size(22.0).grow(1.0));
-                ui.toggle("Light theme", &mut m.light);
+                ui.toggle(&mut m.light, "Light theme");
                 ui.tooltip("Switch between Theme::dark() and Theme::light()");
             },
         );
@@ -158,7 +158,7 @@ impl Program for Demo {
                         ui.radio_value(&mut m.size, 1, "Medium");
                         ui.radio_value(&mut m.size, 2, "Large");
                     });
-                    ui.toggle("Wi-Fi", &mut m.wifi);
+                    ui.toggle(&mut m.wifi, "Wi-Fi");
                     let (_, v) = ui.slider(m.volume, Style::default().width(240.0));
                     m.volume = v;
                     ui.progress(m.volume, Style::default().width(240.0));
