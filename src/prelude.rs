@@ -4,7 +4,8 @@
 //! use irui::prelude::*;
 //! ```
 //!
-//! This brings in the app model ([`Program`], [`App`], [`Ui`]), styling and
+//! This brings in the app model ([`Program`], [`App`], [`Ui`], and the
+//! [`Command`] and [`Subscription`] effects `Program` returns), styling and
 //! geometry, signals, and the test harness. Everything else stays under its
 //! module path (`irui::render`, `irui::tree`, ...) so a glob import does not
 //! pull hundreds of names into scope. The prelude only grows in minor
@@ -16,6 +17,7 @@ pub use crate::core::{
     Align, Color, Direction, Edges, Justify, KeyAction, NodeId, Point, Rect, Signal, Size, Style,
     TextEditor,
 };
+pub use crate::effect::{AbortHandle, Command, Subscription};
 pub use crate::tree::{AccessInfo, AccessRole, CustomWidget, WidgetEvent};
 pub use crate::ui::{App, FrameInput, Program, ScrollController, TestHarness, Ui};
 

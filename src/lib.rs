@@ -107,7 +107,7 @@ pub use irui_layout::shaping;
 pub mod prelude;
 
 pub use irui_core::{anim, core, executor, geom};
-pub use irui_frontends::{extend, ui};
+pub use irui_frontends::{effect, extend, ui};
 
 /// Scene types and devices from `irui-core`, plus the terminal device.
 pub mod render {
