@@ -48,6 +48,11 @@ fn prepare_cpu_present(
     damage: &[Rect],
 ) -> Vec<softbuffer::Rect> {
     use std::num::NonZeroU32;
+    // The framebuffer did not change. Keep submitting the age-one buffer,
+    // but it already holds the previous successful frame's RGB pixels.
+    if age == 1 && !force_full && damage.is_empty() {
+        return Vec::new();
+    }
     let (width, height) = size;
     let mut rectangles = Vec::new();
     if !force_full {
@@ -167,6 +172,22 @@ mod cpu_present_tests {
             (0, 1, 3, 2)
         );
         assert_eq!(target, expected);
+    }
+
+    #[test]
+    fn empty_damage_keeps_full_submission_and_refreshes_only_stale_buffers() {
+        let source = [0xff00_0012, 0x5500_ff00];
+        let expected = [0x0000_0012, 0x0000_ff00];
+        for (age, forced) in [(1, false), (0, false), (2, false), (1, true)] {
+            let mut target = if age == 1 && !forced {
+                expected
+            } else {
+                [0; 2]
+            };
+            let rectangles = prepare_cpu_present(&mut target, &source, (2, 1), age, forced, &[]);
+            assert!(rectangles.is_empty());
+            assert_eq!(target, expected);
+        }
     }
 
     #[test]
