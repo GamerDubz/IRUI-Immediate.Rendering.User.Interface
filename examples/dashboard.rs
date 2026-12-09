@@ -21,13 +21,14 @@ struct Dash;
 impl Program for Dash {
     type Model = Model;
     type Msg = Msg;
-    fn update(m: &mut Model, msg: Msg) {
+    fn update(m: &mut Model, msg: Msg) -> Task<Self::Msg> {
         match msg {
             Msg::Page(p) => m.page = p,
             Msg::Smaller => m.text_scale = (m.text_scale - 10).max(80),
             Msg::Larger => m.text_scale = (m.text_scale + 10).min(130),
             Msg::ResetText => m.text_scale = 100,
         }
+        Task::none()
     }
     fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
         let [bg, surface, fg, muted] = (if m.dark {

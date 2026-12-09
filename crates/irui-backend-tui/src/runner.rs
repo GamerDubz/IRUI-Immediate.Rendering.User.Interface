@@ -1,14 +1,16 @@
-//! Crossterm runner (feature `crossterm`): blocking terminal event
-//! loop feeding `FrameInput` into `App`, rendering through
-//! `TerminalDevice`. Keyboard navigation (Tab/arrows/editing) is
-//! core `KeyAction` handling in `App` — unchanged. Timer/signal
-//! wakeups redraw on the next event (blocking read); the layout
-//! tree, damage and cell-diff present are the same as every backend.
+//! Crossterm runner (feature `crossterm`): terminal event loop feeding
+//! `FrameInput` into `App`, rendering through `TerminalDevice`. Keyboard
+//! navigation (Tab/arrows/editing) is core `KeyAction` handling in `App`.
+//! The loop sleeps until a terminal event, the app's next timer, or a
+//! finished effect; the layout tree, damage and cell-diff present are the
+//! same as every backend.
 
 use crate::terminal::TerminalDevice;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use irui_core::core::{KeyAction, Point, Size};
 use irui_frontends::ui::{App, FrameInput, Program};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Instant;
 
 /// Map one crossterm event to a frame input. `Resize` maps to `None`
 /// (the runner resizes `App` + device itself); Ctrl-modified chars
@@ -119,9 +121,34 @@ pub fn run_tui<P: Program>(model: P::Model) -> Result<(), Box<dyn std::error::Er
         Size::new(cols as f32 * dev.cell_w, rows as f32 * dev.cell_h),
     );
     app.frame_with(&FrameInput::default(), &mut dev);
+    // Terminal events and effect wake-ups share one channel, so the loop
+    // sleeps until either arrives or the app's next timer is due.
+    let (tx, rx) = std::sync::mpsc::channel::<Option<std::io::Result<Event>>>();
+    let waker = std::sync::Mutex::new(tx.clone());
+    app.set_waker(move || {
+        let _ = waker.lock().map(|tx| tx.send(None));
+    });
+    std::thread::spawn(move || loop {
+        let ev = crossterm::event::read();
+        let failed = ev.is_err();
+        if tx.send(Some(ev)).is_err() || failed {
+            break;
+        }
+    });
     let mut pointer = PointerState::default();
     loop {
-        let ev = crossterm::event::read()?;
+        let next = match app.wake_deadline() {
+            Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let ev = match next {
+            Ok(Some(ev)) => ev?,
+            Ok(None) | Err(RecvTimeoutError::Timeout) => {
+                app.frame_with(&FrameInput::default(), &mut dev);
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         if is_quit(&ev) {
             break;
         }

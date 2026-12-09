@@ -1,5 +1,5 @@
 use super::{mcp, replay};
-use irui::{App, FrameInput, Program, Size, Style, Ui};
+use irui::{App, FrameInput, Program, Size, Style, Task, Ui};
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,
@@ -17,7 +17,8 @@ const USAGE: &str = "usage: irui <command>
   inspect --trace <trace.json> Replay a trace; print its accessibility tree without rendering
   render [--json] [--] [path]  Write the counter scene (default: irui.ppm)
   replay <trace.json> <new-image> Replay the built-in counter; print its accessibility tree as JSON
-  mcp                         Run the read-only MCP server over stdio
+  mcp [--attach <addr>]       Run the MCP server over stdio; --attach drives a running
+                              app started with IRUI_AUTOMATION=1 (prints its address)
   -h, --help                  Show this help
   -V, --version               Alias for version
 
@@ -36,8 +37,9 @@ pub(super) struct CounterApp;
 impl Program for CounterApp {
     type Model = i32;
     type Msg = Msg;
-    fn update(m: &mut i32, _: Msg) {
+    fn update(m: &mut i32, _: Msg) -> Task<Self::Msg> {
         *m += 1;
+        Task::none()
     }
     fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
@@ -203,8 +205,18 @@ fn dispatch(args: &[OsString]) -> Result<(), (u8, String)> {
             }
         }
         "replay" => output(replay::run(args)?),
-        "mcp" if args.is_empty() => mcp::serve().map_err(|e| (1, format!("mcp server: {e}"))),
-        "mcp" | "help" | "-h" | "--help" => Err((2, format!("{cmd} does not accept arguments"))),
+        "mcp" => {
+            let attach = match args {
+                [] => None,
+                [f, a] if f == "--attach" => Some(
+                    a.to_str()
+                        .ok_or_else(|| (2, "the attach address must be valid UTF-8".into()))?,
+                ),
+                _ => return Err((2, "expected mcp [--attach <addr>]".into())),
+            };
+            mcp::serve(attach).map_err(|e| (1, format!("mcp server: {e}")))
+        }
+        "help" | "-h" | "--help" => Err((2, format!("{cmd} does not accept arguments"))),
         _ => Err((2, format!("unknown command {cmd:?}"))),
     }
 }

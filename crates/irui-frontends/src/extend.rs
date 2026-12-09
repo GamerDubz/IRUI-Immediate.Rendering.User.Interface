@@ -18,6 +18,7 @@
 //! rendering via `GpuDevice`, windowing via `run_windowed` (or any loop that
 //! produces `FrameInput` and calls `App::frame_with`).
 
+use crate::effect::Task;
 use crate::ui::{Program, Ui};
 
 /// Convert a custom widget's accessibility description to an AccessKit node
@@ -101,6 +102,11 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
         x1: app.viewport.w as f64,
         y1: app.viewport.h as f64,
     });
+    // Node bounds are logical pixels; screen readers expect physical ones.
+    let scale = app.scale_factor() as f64;
+    if scale != 1.0 {
+        root.set_transform(accesskit::Affine::scale(scale));
+    }
     if let Some(ch) = kids.get(&None) {
         root.set_children(ch.clone());
     }
@@ -158,7 +164,9 @@ pub struct Immediate<T>(pub T);
 impl<T: ImmediateApp> Program for Immediate<T> {
     type Model = T;
     type Msg = NoMsg;
-    fn update(_: &mut T, _: NoMsg) {}
+    fn update(_: &mut T, _: NoMsg) -> Task<Self::Msg> {
+        Task::none()
+    }
     fn view(m: &mut T, ui: &mut Ui<'_, NoMsg>) {
         T::ui(m, ui);
     }
@@ -183,8 +191,9 @@ pub struct ViewProgramApp<T: ViewProgram>(pub std::marker::PhantomData<T>);
 impl<T: ViewProgram> Program for ViewProgramApp<T> {
     type Model = T::State;
     type Msg = T::Msg;
-    fn update(m: &mut T::State, msg: T::Msg) {
+    fn update(m: &mut T::State, msg: T::Msg) -> Task<Self::Msg> {
         T::event(m, msg);
+        Task::none()
     }
     fn view(m: &mut T::State, ui: &mut Ui<'_, T::Msg>) {
         T::view(m, ui);

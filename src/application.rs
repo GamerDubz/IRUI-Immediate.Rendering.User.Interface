@@ -33,29 +33,33 @@
 use std::marker::PhantomData;
 
 use crate::core::Size;
+use crate::effect::Task;
 use crate::ui::{App, Program, TestHarness, Ui};
 
 /// An app made of a state value and `update`/`view` functions. Created by
 /// [`application`]; it is its own [`Program`] and model.
-pub struct Application<S, M, U, V> {
+pub struct Application<S, M, U, V, R = ()> {
     state: S,
     update: U,
     view: V,
     title: String,
     size: Size,
-    _msg: PhantomData<fn(M)>,
+    _msg: PhantomData<fn(M) -> R>,
 }
 
 /// Creates an [`Application`] from a function that builds the initial state,
 /// an `update` function and a `view` function, like `iced::application`.
-pub fn application<S, M, U, V>(
+///
+/// `update` may return `()` or a [`Task`] for follow-up work, as in Iced.
+pub fn application<S, M, U, V, R>(
     boot: impl FnOnce() -> S,
     update: U,
     view: V,
-) -> Application<S, M, U, V>
+) -> Application<S, M, U, V, R>
 where
     M: Clone,
-    U: Fn(&mut S, M),
+    U: Fn(&mut S, M) -> R,
+    R: Into<Task<M>>,
     V: Fn(&S, &mut Ui<'_, M>),
 {
     Application {
@@ -68,10 +72,11 @@ where
     }
 }
 
-impl<S, M, U, V> Application<S, M, U, V>
+impl<S, M, U, V, R> Application<S, M, U, V, R>
 where
     M: Clone,
-    U: Fn(&mut S, M),
+    U: Fn(&mut S, M) -> R,
+    R: Into<Task<M>>,
     V: Fn(&S, &mut Ui<'_, M>),
 {
     /// Sets the window title.
@@ -121,16 +126,17 @@ where
     }
 }
 
-impl<S, M, U, V> Program for Application<S, M, U, V>
+impl<S, M, U, V, R> Program for Application<S, M, U, V, R>
 where
     M: Clone,
-    U: Fn(&mut S, M),
+    U: Fn(&mut S, M) -> R,
+    R: Into<Task<M>>,
     V: Fn(&S, &mut Ui<'_, M>),
 {
     type Model = Self;
     type Msg = M;
-    fn update(app: &mut Self, msg: M) {
-        (app.update)(&mut app.state, msg);
+    fn update(app: &mut Self, msg: M) -> Task<M> {
+        (app.update)(&mut app.state, msg).into()
     }
     fn view(app: &mut Self, ui: &mut Ui<'_, M>) {
         (app.view)(&app.state, ui);
