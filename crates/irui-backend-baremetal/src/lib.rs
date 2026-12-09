@@ -1,4 +1,12 @@
 //! # irui-backend-baremetal — IRUI Layer 4, fixed-buffer `no_std` bare-metal backend
+//!
+//! `no_std` (alloc only for the `IRUIBackend::poll_events` out-vec the
+//! caller lends). Every buffer is caller-owned: the framebuffer and the
+//! strip scratch are slices handed in at construction, the input queue is
+//! a const-generic ring array. Nothing here allocates after construction,
+//! and [`FixedSurface::ram_bytes`] / [`InputQueue::bytes`] report the exact
+//! static footprint so a target's RAM budget is checkable arithmetic.
+#![warn(missing_docs)]
 #![no_std]
 extern crate alloc;
 #[cfg(test)]
@@ -14,6 +22,11 @@ use irui_core::render::{CpuRenderer, DisplayItem};
 
 const MAX_RASTER_DIMENSION: u32 = 1 << 24;
 
+/// Caller-owned framebuffer plus strip scratch. Rendering paints through
+/// [`CpuRenderer::render_strips`] into scratch strips and copies into the
+/// framebuffer — every row for a full repaint, or only the rows
+/// intersecting the damage for [`render_damage`](FixedSurface::render_damage),
+/// leaving untouched framebuffer rows exactly as they were.
 pub struct FixedSurface<'a> {
     fb: &'a mut [u32],
     scratch: &'a mut [u32],
@@ -23,6 +36,9 @@ pub struct FixedSurface<'a> {
 }
 
 impl<'a> FixedSurface<'a> {
+    /// `fb` must hold exactly `w * h` ARGB pixels; `scratch` must hold a
+    /// nonzero whole number of rows. Dimensions must be in 1..=2²⁴.
+    /// Returns `None` otherwise.
     pub fn new(
         w: u32,
         h: u32,
@@ -46,15 +62,23 @@ impl<'a> FixedSurface<'a> {
             clear,
         })
     }
+    /// The framebuffer, row-major ARGB.
     pub fn framebuffer(&self) -> &[u32] {
         self.fb
     }
+    /// Exact static footprint: framebuffer bytes + scratch bytes + the
+    /// surface state itself. No heap is used at any point.
     pub fn ram_bytes(&self) -> usize {
         (self.fb.len() + self.scratch.len()) * size_of::<u32>() + size_of::<Self>()
     }
+    /// Paint the full scene.
     pub fn render(&mut self, items: &[DisplayItem], interner: &Interner) -> bool {
         self.paint_strips(items, interner, |_| true)
     }
+    /// Paint the scene but copy only rows intersecting a damage span
+    /// into the framebuffer. An empty damage list (or one whose rects
+    /// are all empty) copies nothing. Row spans are fractional: a rect
+    /// from y=2.25 to 4.75 damages rows 2, 3, and 4.
     pub fn render_damage(
         &mut self,
         items: &[DisplayItem],
@@ -97,6 +121,9 @@ impl<'a> FixedSurface<'a> {
     }
 }
 
+/// Bounded FIFO ring queue. [`push`](InputQueue::push) rejects the newest
+/// value when full (returning it to the caller) and counts the drop, so
+/// memory use is a compile-time constant and overflow is observable.
 pub struct InputQueue<T: Copy, const N: usize> {
     buf: [Option<T>; N],
     head: usize,
@@ -105,6 +132,7 @@ pub struct InputQueue<T: Copy, const N: usize> {
 }
 
 impl<T: Copy, const N: usize> InputQueue<T, N> {
+    /// An empty queue.
     pub const fn new() -> Self {
         Self {
             buf: [None; N],
@@ -113,24 +141,31 @@ impl<T: Copy, const N: usize> InputQueue<T, N> {
             dropped: 0,
         }
     }
+    /// Maximum number of queued values, `N`.
     pub const fn capacity(&self) -> usize {
         N
     }
+    /// Number of queued values.
     pub fn len(&self) -> usize {
         self.len
     }
+    /// Whether nothing is queued.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+    /// Whether the next push will be rejected.
     pub fn is_full(&self) -> bool {
         self.len == N
     }
+    /// Values rejected because the queue was full.
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
+    /// Static footprint of the whole queue state, array included.
     pub fn bytes(&self) -> usize {
         size_of::<Self>()
     }
+    /// Appends `value`, or returns it back if the queue is full.
     pub fn push(&mut self, value: T) -> Result<(), T> {
         if self.len == N {
             self.dropped += 1;
@@ -140,6 +175,7 @@ impl<T: Copy, const N: usize> InputQueue<T, N> {
         self.len += 1;
         Ok(())
     }
+    /// Removes and returns the oldest value.
     pub fn pop(&mut self) -> Option<T> {
         if self.len == 0 {
             return None;
@@ -157,27 +193,35 @@ impl<T: Copy, const N: usize> Default for InputQueue<T, N> {
     }
 }
 
+/// `IRUIBackend` device over a [`FixedSurface`] and a bounded input queue.
+/// `poll_events` appends the queued inputs in FIFO order; callers clear
+/// their out-vec per the usual backend convention.
 pub struct BareMetalDevice<'a, T: Copy, const N: usize> {
     surface: FixedSurface<'a>,
     queue: InputQueue<T, N>,
 }
 
 impl<'a, T: Copy, const N: usize> BareMetalDevice<'a, T, N> {
+    /// A device drawing to `surface` with an empty input queue.
     pub fn new(surface: FixedSurface<'a>) -> Self {
         Self {
             surface,
             queue: InputQueue::new(),
         }
     }
+    /// The surface this device draws to.
     pub fn surface(&self) -> &FixedSurface<'a> {
         &self.surface
     }
+    /// The pending input queue.
     pub fn queue(&self) -> &InputQueue<T, N> {
         &self.queue
     }
+    /// Queues an input event (from an interrupt or poll loop). Returns it back if the queue is full.
     pub fn push_input(&mut self, value: T) -> Result<(), T> {
         self.queue.push(value)
     }
+    /// Exact static footprint: surface slices and state plus queue state.
     pub fn ram_bytes(&self) -> usize {
         self.surface.ram_bytes() + self.queue.bytes()
     }

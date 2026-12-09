@@ -1,4 +1,6 @@
-//! Scene definition, draw-call batching, GPU device trait, and CPU rasterizer.
+//! Scene definition, draw-call batching (GPUI), a wgpu-ready GPU device trait,
+//! and the software CPU rasterizer (CPUI) that consumes the *same* scene.
+//! Damaged regions only are repainted; everything else keeps its pixels.
 
 use crate::core::*;
 use crate::geom::{ceilf, floorf};
@@ -7,30 +9,47 @@ use alloc::vec::Vec;
 #[cfg(feature = "std")]
 use std::io::Write;
 
+/// One run of text in the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextItem {
+    /// Top-left corner of the text's first line box.
     pub origin: Point,
+    /// The text, interned in the frame's [`Interner`].
     pub text: InternId,
+    /// Font size in logical pixels.
     pub size: f32,
+    /// Text colour.
     pub color: Color,
 }
 
+/// One paint operation in the backend-neutral scene, in paint order.
 #[derive(Debug, Clone)]
 pub enum DisplayItem {
+    /// A filled, optionally rounded and bordered rectangle.
     Rect {
+        /// Area to fill.
         rect: Rect,
+        /// Fill colour.
         color: Color,
+        /// Corner radius.
         radius: f32,
+        /// One-pixel border colour, if any.
         border: Option<Color>,
     },
+    /// A run of text.
     Text(TextItem),
+    /// An image loaded from a path, scaled to fill `rect`.
     Image {
+        /// Area the image covers.
         rect: Rect,
+        /// Image path, interned in the frame's [`Interner`].
         path: InternId,
+        /// Corner radius used to clip the image.
         radius: f32,
     },
 }
 impl DisplayItem {
+    /// Area the item may paint, for damage tests. Text uses a conservative box, since its width depends on the text system.
     pub fn bounds(&self) -> Rect {
         match self {
             Self::Rect { rect, .. } | Self::Image { rect, .. } => *rect,
@@ -195,21 +214,31 @@ fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem, stable: bool) -> InkM
     InkMetrics { rect: bounds, rows }
 }
 
+/// The material a [`Batch`] draws with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchKind {
+    /// Filled rectangles.
     Rect,
+    /// Text.
     Text,
+    /// Images.
     Image,
 }
 
+/// A run of consecutive scene items that share one material, so a GPU backend can draw them in one call.
 #[derive(Debug, Clone)]
 pub struct Batch {
+    /// Material of every item in the run.
     pub kind: BatchKind,
+    /// Material key: items with equal keys can share pipeline state.
     pub key: u64,
+    /// Index of the first item in the scene.
     pub start: usize,
+    /// One past the index of the last item.
     pub end: usize,
 }
 
+/// Group *consecutive* same-material items into `out` (reusing its capacity).
 #[inline]
 pub fn batch_into(items: &[DisplayItem], out: &mut Vec<Batch>) {
     out.clear();
@@ -237,18 +266,28 @@ pub fn batch_into(items: &[DisplayItem], out: &mut Vec<Batch>) {
     }
 }
 
+/// Group *consecutive* same-material items (painter's order is preserved, so
+/// overlapping correctness never depends on the batcher).
 pub fn batch(items: &[DisplayItem]) -> Vec<Batch> {
     let mut out = Vec::new();
     batch_into(items, &mut out);
     out
 }
 
+/// Remove geometry outside `viewport`, returning how many items were
+/// removed. Text is retained because ink can exceed estimated bounds.
+/// For owned scenes (exporters,
+/// bare-metal strips); the retained-scene pipeline must cull at build
+/// time instead, since batches and incremental ranges index into it.
 pub fn cull_to_viewport(items: &mut Vec<DisplayItem>, vp: Rect) -> usize {
     let before = items.len();
     items.retain(|it| matches!(it, DisplayItem::Text(_)) || !it.bounds().intersect(vp).is_empty());
     before - items.len()
 }
 
+/// Shift every item by `(dx, dy)` (rects and text origins). The XR
+/// evaluation's per-eye scene copies are built with this; painter's
+/// order is preserved.
 pub fn translate_items(items: &[DisplayItem], dx: f32, dy: f32) -> Vec<DisplayItem> {
     let mv = |r: &Rect| Rect::new(r.x + dx, r.y + dy, r.w, r.h);
     items
@@ -312,13 +351,19 @@ pub fn scale_items_into(items: &[DisplayItem], scale: f32, out: &mut Vec<Display
     }));
 }
 
+/// Anything that can turn the batched scene into pixels: wgpu/metal/gl backend
+/// in production, `NullGpu` in tests, `CpuRenderer` without any GPU at all.
 pub trait GpuDevice {
+    /// Draws the whole batched scene.
     fn draw(&mut self, batches: &[Batch], items: &[DisplayItem], interner: &Interner);
 }
 
+/// A [`GpuDevice`] that draws nothing and counts calls, for tests.
 #[derive(Default)]
 pub struct NullGpu {
+    /// Number of `draw` calls.
     pub draw_calls: u64,
+    /// Total batches passed to `draw`.
     pub batches_seen: u64,
 }
 impl GpuDevice for NullGpu {
@@ -328,15 +373,23 @@ impl GpuDevice for NullGpu {
     }
 }
 
+/// Pure-software rasterizer over a packed `0xAARRGGBB` framebuffer, with damage-scoped repaint. `B` is the pixel storage: an owned `Vec<u32>` or a borrowed slice.
 pub struct CpuRenderer<B = Vec<u32>> {
+    /// Pixels, row-major, `w * h` long.
     pub fb: B,
+    /// Width in pixels.
     pub w: u32,
+    /// Height in pixels.
     pub h: u32,
+    /// Colour damaged areas are cleared to before repainting.
     pub clear: Color,
+    /// Pixels written since creation, for measuring repaint cost.
     pub pixels_written: u64,
+    /// Scene items painted since creation.
     pub items_painted: u64,
 }
 impl CpuRenderer {
+    /// An owned framebuffer of `w` × `h` filled with `clear`.
     pub fn new(w: u32, h: u32, clear: Color) -> Self {
         Self {
             fb: vec![clear.to_argb(); (w * h) as usize],
@@ -347,6 +400,13 @@ impl CpuRenderer {
             items_painted: 0,
         }
     }
+    /// Render a fresh frame into a reusable, tightly packed ARGB strip.
+    ///
+    /// Scratch must hold an integral, nonzero number of rows of `w` pixels.
+    /// The callback receives the starting row and exactly the pixels for each
+    /// strip, including a shorter final strip. This uses the bitmap font and
+    /// paints the entire scene; it does not preserve a retained framebuffer.
+    /// Returns `false` for invalid dimensions or scratch, without emitting.
     pub fn render_strips(
         w: u32,
         h: u32,
@@ -387,6 +447,7 @@ impl CpuRenderer {
         }
         true
     }
+    /// Resizes the framebuffer, clearing it when the size changes.
     pub fn resize(&mut self, w: u32, h: u32) {
         if w != self.w || h != self.h {
             (self.w, self.h) = (w, h);
@@ -397,6 +458,9 @@ impl CpuRenderer {
 }
 
 impl<'a> CpuRenderer<&'a mut [u32]> {
+    /// Borrow a tightly packed ARGB buffer without allocating or clearing it.
+    /// The first frame must cover the whole surface unless the caller already
+    /// holds its prior pixels. A fixed surface cannot be resized.
     pub fn from_pixels(w: u32, h: u32, clear: Color, fb: &'a mut [u32]) -> Option<Self> {
         if w > i32::MAX as u32 || h > i32::MAX as u32 || fb.len() != w.checked_mul(h)? as usize {
             return None;
@@ -422,6 +486,7 @@ fn strip_row<const STRIP: bool>(row: usize, first: u32) -> usize {
 }
 
 impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
+    /// The colour at `(x, y)`. Panics if out of bounds.
     pub fn pixel(&self, x: u32, y: u32) -> Color {
         Color::from_argb(self.fb.as_ref()[(y * self.w + x) as usize])
     }
@@ -487,9 +552,11 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         }
     }
 
+    /// Repaint only damaged rects: clear each to `clear`, redraw clipped items.
     pub fn render(&mut self, items: &[DisplayItem], inr: &Interner, damage: &Damage) {
         self.render_with_sys(items, inr, damage, None);
     }
+    /// Like [`render`](Self::render), drawing text with `sys` when given instead of the built-in bitmap font.
     pub fn render_with_sys(
         &mut self,
         items: &[DisplayItem],
@@ -709,6 +776,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         }
     }
 
+    /// Export to a caller-selected local path using the process's filesystem permissions.
     #[cfg(feature = "std")]
     pub fn write_ppm(&self, path: &str) -> std::io::Result<()> {
         let mut f = std::fs::File::create(path)?;
@@ -726,6 +794,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
     }
 }
 
+/// Rows of the built-in 5×7 font for `ch` (bit 4 = leftmost pixel), if ASCII.
 pub fn glyph_rows(ch: char) -> Option<&'static [u8; 7]> {
     (' '..='~')
         .contains(&ch)

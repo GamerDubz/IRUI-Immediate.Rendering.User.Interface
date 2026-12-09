@@ -2,7 +2,10 @@
 //!
 //! Platform-neutral [`Projector`] diffs arena snapshots onto a [`NativeHost`]
 //! (Win32, AppKit, GTK4, or UIKit).
-
+//! AppKit host (feature `appkit`), the GTK4 host (feature `gtk`), and the
+//! UIKit host (feature `uikit`) project controls and expose native events
+//! for the application to consume.
+#![warn(missing_docs)]
 #![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
 
 use irui_core::core::{FastMap, NodeId, Rect};
@@ -14,7 +17,9 @@ pub(crate) const MAX_PENDING: usize = 64;
 
 /// A native widget surface the projector can mutate for changed nodes only.
 pub trait NativeHost {
+    /// Creates or updates the native control for `node`.
     fn upsert(&mut self, node: &NodeSnapshot);
+    /// Destroys the native control for `id`.
     fn remove(&mut self, id: NodeId);
 }
 
@@ -25,19 +30,24 @@ pub struct Projector<H: NativeHost> {
 }
 
 impl<H: NativeHost> Projector<H> {
+    /// A projector with no nodes yet.
     pub fn new(host: H, _viewport: (f32, f32)) -> Self {
         Self {
             host,
             state: BTreeMap::new(),
         }
     }
+    /// The native host, for draining events or host-specific calls.
     pub fn host(&mut self) -> &mut H {
         &mut self.host
     }
+    /// The snapshot last applied to the host, by node.
     pub fn state(&self) -> &BTreeMap<NodeId, NodeSnapshot> {
         &self.state
     }
 
+    /// Project a new arena snapshot onto the host. Native controls repaint
+    /// themselves, so there is no need to build a damage list.
     pub fn apply_snapshot(&mut self, snapshot: &[NodeSnapshot]) {
         let cur: BTreeMap<_, _> = snapshot.iter().map(|n| (n.id, n)).collect();
         let rem: Vec<_> = self

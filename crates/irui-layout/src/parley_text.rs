@@ -1,14 +1,21 @@
-//! Parley text layout backend (feature `parley-text`).
+//! Parley text layout backend (feature `parley-text`): Fontique font
+//! discovery/fallback + HarfRust shaping via parley's `LayoutContext`.
+//! Measurement (incl. wrapped via `break_all_lines`) — glyph rasterization
+//! still goes through the bitmap atlas or cosmic-text/swash (`glyph()`
+//! returns `None`), so pair with `shaped-text` when rendered glyphs must
+//! match shaped advances exactly.
 
 use irui_core::core::{Size, TextSystem};
 use parley::{FontContext, LayoutContext, StyleProperty};
 use std::sync::Mutex;
 
+/// Text system backed by Parley (Fontique fonts, HarfRust shaping, Skrifa outlines).
 pub struct ParleyTextSystem {
     inner: Mutex<(FontContext, LayoutContext<u32>)>,
 }
 
 impl ParleyTextSystem {
+    /// Loads the system font collection. Slow; create once and share.
     pub fn new() -> Self {
         Self {
             inner: Mutex::new((FontContext::new(), LayoutContext::<u32>::new())),

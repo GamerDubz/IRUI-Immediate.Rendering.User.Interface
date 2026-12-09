@@ -1,4 +1,16 @@
-//! UIKit native host (feature `uikit`, iOS/tvOS targets only).
+//! UIKit native host (feature `uikit`, iOS/tvOS targets only): maps arena
+//! snapshots onto live UIKit controls — changed properties only (the
+//! projector diffs; this host just applies), mirroring
+//! the AppKit host's contract. After a runloop turn,
+//! drain button/switch activations for `FrameInput::access_click`, text
+//! edits, and slider values to the app model, and mirror
+//! [`UIKitHost::focused_node`] into app focus. UIKit coordinates are
+//! top-left origin, so no y-flip is needed (unlike AppKit).
+//!
+//! Differences from the desktop hosts: Checkbox projects to `UISwitch`,
+//! text edits drain per keystroke (`editingChanged`) rather than on
+//! commit, and there is no menu-bar surface to project menus onto.
+//! CI type-checks this module for iOS (`cargo check --target aarch64-apple-ios`).
 
 use crate::{relative_rect, ControlEvents, NativeHost};
 use irui_core::core::{FastMap, NodeId};
@@ -73,6 +85,7 @@ pub struct UIKitHost {
 }
 
 impl UIKitHost {
+    /// Creates a key window with a root view of `width` × `height` (the title is unused on iOS). Call on the main thread.
     pub fn new(_title: &str, width: u32, height: u32) -> Self {
         let mtm = MainThreadMarker::new().expect("UIKit host must be created on the main thread");
         let frame = NSRect::new(
@@ -97,21 +110,28 @@ impl UIKitHost {
         }
     }
 
+    /// The native view projected for `id`, if any.
     pub fn view_of(&self, id: NodeId) -> Option<&Retained<UIView>> {
         self.map.get(&id)
     }
+    /// Report this host's first-responder control. Call after a native
+    /// focus change and pass the result to the app's `set_focus_by_id`.
     pub fn focused_node(&self) -> Option<NodeId> {
         self.map
             .iter()
             .find_map(|(&id, v)| v.isFirstResponder().then_some(id))
     }
+    /// Take the oldest pending button/switch activation after a runloop turn.
     pub fn next_button_click(&mut self) -> Option<NodeId> {
         self.state(|s| s.next_click())
     }
+    /// Drain the latest text for one bound UITextField. Changes coalesce
+    /// per control until drained, like the desktop hosts.
     pub fn next_text_edit(&mut self) -> Option<(NodeId, String)> {
         let id = self.state(|s| s.next_edit())?;
         Some((id, field_text(&as_ctrl::<UITextField>(self.map.get(&id)?))))
     }
+    /// Drain the latest native value (0..1) for one changed UISlider.
     pub fn next_slider_value(&mut self) -> Option<(NodeId, f64)> {
         let id = self.state(|s| s.next_slider())?;
         Some((
@@ -120,6 +140,10 @@ impl UIKitHost {
         ))
     }
 
+    /// Bind a UITextField to its raw app value, not its snapshot display
+    /// text. Call after the first snapshot and again when the app changes
+    /// the value. Echoing the current value leaves caret and selection
+    /// alone; a different value replaces the contents.
     pub fn set_text_input_value(&mut self, id: NodeId, value: &str) -> Result<(), String> {
         let view = self.map.get(&id).ok_or("unknown node")?;
         let key = key_of(view);
