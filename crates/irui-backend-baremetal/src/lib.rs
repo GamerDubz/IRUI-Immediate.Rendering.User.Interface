@@ -1,10 +1,30 @@
 //! # irui-backend-baremetal — IRUI Layer 4, fixed-buffer `no_std` bare-metal backend
+//!
+//! Runs IRUI on microcontrollers with no operating system and no
+//! framebuffer:
+//!
+//! - [`screen::Screen`] is the frame loop: an immediate-mode [`screen::Ui`]
+//!   builder (columns, rows, labels, buttons, checkboxes, sliders, progress
+//!   bars), touch and button-focus input, layout, and damage tracking. An
+//!   unchanged frame does no layout and sends no pixels.
+//! - [`stream::StreamSurface`] renders only the damaged pixels, a strip of
+//!   rows at a time, into a caller-owned scratch buffer and hands each strip
+//!   to a [`stream::StripSink`] such as a SPI display. With the
+//!   `embedded-graphics` feature, [`stream::DrawTargetSink`] drives any
+//!   `embedded-graphics` display driver.
+//! - [`FixedSurface`] keeps a full caller-owned framebuffer instead, for
+//!   chips with the RAM for one.
+//!
+//! The `embedded/` directory of the repository has a complete STM32F411 +
+//! ST7789 demo, a desktop simulator and a QEMU Cortex-M4 run.
 #![no_std]
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
 pub mod eval_scanline;
+pub mod screen;
+pub mod stream;
 
 use alloc::vec::Vec;
 use core::convert::Infallible;

@@ -6,6 +6,21 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Added
 
+- Bare-metal frame loop (`irui_backend_baremetal::screen`): a `no_std`
+  immediate-mode builder with touch and button-focus input, layout and
+  damage tracking, and framebuffer-free strip streaming
+  (`irui_backend_baremetal::stream`) to any display, including
+  `embedded-graphics` drivers.
+- Embedded demo in `embedded/`: STM32F411 + ST7789 firmware, a desktop
+  simulator, and a QEMU Cortex-M4 run that CI checks against the simulator.
+- `CpuRenderer::render_strips_in` renders strips for one pixel rectangle.
+
+### Fixed
+
+- Column layout measured children with the container's height as their
+  available width, so long labels in padded columns wrapped too early and
+  overflowed their container.
+
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
 
