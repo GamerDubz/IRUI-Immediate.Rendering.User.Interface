@@ -6,8 +6,9 @@
 //! protocol, so an MCP client can click, type, read the accessibility tree and
 //! take screenshots of any IRUI app.
 //!
-//! The winit runners (`run_windowed`, `run_windowed_cpu`) start the endpoint
-//! on their own when the variable is set and the `automation` feature is on.
+//! The winit runners (`run_windowed`, `run_windowed_cpu`) and the native
+//! Win32 host (`irui::run_native`) start the endpoint on their own when the
+//! variable is set and the `automation` feature is on.
 //! Other hosts create an [`Automation`] and call [`Automation::poll_with`]
 //! from their event loop, passing a closure that renders one frame.
 //!

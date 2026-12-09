@@ -703,6 +703,23 @@ pub fn enable_dpi_awareness() {
     });
 }
 
+/// A thread-safe callback that wakes `root`'s message loop.
+fn waker(root: HWND) -> impl Fn() + Copy + Send + Sync + 'static {
+    let root = root.0 as isize;
+    move || {
+        // SAFETY: PostMessageW only queues integers; a destroyed window
+        // makes it fail harmlessly.
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(root as *mut core::ffi::c_void)),
+                WM_IRUI_WAKE,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+    }
+}
+
 /// An IRUI [`App`] running in a native Win32 window: the [`Projector`]
 /// mirrors each frame onto Win32 controls and the message loop turns control
 /// events back into frames.
@@ -715,6 +732,9 @@ pub struct Win32App<P: Program> {
     /// The running app; its model and stats are public.
     pub app: App<P>,
     projector: Projector<Win32Host>,
+    /// Loopback endpoint for tests and AI agents (`IRUI_AUTOMATION=1`).
+    #[cfg(feature = "automation")]
+    automation: Option<irui_frontends::automation::Automation>,
 }
 
 impl<P: Program> Win32App<P> {
@@ -726,23 +746,20 @@ impl<P: Program> Win32App<P> {
         // SAFETY: the host owns `root`.
         host.set_dpi(unsafe { GetDpiForWindow(host.root) });
         host.set_client_size(size);
-        let root = host.root.0 as isize;
-        let wake = move || {
-            // SAFETY: PostMessageW only queues integers; a destroyed window
-            // makes it fail harmlessly.
-            let _ = unsafe {
-                PostMessageW(
-                    Some(HWND(root as *mut core::ffi::c_void)),
-                    WM_IRUI_WAKE,
-                    WPARAM(0),
-                    LPARAM(0),
-                )
-            };
-        };
+        let wake = waker(host.root);
         irui_core::core::register_wakeup(wake);
         let mut me = Self {
             app: App::new(model, size),
             projector: Projector::new(host, (size.w, size.h)),
+            #[cfg(feature = "automation")]
+            automation: match irui_frontends::automation::Automation::from_env(wake) {
+                Some(Ok(a)) => Some(a),
+                Some(Err(e)) => {
+                    eprintln!("irui automation: {e}");
+                    None
+                }
+                None => None,
+            },
         };
         me.app.set_waker(wake);
         me.sync_size();
@@ -753,6 +770,23 @@ impl<P: Program> Win32App<P> {
             Some(())
         });
         Ok(me)
+    }
+
+    /// Start the loopback automation endpoint on `addr` (for example
+    /// `"127.0.0.1:0"`) and return the bound address. [`Win32App::new`]
+    /// already starts it when `IRUI_AUTOMATION` is set; this is for hosts and
+    /// tests that choose the address themselves. Requests are answered on
+    /// the UI thread inside [`Win32App::pump`].
+    #[cfg(feature = "automation")]
+    pub fn enable_automation(
+        &mut self,
+        addr: impl std::net::ToSocketAddrs,
+    ) -> std::io::Result<std::net::SocketAddr> {
+        let wake = waker(self.projector.host().root);
+        let auto = irui_frontends::automation::Automation::bind(addr, wake)?;
+        let bound = auto.local_addr();
+        self.automation = Some(auto);
+        Ok(bound)
     }
 
     /// The projected native host.
@@ -824,6 +858,13 @@ impl<P: Program> Win32App<P> {
             .wake_deadline()
             .is_some_and(|t| t <= Instant::now());
         let mut painted = resized;
+        #[cfg(feature = "automation")]
+        if let Some(auto) = &self.automation {
+            // Agents' clicks and keys render here, so the window shows them.
+            painted |= auto.poll_with(&mut self.app, |app, input| {
+                app.frame(input);
+            }) > 0;
+        }
         if inputs.is_empty() && (resized || woke || due) {
             painted |= !self.app.frame(&FrameInput::default()).skipped;
         }
@@ -1162,6 +1203,50 @@ mod tests {
         unsafe { send(w.host().root, WM_CLOSE, 0, 0) };
         assert!(!w.pump(false));
         assert!(unsafe { IsWindow(Some(w.host().root)) }.as_bool());
+    }
+
+    #[cfg(feature = "automation")]
+    #[test]
+    fn automation_endpoint_drives_the_native_window() {
+        use std::io::{BufRead, BufReader, Write};
+        struct Count;
+        impl Program for Count {
+            type Model = i32;
+            type Msg = ();
+            fn update(_: &mut i32, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view(n: &mut i32, ui: &mut Ui<'_, ()>) {
+                ui.label(&format!("Count {n}"));
+                if ui.button("Add") {
+                    *n += 1;
+                }
+            }
+        }
+        let mut w = Win32App::<Count>::new(0, "auto", Size::new(240.0, 120.0)).unwrap();
+        let addr = w.enable_automation("127.0.0.1:0").unwrap();
+        let client = std::thread::spawn(move || {
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            s.write_all(b"{\"cmd\":\"click\",\"label\":\"Add\",\"id\":1}\n")
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            line
+        });
+        let start = Instant::now();
+        while !client.is_finished() && start.elapsed() < std::time::Duration::from_secs(10) {
+            assert!(w.pump(false));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let reply = client.join().unwrap();
+        assert!(reply.contains("\"ok\":true"), "{reply}");
+        assert_eq!(w.app.model, 1);
+        // The window shows what the agent did.
+        w.pump(false);
+        let snap = w.app.arena_snapshot();
+        let label = snap.iter().find(|n| n.kind == Kind::Label).unwrap();
+        let lh = w.host().hwnd_of(label.id).unwrap();
+        assert_eq!(read_edit(lh).unwrap_or_default(), "Count 1");
     }
 
     #[test]

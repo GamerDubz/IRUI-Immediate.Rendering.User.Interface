@@ -6,6 +6,10 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Added
 
+- The native Win32 host (`irui::run_native`) starts the automation endpoint
+  when `IRUI_AUTOMATION` is set and the `automation` feature is on, so
+  `irui mcp --attach` can drive native-control apps too.
+  `Win32App::enable_automation` binds it to a chosen address.
 - Side effects in the Elm-style app model: `Program::update` returns a
   `Task` (`none`, `done`, `after`, `perform` for futures,
   `spawn_blocking` for blocking work, `batch`, `map`, `abortable`), and the new

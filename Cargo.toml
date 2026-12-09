@@ -71,7 +71,7 @@ mcp = ["dep:serde_json", "dep:png", "automation"]
 png-output = ["mcp"]
 # Loopback endpoint (IRUI_AUTOMATION=1) that lets tests and AI agents click,
 # type, read the accessibility tree and take screenshots of a running app.
-automation = ["irui-frontends/automation"]
+automation = ["irui-frontends/automation", "irui-backend-os?/automation"]
 # Rasterize small SVG icon assets outside the rendering loop.
 svg-icons = ["dep:resvg"]
 # OS clipboard via arboard (Ctrl+V paste in the winit runner).
