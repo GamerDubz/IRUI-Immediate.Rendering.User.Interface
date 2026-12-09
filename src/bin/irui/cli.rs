@@ -10,6 +10,7 @@ const USAGE: &str = "usage: irui <command>
   version [--json]            Print the IRUI version
   features [--json]           List the compiled features
   inspect [--json]            Inspect the built-in counter scene without writing a file
+  inspect --trace <trace.json> Replay a trace; print its accessibility tree without rendering
   render [--json] [--] [path]  Write the counter scene (default: irui.ppm)
   replay <trace.json> <new-image> Replay the built-in counter; print its accessibility tree as JSON
   mcp                         Run the read-only MCP server over stdio
@@ -80,15 +81,15 @@ fn dispatch(args: &[OsString]) -> Result<(), (u8, String)> {
                 output(demo::features())
             }
         }
-        "inspect" => {
-            let json = json_option(args).map_err(usage_error)?;
-            let app = demo::demo_app();
-            if json {
-                output(demo::inspect_json(&app))
-            } else {
-                output(demo::scene_texts(&app))
-            }
-        }
+        "inspect" => match args {
+            [] => output(demo::scene_texts(&demo::demo_app())),
+            [flag] if flag == "--json" => output(demo::inspect_json(&demo::demo_app())),
+            [flag, path] if flag == "--trace" => output(replay::inspect_file(path)?),
+            _ => Err((
+                2,
+                "expected inspect [--json] or inspect --trace <trace.json>".into(),
+            )),
+        },
         "render" => {
             let (json, path) = render_options(args).map_err(usage_error)?;
             let app = demo::rendered_demo_app();
