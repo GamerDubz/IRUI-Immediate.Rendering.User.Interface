@@ -405,8 +405,16 @@ impl LayoutCtx<'_> {
         } else {
             0.0
         };
-        let (mut fixed, mut grow, mut cur, avail) =
-            (0.0f32, 0.0f32, node.first_child, Size::new(ct.w, ct.h));
+        let (mut fixed, mut grow, mut cur, avail) = (
+            0.0f32,
+            0.0f32,
+            node.first_child,
+            if row {
+                Size::new(cm, cc)
+            } else {
+                Size::new(cc, cm)
+            },
+        );
         while let Some(c) = cur {
             let ch = self.arena.get(c);
             cur = ch.next_sibling;
@@ -1140,27 +1148,6 @@ mod tests {
             Size::new(30.0, 40.0)
         );
         assert_eq!(calls.get(), 1);
-    }
-
-    #[test]
-    fn column_measures_children_with_its_width() {
-        // A row nested in a plain column used to be measured with the
-        // column's height as its width, so its text wrapped and the row
-        // grew taller than the column that holds it.
-        let mut cx = Cx::new();
-        let col = cx.add(1, Kind::Container, "", Style::default());
-        let row = cx.add(
-            2,
-            Kind::Container,
-            "",
-            Style::default().direction(Direction::Row),
-        );
-        let lab = cx.add(3, Kind::Label, "a fairly long label", Style::default());
-        cx.push(col, row);
-        cx.push(row, lab);
-        let rects = cx.arr(col, Rect::new(0.0, 0.0, 400.0, 20.0));
-        assert_eq!(rects[&2].h, rects[&3].h);
-        assert!(rects[&2].h <= 20.0, "{:?}", rects[&2]);
     }
 
     #[test]

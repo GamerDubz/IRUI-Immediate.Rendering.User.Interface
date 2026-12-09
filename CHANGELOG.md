@@ -33,12 +33,6 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   items for containers holding a hovered button, so hover highlights never
   appeared. `Ui::reactive` and `Ui::memo` skip the view work instead.
 
-### Fixed
-
-- A column measured its children with its height as their width. A row inside a
-  plain column (for example inside `ui.scope` or `ui.memo`) wrapped its text and
-  overlapped the rows below it.
-
 ## [0.1.1] — 2026-12-09
 
 ### Fixed
