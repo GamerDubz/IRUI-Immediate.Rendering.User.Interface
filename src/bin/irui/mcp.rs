@@ -1,12 +1,20 @@
-//! Bounded MCP stdio adapter for the built-in headless demo, not a remote
-//! control surface for arbitrary local apps. Stdout is JSON-RPC only.
+//! Bounded MCP stdio adapter. Stdout is JSON-RPC only.
+//!
+//! The `irui_*` app tools (tree, click, type, key, scroll, focus, screenshot,
+//! stats) drive the built-in headless counter until `irui_attach` (or
+//! `irui mcp --attach ADDR`) connects to a running app started with
+//! `IRUI_AUTOMATION=1`; then they drive that app over its loopback endpoint.
 
 use super::cli::{
-    demo_app, features, features_json, inspect_json, scene_texts, version, version_json,
+    demo_app, features, features_json, inspect_json, scene_texts, version, version_json, CounterApp,
 };
 use super::replay;
+use irui::automation;
+use irui::App;
 use serde_json::{json, Map, Value};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::time::Duration;
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const BATCH_PROTOCOL: &str = "2025-03-26";
@@ -20,19 +28,190 @@ enum Phase {
     Ready,
 }
 
+/// A running app reached over its automation endpoint.
+struct Remote {
+    addr: SocketAddr,
+    reader: BufReader<TcpStream>,
+    writer: TcpStream,
+}
+
+impl Remote {
+    fn connect(addr: &str) -> Result<Self, String> {
+        let addrs: Vec<SocketAddr> = addr
+            .to_socket_addrs()
+            .map_err(|e| format!("cannot resolve {addr:?}: {e}"))?
+            .filter(|a| a.ip().is_loopback())
+            .collect();
+        let stream = TcpStream::connect_timeout(
+            addrs
+                .first()
+                .ok_or("irui_attach only connects to loopback addresses, e.g. 127.0.0.1:PORT")?,
+            Duration::from_secs(5),
+        )
+        .map_err(|e| format!("cannot connect to {addr}: {e}"))?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .map_err(|e| e.to_string())?;
+        let addr = stream.peer_addr().map_err(|e| e.to_string())?;
+        let writer = stream.try_clone().map_err(|e| e.to_string())?;
+        Ok(Self {
+            addr,
+            reader: BufReader::new(stream),
+            writer,
+        })
+    }
+    fn request(&mut self, req: &Value) -> Result<Value, String> {
+        let mut line = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+        line.push(b'\n');
+        self.writer
+            .write_all(&line)
+            .map_err(|e| format!("app connection lost: {e}"))?;
+        let mut buf = String::new();
+        match self.reader.read_line(&mut buf) {
+            Ok(0) => Err("the app closed the automation connection".into()),
+            Ok(_) => serde_json::from_str(&buf).map_err(|e| format!("bad reply from app: {e}")),
+            Err(e) => Err(format!("app did not answer: {e}")),
+        }
+    }
+}
+
 struct Server {
     phase: Phase,
     protocol: &'static str,
     demo: Option<(String, String, Value)>,
+    remote: Option<Remote>,
+    local: Option<App<CounterApp>>,
 }
 
 impl Server {
-    fn new() -> Self {
+    fn new(remote: Option<Remote>) -> Self {
         Self {
             phase: Phase::New,
             protocol: PROTOCOLS[0],
             demo: None,
+            remote,
+            local: None,
         }
+    }
+
+    /// Send one automation request to the attached app, or to the built-in demo.
+    fn automation(&mut self, req: Value) -> Result<Value, String> {
+        let reply = match &mut self.remote {
+            Some(r) => r.request(&req)?,
+            None => {
+                let app = self.local.get_or_insert_with(|| demo_app(false));
+                automation::handle_request(app, &req, &mut |a, i| {
+                    a.frame(i);
+                })
+            }
+        };
+        if reply["ok"] == true {
+            Ok(reply)
+        } else {
+            Err(reply["error"]
+                .as_str()
+                .unwrap_or("request failed")
+                .to_owned())
+        }
+    }
+
+    fn target_name(&self) -> String {
+        match &self.remote {
+            Some(r) => format!("app at {}", r.addr),
+            None => "built-in demo (not attached)".into(),
+        }
+    }
+
+    fn app_tool(
+        &mut self,
+        name: &str,
+        args: &Map<String, Value>,
+        structured: bool,
+    ) -> Option<Value> {
+        let cmd = match name {
+            "irui_attach" => {
+                let Some(addr) = args.get("address").and_then(Value::as_str) else {
+                    return Some(tool_error("Provide an address such as \"127.0.0.1:47000\""));
+                };
+                return Some(match Remote::connect(addr) {
+                    Ok(r) => {
+                        self.remote = Some(r);
+                        match self.automation(json!({"cmd": "info"})) {
+                            Ok(info) => tool_result(
+                                format!(
+                                    "Attached to {}: {} {}",
+                                    self.target_name(),
+                                    info["toolkit"].as_str().unwrap_or("?"),
+                                    info["version"].as_str().unwrap_or("?")
+                                ),
+                                structured.then_some(info),
+                            ),
+                            Err(e) => {
+                                self.remote = None;
+                                tool_error(&e)
+                            }
+                        }
+                    }
+                    Err(e) => tool_error(&e),
+                });
+            }
+            "irui_detach" => {
+                self.remote = None;
+                return Some(tool_result(
+                    "Detached; tools now drive the built-in demo.",
+                    None,
+                ));
+            }
+            "irui_tree" => "tree",
+            "irui_stats" => "stats",
+            "irui_screenshot" => "screenshot",
+            "irui_click" => "click",
+            "irui_type" => "type",
+            "irui_key" => "key",
+            "irui_scroll" => "scroll",
+            "irui_focus" => "focus",
+            _ => return None,
+        };
+        let mut req = args.clone();
+        req.insert("cmd".into(), json!(cmd));
+        let reply = match self.automation(Value::Object(req)) {
+            Ok(r) => r,
+            Err(e) => return Some(tool_error(&e)),
+        };
+        Some(match cmd {
+            "screenshot" => match screenshot_png(&reply) {
+                Ok(png) => {
+                    let mut r = json!({"content": [
+                        {"type": "image", "data": automation::base64_encode(&png), "mimeType": "image/png"},
+                        {"type": "text", "text": format!("{}x{} screenshot of the {}", reply["width"], reply["height"], self.target_name())}
+                    ], "isError": false});
+                    if structured {
+                        r["structuredContent"] =
+                            json!({"width": reply["width"], "height": reply["height"]});
+                    }
+                    r
+                }
+                Err(e) => tool_error(&e),
+            },
+            "stats" => tool_result(reply.to_string(), structured.then_some(reply)),
+            "tree" => tool_result(tree_text(&reply["nodes"]), structured.then_some(reply)),
+            _ => {
+                // Return the tree after every action so the agent sees the result.
+                let tree = match self.automation(json!({"cmd": "tree"})) {
+                    Ok(t) => t,
+                    Err(e) => return Some(tool_error(&e)),
+                };
+                let text = format!(
+                    "{cmd} done ({} frames)\n{}",
+                    reply["frames"],
+                    tree_text(&tree["nodes"])
+                );
+                tool_result(
+                    text,
+                    structured.then(|| json!({"frames": reply["frames"], "nodes": tree["nodes"]})),
+                )
+            }
+        })
     }
 
     fn handle(&mut self, bytes: &[u8]) -> Option<Value> {
@@ -147,6 +326,10 @@ impl Server {
                 Err((_, m)) => tool_error(&m),
             });
         }
+        let empty = Map::new();
+        if let Some(r) = self.app_tool(name, args.unwrap_or(&empty), structured) {
+            return Ok(r);
+        }
         if args.is_some_and(|a| !a.is_empty()) {
             return Err("This tool takes no arguments");
         }
@@ -181,6 +364,71 @@ fn tool_error(msg: &str) -> Value {
 }
 fn rpc_error(id: &Value, code: i32, msg: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}})
+}
+
+/// One line per node: indentation, id, role, label, rect and state.
+fn tree_text(nodes: &Value) -> String {
+    let nodes = nodes.as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut out = String::new();
+    for n in nodes {
+        let (mut depth, mut parent) = (0, n["parent"].as_str());
+        while let Some(p) = parent {
+            depth += 1;
+            parent = nodes
+                .iter()
+                .find(|m| m["id"] == p)
+                .and_then(|m| m["parent"].as_str());
+            if depth > 64 {
+                break;
+            }
+        }
+        let r = &n["rect"];
+        out.push_str(&format!(
+            "{}[{}] {} {} @({},{} {}x{})",
+            "  ".repeat(depth),
+            n["id"].as_str().unwrap_or("?"),
+            n["role"].as_str().unwrap_or("?"),
+            n["label"],
+            r[0],
+            r[1],
+            r[2],
+            r[3]
+        ));
+        for flag in ["focused", "disabled"] {
+            if n[flag] == true {
+                out.push_str(&format!(" [{flag}]"));
+            }
+        }
+        out.push('\n');
+    }
+    if out.is_empty() {
+        out.push_str("(empty tree)\n");
+    }
+    out
+}
+
+fn screenshot_png(reply: &Value) -> Result<Vec<u8>, String> {
+    let (Some(w), Some(h)) = (reply["width"].as_u64(), reply["height"].as_u64()) else {
+        return Err("screenshot reply has no size".into());
+    };
+    let rgb = reply["rgb"]
+        .as_str()
+        .and_then(automation::base64_decode)
+        .ok_or("screenshot reply has no pixels")?;
+    let (w, h) = (
+        u32::try_from(w).map_err(|e| e.to_string())?,
+        u32::try_from(h).map_err(|e| e.to_string())?,
+    );
+    if w == 0 || h == 0 || rgb.len() as u64 != u64::from(w) * u64::from(h) * 3 {
+        return Err("screenshot reply has the wrong number of pixels".into());
+    }
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w, h);
+    enc.set_color(png::ColorType::Rgb);
+    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(&rgb).map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 fn tools() -> Value {
@@ -221,6 +469,48 @@ fn tools() -> Value {
         },
         "annotations": {"readOnlyHint": true, "openWorldHint": false}
     }));
+    let target = json!({
+        "node": {"type": "string", "description": "Node id from irui_tree"},
+        "label": {"type": "string", "description": "Exact accessible label, e.g. a button's text"},
+        "role": {"enum": ["button", "slider", "textInput", "progressBar", "text", "generic"]},
+        "x": {"type": "number", "minimum": 0, "description": "Viewport x in pixels"},
+        "y": {"type": "number", "minimum": 0, "description": "Viewport y in pixels"}
+    });
+    let with = |extra: Value, required: &[&str]| {
+        let mut props = target.as_object().cloned().unwrap_or_default();
+        if let Value::Object(e) = extra {
+            props.extend(e);
+        }
+        json!({"type": "object", "additionalProperties": false, "properties": props, "required": required})
+    };
+    let app_tools = [
+        ("irui_attach", "Attach to a running IRUI app started with IRUI_AUTOMATION=1 (it prints its loopback address). Until then, app tools drive a built-in demo counter.",
+         json!({"type": "object", "additionalProperties": false, "required": ["address"], "properties": {"address": {"type": "string", "description": "Loopback address, e.g. 127.0.0.1:47000"}}}), false),
+        ("irui_detach", "Detach from the running app; app tools go back to the built-in demo.",
+         json!({"type": "object", "additionalProperties": false}), false),
+        ("irui_tree", "Read the app's accessibility tree: node ids, roles, labels, rects, focus and disabled state.",
+         json!({"type": "object", "additionalProperties": false}), true),
+        ("irui_stats", "Read the app's frame counters (frames, skipped frames, paint-skipped frames).",
+         json!({"type": "object", "additionalProperties": false}), true),
+        ("irui_screenshot", "Take a PNG screenshot of the app's current scene.",
+         json!({"type": "object", "additionalProperties": false}), true),
+        ("irui_click", "Click a node (by node id or label) or a point. Returns the updated tree.",
+         with(json!({}), &[]), false),
+        ("irui_focus", "Move keyboard focus to a node (by node id or label). Returns the updated tree.",
+         with(json!({}), &[]), false),
+        ("irui_scroll", "Scroll by dy pixels (positive scrolls down) at a node or point. Returns the updated tree.",
+         with(json!({"dy": {"type": "number"}}), &["dy"]), false),
+        ("irui_type", "Type text into the focused text input. Returns the updated tree.",
+         json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 4096}}}), false),
+        ("irui_key", "Press a key in the app. Returns the updated tree.",
+         json!({"type": "object", "additionalProperties": false, "required": ["key"], "properties": {"key": {"enum": ["Tab", "BackTab", "Enter", "Space", "Left", "Right", "Home", "End", "Delete", "Backspace", "PageUp", "PageDown"]}}}), false),
+    ];
+    for (n, d, schema, read_only) in app_tools {
+        list.push(json!({
+            "name": n, "description": d, "inputSchema": schema,
+            "annotations": {"readOnlyHint": read_only, "openWorldHint": false}
+        }));
+    }
     json!({"tools": list})
 }
 
@@ -250,9 +540,13 @@ fn read_frame(input: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<Optio
     }
 }
 
-pub(crate) fn serve() -> io::Result<()> {
+pub(crate) fn serve(attach: Option<&str>) -> io::Result<()> {
+    let remote = attach
+        .map(Remote::connect)
+        .transpose()
+        .map_err(io::Error::other)?;
     let (mut server, mut stdin, mut stdout, mut frame) = (
-        Server::new(),
+        Server::new(remote),
         io::stdin().lock(),
         io::BufWriter::new(io::stdout().lock()),
         Vec::new(),

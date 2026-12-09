@@ -3,6 +3,7 @@
 
 use irui_backend_os::{windows_host::Win32Host, Projector};
 use irui_core::{core::Size, tree::Kind};
+use irui_frontends::effect::Task;
 use irui_frontends::ui::{FrameInput, Program, TestHarness, Ui};
 use windows::Win32::{
     Foundation::{LPARAM, WPARAM},
@@ -21,8 +22,9 @@ struct Form;
 impl Program for Form {
     type Model = Vec<Action>;
     type Msg = Action;
-    fn update(m: &mut Self::Model, a: Action) {
+    fn update(m: &mut Self::Model, a: Action) -> Task<Self::Msg> {
         m.push(a);
+        Task::none()
     }
     fn view(_: &mut Self::Model, ui: &mut Ui<'_, Action>) {
         ui.button_msg("Save", Action::Save);

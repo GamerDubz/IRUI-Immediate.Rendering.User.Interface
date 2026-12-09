@@ -19,11 +19,12 @@ fn main() {
     impl Program for CounterApp {
         type Model = i32;
         type Msg = Msg;
-        fn update(m: &mut i32, msg: Msg) {
+        fn update(m: &mut i32, msg: Msg) -> Task<Self::Msg> {
             match msg {
                 Msg::Inc => *m += 1,
                 Msg::Dec => *m -= 1,
             }
+            Task::none()
         }
         fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
             ui.column(

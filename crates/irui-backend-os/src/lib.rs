@@ -98,10 +98,18 @@ pub(crate) struct ControlEvents {
     changed: VecDeque<NodeId>,
     sliders: FastMap<usize, NodeId>,
     slider_changed: VecDeque<NodeId>,
+    #[cfg(all(windows, feature = "windows"))]
+    win32_input: VecDeque<windows_host::ControlInput>,
     pub(crate) menu_ids: Vec<u16>,
     pub(crate) menu_actions: FastMap<usize, u16>,
     pub(crate) menu_pending: VecDeque<u16>,
     pub(crate) menu_installed: bool,
+    /// The user asked to close the window (WM_CLOSE / close button).
+    pub(crate) close_requested: bool,
+    /// The window's client size or DPI changed since the last pump.
+    pub(crate) resized: bool,
+    /// A wakeup (signal write, timer, background task) was posted.
+    pub(crate) woke: bool,
 }
 
 #[allow(dead_code)]
@@ -128,6 +136,8 @@ impl ControlEvents {
         self.pending.retain(|&x| x != id);
         self.changed.retain(|&x| x != id);
         self.slider_changed.retain(|&x| x != id);
+        #[cfg(all(windows, feature = "windows"))]
+        self.win32_input.retain(|event| event.id() != id);
     }
 
     pub(crate) fn click(&mut self, key: usize) {
@@ -146,6 +156,10 @@ impl ControlEvents {
         if let Some(e) = self.edits.get_mut(&key) {
             e.bound = true;
             self.changed.retain(|&x| x != id);
+            #[cfg(all(windows, feature = "windows"))]
+            self.win32_input.retain(|event| {
+                !matches!(event, windows_host::ControlInput::Edit(target, _) if *target == id)
+            });
         }
     }
 

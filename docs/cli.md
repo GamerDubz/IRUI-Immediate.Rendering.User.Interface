@@ -2,7 +2,8 @@
 
 The optional `mcp` feature builds the `irui` command-line tool, which
 renders, inspects and replays input against a built-in counter app, and
-serves the same read-only inspection over the Model Context Protocol.
+serves an MCP server that can drive any running IRUI app built with the
+`automation` feature (see [Drive a running app](#drive-a-running-app)).
 
 Install the CLI and MCP server from crates.io.
 
@@ -28,7 +29,7 @@ Use `cargo install irui --features png-output` to enable PNG.
 Pass a `.png` output path to either `render` or `replay`; PPM remains the default.
 
 For MCP, point your client's stdio command at the built `irui` executable
-and pass `["mcp"]` as its arguments. Run a read-only inspection using the tools listed by the server.
+and pass `["mcp"]` as its arguments.
 
 To verify the MCP connection without a client, run this read-only session
 with the installed CLI in Bash or another POSIX shell.
@@ -42,8 +43,8 @@ irui mcp <<'JSONL'
 JSONL
 ```
 
-Expect three JSON responses: the negotiated protocol version, five read-only
-tools, and the built-in counter's 400 × 300 viewport with `count: 0`. No file is
+Expect three JSON responses: the negotiated protocol version, the tool list,
+and the built-in counter's 400 × 300 viewport with `count: 0`. No file is
 created. This smoke test inspects the demo, not another running IRUI app.
 
 Use the `irui_replay` tool to replay inline events instead of creating a trace
@@ -52,3 +53,51 @@ It returns the same accessibility snapshot as `irui inspect --trace`. Each call
 starts a fresh built-in counter, never reads or writes files, and never sends
 input to the host. Invalid events report their position so clients can fix the
 trace.
+
+## Drive a running app
+
+Build your app with the `automation` feature and start it with
+`IRUI_AUTOMATION=1`. It prints the loopback address it listens on:
+
+```sh
+IRUI_AUTOMATION=1 cargo run --example windowed_cpu --features window,softbuffer,automation
+# irui automation: listening on 127.0.0.1:41873
+```
+
+Then point the MCP server at it, either at start-up or from the client:
+
+```sh
+irui mcp --attach 127.0.0.1:41873
+```
+
+or call the `irui_attach` tool with `{"address": "127.0.0.1:41873"}`.
+
+| Tool | Does |
+| --- | --- |
+| `irui_tree` | Accessibility tree: node ids, roles, labels, rects, focus and disabled state |
+| `irui_click` | Clicks a node (`node` id or `label`, optional `role`) or a point (`x`, `y`) |
+| `irui_focus` | Moves keyboard focus to a node |
+| `irui_type` | Types text into the focused input |
+| `irui_key` | Presses `Tab`, `BackTab`, `Enter`, `Space`, arrows, `Home`, `End`, `Delete`, `Backspace`, `PageUp`, `PageDown` |
+| `irui_scroll` | Scrolls by `dy` pixels at a node or point |
+| `irui_screenshot` | Returns a PNG of the current scene |
+| `irui_stats` | Frame counters: frames, skipped frames, paint-skipped frames |
+
+Action tools return the updated tree, so the agent sees the effect at once.
+Until you attach, the same tools drive the built-in counter, which makes them
+easy to try. `irui_detach` goes back to it.
+
+The endpoint speaks one JSON object per line over TCP, so tests can use it
+without MCP: send `{"cmd":"click","label":"Save"}` and read `{"ok":true,...}`.
+The commands are documented on the
+[`automation`](../crates/irui-frontends/src/automation.rs) module. The winit
+runners (`run_windowed`, `run_windowed_cpu`) start the endpoint on their own;
+another host creates an `Automation` and calls `poll_with` from its event loop
+with a closure that renders one frame. Reading the tree, stats or a screenshot
+never renders a frame, so an attached agent does not wake an idle window.
+
+The endpoint binds only loopback addresses, but any local process can drive
+the app while it is on. Enable it for tests and agent sessions, not in
+production builds. Screenshots are the app's scene painted by the CPU
+rasterizer, so on GPU hosts they can differ from the window in antialiasing
+and text rendering.

@@ -7,7 +7,9 @@ macro_rules! view_app {
         impl Program for $name {
             type Model = $model;
             type Msg = ();
-            fn update(_: &mut $model, _: ()) {}
+            fn update(_: &mut $model, _: ()) -> Task<Self::Msg> {
+                Task::none()
+            }
             fn view($m: &mut $model, $ui: &mut Ui<'_, ()>) {
                 $body
             }
@@ -75,11 +77,12 @@ struct CounterApp;
 impl Program for CounterApp {
     type Model = Counter;
     type Msg = Msg;
-    fn update(m: &mut Counter, msg: Msg) {
+    fn update(m: &mut Counter, msg: Msg) -> Task<Self::Msg> {
         match msg {
             Msg::Inc => m.count += 1,
             Msg::Dec => m.count -= 1,
         }
+        Task::none()
     }
     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
         let t = m.tick.get();
@@ -174,7 +177,7 @@ fn counter_flow_skip_signals_damage_pixels_flight_and_resize() {
     assert_eq!(
         app.renderer
             .pixel((btn.x + 2.0) as u32, (btn.y + 2.0) as u32),
-        Color::from_hex(0x2e8bff)
+        Theme::dark().accent
     );
 
     let mut app = counter_app(0, 400.0, 300.0);
@@ -921,8 +924,9 @@ fn harness_window_custom_widget_and_virtual_list() {
     impl Program for WinApp {
         type Model = (i32, String);
         type Msg = M7;
-        fn update(m: &mut Self::Model, _: M7) {
+        fn update(m: &mut Self::Model, _: M7) -> Task<Self::Msg> {
             m.0 += 1;
+            Task::none()
         }
         fn view(m: &mut Self::Model, ui: &mut Ui<'_, M7>) {
             ui.window("Harness Window", Style::default(), |ui| {
@@ -960,6 +964,14 @@ fn harness_window_custom_widget_and_virtual_list() {
                 && upd.nodes[0].1.role() == accesskit::Role::Window
                 && upd.nodes.iter().any(|(id, _)| *id == upd.focus)
         );
+        assert!(upd.nodes[0].1.transform().is_none());
+        h.app.set_scale_factor(2.0);
+        let upd = build_accesskit_tree_update(&h.app);
+        assert_eq!(
+            upd.nodes[0].1.transform(),
+            Some(&accesskit::Affine::scale(2.0))
+        );
+        h.app.set_scale_factor(1.0);
     }
 
     struct Dial {
@@ -1175,8 +1187,9 @@ fn identity_damage_ordering_seams_progress_and_incremental() {
     impl Program for OrderApp {
         type Model = (String, String);
         type Msg = OMsg;
-        fn update(m: &mut Self::Model, _: OMsg) {
+        fn update(m: &mut Self::Model, _: OMsg) -> Task<Self::Msg> {
             m.1 = m.0.clone();
+            Task::none()
         }
         fn view(m: &mut Self::Model, ui: &mut Ui<'_, OMsg>) {
             ui.column(Style::default().grow(1.0).gap(4.0), |ui| {
@@ -1236,7 +1249,7 @@ fn identity_damage_ordering_seams_progress_and_incremental() {
         (r.h, px(&app, r.x + 4.0), px(&app, r.x + r.w - 4.0)),
         (
             12.0,
-            Color::from_hex(0x2e8bff).to_argb(),
+            Theme::dark().accent.to_argb(),
             Color::from_hex(0x3c3c48).to_argb()
         )
     );
@@ -1245,7 +1258,7 @@ fn identity_damage_ordering_seams_progress_and_incremental() {
     app.frame(&inp);
     assert_eq!(
         (app.stats.skipped_frames, px(&app, r.x + r.w - 4.0)),
-        (sk, Color::from_hex(0x2e8bff).to_argb())
+        (sk, Theme::dark().accent.to_argb())
     );
     app.frame(&inp);
     assert_eq!(app.stats.skipped_frames, sk + 1);
