@@ -10,7 +10,7 @@ repository.workspace = true
 # wgpu renderer only (offscreen/windowless-capable): no winit.
 renderer = ["dep:wgpu", "dep:pollster"]
 # Real window + GPU backend (winit runner + wgpu renderer).
-window = ["renderer", "dep:winit"]
+window = ["renderer", "dep:winit", "irui-frontends/winit-input"]
 # GPU vello backend (scene encoding -> wgpu surfaces/textures).
 vello = ["dep:vello", "dep:kurbo", "renderer"]
 # AccessKit tree conversion (forwarded; runner matches on its types).
