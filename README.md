@@ -17,8 +17,9 @@ renders through a GPU renderer, a software rasterizer or a terminal.
   on a real window ([numbers below](#performance)).
 - **Small, dependency-free core.** `irui-core` has no dependencies and no
   `unsafe`, and builds for `wasm32-unknown-unknown` and bare-metal
-  `thumbv7em-none-eabi`. Windows, GPUs, text shaping and accessibility are
-  opt-in features.
+  `thumbv7em-none-eabi`. The `irui` crate adds a real window, a GPU
+  renderer, HiDPI scaling and platform accessibility by default; turn them
+  off with `default-features = false`.
 - **Runs on microcontrollers.** The bare-metal backend renders without a
   framebuffer and sends only changed pixels to the display. The
   [embedded demo](embedded/README.md) runs a touch-and-button thermostat on an
@@ -26,8 +27,8 @@ renders through a GPU renderer, a software rasterizer or a terminal.
   RAM.
 - **One scene, many targets.** GPU (wgpu, Vello), software, terminal and
   bare-metal backends draw the same batched scene. A web target projects it
-  to the DOM, and Win32, AppKit, GTK and UIKit hosts map it onto native
-  controls.
+  to the DOM, and a native Win32 host maps it onto real Windows controls
+  (AppKit, GTK and UIKit hosts are experimental).
 - **Testable without a screen.** Drive clicks and keys headlessly, query
   the accessibility tree and compare rendered pixels in ordinary unit tests.
 - **Drivable by AI agents.** Run any app with `IRUI_AUTOMATION=1` and the
@@ -46,26 +47,52 @@ cargo add irui
 ```
 
 Save the following as `src/main.rs` in your project, then run `cargo run`
-from its root. It writes `frame.ppm` in that directory.
+from its root. A window opens with a button; each click updates the label.
 
 ```rust
 use irui::*;
 
 struct Counter { count: i32 }
+
+impl ImmediateApp for Counter {
+    fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+        ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
+            ui.label(&format!("Clicked {} times", self.count));
+            if ui.button("Click me") { self.count += 1; }
+        });
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    run::<Immediate<Counter>>(Counter { count: 0 }, "Counter", Size::new(320.0, 160.0))
+}
+```
+
+The window follows the display's scale factor, so it is the same apparent
+size and its text stays sharp on a HiDPI monitor. Screen readers see the
+label and the button through [AccessKit](https://accesskit.dev). To run the
+same view without a window, for a test or a screenshot, see
+[Testing](TESTING.md).
+
+The same app in the Elm style keeps state changes in one `update` function:
+
+```rust
+use irui::*;
+
 #[derive(Clone)]
 enum Msg { Inc, Dec }
 struct CounterApp;
 
 impl Program for CounterApp {
-    type Model = Counter;
+    type Model = i32;
     type Msg = Msg;
-    fn update(m: &mut Counter, msg: Msg) -> Command<Msg> {
-        match msg { Msg::Inc => m.count += 1, Msg::Dec => m.count -= 1 }
-        Command::none() // no side effects
+    fn update(count: &mut i32, msg: Msg) -> Command<Msg> {
+        match msg { Msg::Inc => *count += 1, Msg::Dec => *count -= 1 }
+        Command::none()
     }
-    fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
-        ui.column(Style::default().padding_all(16.0).gap(8.0).grow(1.0), |ui| {
-            ui.label(&format!("count: {}", m.count));
+    fn view(count: &mut i32, ui: &mut Ui<'_, Msg>) {
+        ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
+            ui.label(&format!("count: {count}"));
             ui.row(Style::default().gap(8.0), |ui| {
                 ui.button_msg("-", Msg::Dec);
                 ui.button_msg("+", Msg::Inc);
@@ -74,10 +101,8 @@ impl Program for CounterApp {
     }
 }
 
-fn main() {
-    let mut app = App::<CounterApp>::new(Counter { count: 0 }, Size::new(400.0, 300.0));
-    app.frame(&FrameInput::default());
-    app.write_ppm("frame.ppm").unwrap(); // no window/GPU needed to run
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    run::<CounterApp>(0, "Counter", Size::new(320.0, 160.0))
 }
 ```
 
@@ -89,15 +114,19 @@ styles.
 
 ## Cargo features
 
-The default build has no optional dependencies. Commonly used features:
+The default features are `window` and `accesskit-winit`. For a headless,
+terminal or embedded build without them, depend on
+`irui = { version = "0.1", default-features = false }` and add back what you
+need. Commonly used features:
 
 | Feature | Adds |
 | --- | --- |
-| `window` | Native windows (winit) and the wgpu GPU renderer |
+| `window` (default) | Native windows (winit), the wgpu GPU renderer and HiDPI scaling |
 | `shaped-text` | Unicode shaping and glyph rasterization from system fonts (cosmic-text) |
 | `softbuffer` | A CPU-rendered window for machines without a usable GPU |
-| `accesskit`, `accesskit-winit` | Accessibility tree conversion and live platform accessibility |
+| `accesskit`, `accesskit-winit` (default) | Accessibility tree conversion and live platform accessibility |
 | `clipboard`, `file-dialog` | OS clipboard and native file dialogs |
+| `win32` | [Native Windows controls](#native-windows-controls) via `irui::run_native` |
 | `tui` | A terminal runner over the same scene |
 | `svg-icons`, `png-output` | Small rasterized SVG icons; PNG screenshots for the CLI |
 | `automation` | A loopback endpoint (`IRUI_AUTOMATION=1`) that tests and AI agents use to drive a running app |
@@ -109,12 +138,13 @@ layout (`taffy-layout`, `kasuari-layout`), text (`parley-text`) and rendering
 
 ## Examples and extensions
 
-Clone the repository to run the bundled headless counter. It writes
-`target/counter.ppm`.
+Clone the repository to run the quickstart, or the headless counter, which
+writes `target/counter.ppm` without opening a window.
 
 ```sh
 git clone https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface.git irui
 cd irui
+cargo run --locked --example quickstart
 cargo run --locked --example counter
 ```
 
@@ -140,7 +170,7 @@ dark themes. See [docs/WIDGETS.md](docs/WIDGETS.md) for each widget's status.
 Run `cargo run --locked --features window,clipboard --example gallery` for a
 native preview with **Copy Rust snippets**. If the clipboard is unavailable,
 copy the snippets from the [example source](examples/gallery.rs). For a headless
-preview, run `cargo run --locked --example gallery` to write `target/gallery.ppm`.
+preview, run `cargo run --locked --no-default-features --example gallery` to write `target/gallery.ppm`.
 Add `accesskit-winit` to the windowed features to try native assistive technology.
 
 The workbench previews a 100,000-row list that builds four editors at a time.
@@ -161,7 +191,7 @@ width sliders or use the width buttons to resize columns. Use Tab and Enter to
 operate the width buttons, select a cell, or page through the grid.
 **Copy row as TSV** copies the selected record in column order.
 The example keeps selection by record ID across sorts and builds only 10 rows
-at a time. For a headless preview, omit the features to write
+at a time. For a headless preview, run it with `--no-default-features` to write
 `target/data-grid.ppm`.
 
 ## Performance
@@ -199,6 +229,23 @@ The rows do different work. Compare IRUI's whole-window repaint with Iced,
 and IRUI's damage-tracked frame with egui. We have not profiled why Iced's
 whole-frame time is this high in the harness.
 
+## Native Windows controls
+
+On Windows, the `win32` feature runs the same app on real Win32 controls
+instead of a GPU-drawn window: `irui::run_native` takes the same arguments
+as `irui::run`. Buttons, checkboxes, text fields, sliders, progress bars and
+labels become native controls, so the app gets the system font and keyboard
+behavior, and screen readers reach it through UI Automation. The window is
+per-monitor DPI aware and sleeps until input or a wakeup.
+
+```sh
+cargo run --features win32 --example win32_native
+```
+
+Custom widgets and drawn-only styling have no native counterpart and are
+not shown; use `irui::run` when the app needs them. The AppKit, GTK and
+UIKit hosts in `irui-backend-os` project the tree but have no event loop yet.
+
 ## Platform and text behavior
 
 The `window` feature enables native windows. Enable `window,shaped-text`
@@ -207,7 +254,10 @@ budget and can fall back to bitmap glyphs. Full text-run shaping and
 color emoji are outside the current glyph interface.
 
 An `App` owns one window's scene. Multiple windows are coordinated by
-the host. Windowed coordinates currently use physical pixels.
+the host. Layout, input and the accessibility tree use logical pixels; the
+window draws at the display's physical resolution and follows scale-factor
+changes as it moves between monitors. `App::set_scale_factor` does the same
+for custom hosts.
 
 ## Minimum supported Rust version
 

@@ -102,6 +102,11 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
         x1: app.viewport.w as f64,
         y1: app.viewport.h as f64,
     });
+    // Node bounds are logical pixels; screen readers expect physical ones.
+    let scale = app.scale_factor() as f64;
+    if scale != 1.0 {
+        root.set_transform(accesskit::Affine::scale(scale));
+    }
     if let Some(ch) = kids.get(&None) {
         root.set_children(ch.clone());
     }

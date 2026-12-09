@@ -19,9 +19,27 @@ pub struct WinitInput {
     frame: FrameInput,
     modifiers: ModifiersState,
     synthetic: bool,
+    /// Physical pixels per logical pixel; 0.0 (the default) means 1.0.
+    scale: f64,
 }
 
 impl WinitInput {
+    /// Set the window's HiDPI scale factor. Pointer positions and pixel
+    /// scroll deltas, which winit reports in physical pixels, are divided by
+    /// it so the app sees logical pixels.
+    pub fn set_scale_factor(&mut self, scale: f64) {
+        self.scale = scale;
+    }
+
+    fn logical(&self, v: f64) -> f32 {
+        let s = if self.scale.is_finite() && self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        };
+        (v / s) as f32
+    }
+
     /// Input holding one prepared frame, e.g. from the automation endpoint.
     /// Live pointer state from the window does not override it.
     pub fn synthetic(frame: FrameInput) -> Self {
@@ -29,6 +47,7 @@ impl WinitInput {
             frame,
             modifiers: ModifiersState::default(),
             synthetic: true,
+            scale: 1.0,
         }
     }
 
@@ -37,6 +56,16 @@ impl WinitInput {
         event: WindowEvent,
         read_clipboard: impl FnOnce() -> Option<String>,
     ) -> InputResponse {
+        let (lx, ly) = match &event {
+            WindowEvent::CursorMoved { position, .. } => {
+                (self.logical(position.x), self.logical(position.y))
+            }
+            WindowEvent::MouseWheel {
+                delta: MouseScrollDelta::PixelDelta(p),
+                ..
+            } => (self.logical(p.x), self.logical(p.y)),
+            _ => (0.0, 0.0),
+        };
         let f = &mut self.frame;
         match event {
             WindowEvent::CursorLeft { .. } => {
@@ -46,12 +75,10 @@ impl WinitInput {
             WindowEvent::MouseWheel { delta, .. } if f.mouse.is_some() => {
                 f.scroll_y += match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
-                    MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+                    MouseScrollDelta::PixelDelta(_) => -ly,
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                f.mouse = Some(Point::new(position.x as f32, position.y as f32))
-            }
+            WindowEvent::CursorMoved { .. } => f.mouse = Some(Point::new(lx, ly)),
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -146,6 +173,7 @@ impl WinitInput {
             ime_commit: f.ime_commit.take(),
             key: f.key.take(),
             access_click: access_click.or(f.access_click.take()),
+            access_value: f.access_value.take(),
         };
         if let Some(p) = pointer {
             if out.scroll_y == 0.0 {
@@ -174,6 +202,7 @@ pub trait WinitBackend<P: Program, E: 'static> {
     ) -> Result<(), String>;
     fn on_user_event(&mut self, event: E, app: Option<&mut App<P>>) -> bool;
     fn on_window_event(&mut self, _w: &winit::window::Window, _ev: &WindowEvent) {}
+    /// The window surface was resized; `size` is in physical pixels.
     fn on_resize(&mut self, _size: Size) {}
     fn on_redraw(&mut self, app: &mut App<P>, input: &mut WinitInput);
     fn wake_deadline(&self, app: Option<Instant>) -> Option<Instant> {
@@ -314,7 +343,22 @@ macro_rules! define_winit_runner_extras {
     };
 }
 
+/// Logical size of a `width` x `height` physical-pixel surface at `scale`.
+pub fn logical_size(width: u32, height: u32, scale: f64) -> Size {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    Size::new((width as f64 / s) as f32, (height as f64 / s) as f32)
+}
+
 /// Shared winit event loop used by both GPU and CPU windowed runners.
+///
+/// `size` is the initial inner size in logical pixels. The app lays out in
+/// logical pixels and draws at the window's physical resolution, following
+/// the platform scale factor (HiDPI) as the window moves between monitors.
+/// `WinitBackend::on_resize` receives the physical surface size.
 pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitBackend<P, E>>(
     model: P::Model,
     title: &str,
@@ -440,9 +484,9 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
             }
             let mut attrs = WindowAttributes::default()
                 .with_title(self.title.clone())
-                .with_inner_size(winit::dpi::PhysicalSize::new(
-                    self.size.w as u32,
-                    self.size.h as u32,
+                .with_inner_size(winit::dpi::LogicalSize::new(
+                    self.size.w as f64,
+                    self.size.h as f64,
                 ));
             if self.deadline.is_some() {
                 attrs = attrs.with_window_level(WindowLevel::AlwaysOnTop);
@@ -458,11 +502,13 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                     return;
                 }
             };
-            let phys = window.inner_size();
+            let (phys, scale) = (window.inner_size(), window.scale_factor());
+            self.input.set_scale_factor(scale);
             let mut app = App::new(
                 self.model.take().expect("model set once"),
-                Size::new(phys.width as f32, phys.height as f32),
+                logical_size(phys.width, phys.height, scale),
             );
+            app.set_scale_factor(scale as f32);
             if let Some(p) = self.proxy.clone() {
                 // Effects finishing on other threads wake the loop to run a frame.
                 app.set_waker(move || {
@@ -495,12 +541,21 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
             }
             match ev {
                 WindowEvent::CloseRequested => el.exit(),
-                WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
-                    let sz = Size::new(s.width as f32, s.height as f32);
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    // winit follows up with `Resized` carrying the new physical size.
+                    self.input.set_scale_factor(scale_factor);
                     if let Some(a) = &mut self.app {
-                        a.resize(sz);
+                        a.set_scale_factor(scale_factor as f32);
                     }
-                    self.backend.on_resize(sz);
+                }
+                WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
+                    let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+                    if let Some(a) = &mut self.app {
+                        a.set_scale_factor(scale as f32);
+                        a.resize(logical_size(s.width, s.height, scale));
+                    }
+                    self.backend
+                        .on_resize(Size::new(s.width as f32, s.height as f32));
                     if let Some(w) = &self.window {
                         w.request_redraw();
                     }
@@ -619,6 +674,27 @@ mod tests {
             InputResponse::NoRedraw
         );
         assert!(inp.take_frame(None, None).mouse.is_none());
+
+        // HiDPI: physical cursor positions and pixel deltas become logical.
+        inp.set_scale_factor(2.0);
+        inp.on_event(
+            WindowEvent::CursorMoved {
+                device_id: did,
+                position: PhysicalPosition::new(24.5, 17.0),
+            },
+            no_cb,
+        );
+        inp.on_event(
+            wh(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+                0.0, 8.0,
+            ))),
+            no_cb,
+        );
+        let f = inp.take_frame(None, None);
+        assert_eq!((f.mouse, f.scroll_y), (Some(Point::new(12.25, 8.5)), -4.0));
+        assert_eq!(logical_size(300, 150, 1.5), Size::new(200.0, 100.0));
+        assert_eq!(logical_size(300, 150, 0.0), Size::new(300.0, 150.0));
+        inp.set_scale_factor(1.0);
 
         let code = PhysicalKey::Code;
         assert_eq!(

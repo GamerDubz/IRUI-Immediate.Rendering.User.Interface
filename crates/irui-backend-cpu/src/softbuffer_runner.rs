@@ -179,6 +179,9 @@ pub fn run_windowed_cpu<P: Program>(
                 app.frame(&irui_frontends::ui::FrameInput::default());
                 self.extras
                     .install_a11y(_el, window, _proxy, app, "windowed-cpu");
+                // That frame ran only to build the accessibility tree while
+                // the window is hidden; forget it so the first visible frame paints.
+                app.resize(app.viewport);
             }
             #[cfg(feature = "shaped-text")]
             app.set_text_system(std::rc::Rc::new(

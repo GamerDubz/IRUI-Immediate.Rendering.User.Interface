@@ -73,6 +73,7 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("taffy-layout", cfg!(feature = "taffy-layout")),
     ("softbuffer", cfg!(feature = "softbuffer")),
     ("file-dialog", cfg!(feature = "file-dialog")),
+    ("win32", cfg!(feature = "win32")),
 ];
 
 /// Optional features compiled into this build (for tooling/diagnostics).
@@ -83,6 +84,14 @@ pub fn compiled_features() -> Vec<&'static str> {
         .map(|&(n, _)| n)
         .collect()
 }
+
+/// The native Win32 host (feature `win32`, Windows only).
+#[cfg(all(feature = "win32", target_os = "windows"))]
+pub use irui_backend_os::windows_host;
+/// Run `P` with real Win32 controls in a native window until it is closed
+/// (feature `win32`, Windows only). `size` is in logical pixels.
+#[cfg(all(feature = "win32", target_os = "windows"))]
+pub use irui_backend_os::windows_host::run as run_native;
 
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
@@ -189,8 +198,8 @@ pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, Vi
 #[cfg(feature = "ui-events")]
 pub use irui_frontends::input::UiEventsInput;
 pub use irui_frontends::ui::{
-    App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program, ScrollController,
-    Stats, TestHarness, Ui, ROOT_ID,
+    AccessValue, App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program,
+    ScrollController, Stats, TestHarness, Ui, ROOT_ID,
 };
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text::ParleyTextSystem;

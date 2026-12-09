@@ -27,6 +27,21 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - Idle-cost tests (`tests/idle.rs`) and a real-window check
   (`scripts/idle_e2e.py`, run in CI under Xvfb): untouched windows render 0
   frames and use no measurable CPU; pointer motion that changes nothing paints nothing.
+- `cargo add irui` now opens a real window: the `window` and `accesskit-winit`
+  features are on by default, and the README quickstart runs a clickable
+  counter with `irui::run` (`examples/quickstart.rs`). Use
+  `default-features = false` for headless, terminal or embedded builds.
+- HiDPI: windows follow the platform scale factor. Layout, input and the
+  accessibility tree stay in logical pixels while drawing happens at physical
+  resolution. `App::set_scale_factor`, `App::scale_factor` and
+  `irui_core::render::scale_items_into` expose this to custom hosts.
+- The Win32 host is complete: `irui::run_native` (feature `win32`) and
+  `irui_backend_os::windows_host::{run, Win32App}` run a message loop that
+  turns native button, checkbox, text field and slider events into frames,
+  follows per-monitor DPI (v2) with the system message font, resizes with the
+  window, and wakes on signals and timers. See `examples/win32_native.rs`.
+- `FrameInput::access_value` sets a text field's or slider's value from a
+  native control or an assistive technology.
 - Bare-metal frame loop (`irui_backend_baremetal::screen`): a `no_std`
   immediate-mode builder with touch and button-focus input, layout and
   damage tracking, and framebuffer-free strip streaming
@@ -35,7 +50,6 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - Embedded demo in `embedded/`: STM32F411 + ST7789 firmware, a desktop
   simulator, and a QEMU Cortex-M4 run that CI checks against the simulator.
 - `CpuRenderer::render_strips_in` renders strips for one pixel rectangle.
-
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
 - docs.rs builds every crate with all features and labels each feature-gated
@@ -62,6 +76,8 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   apps add `-> Command<Msg>` to the signature and end `update` with
   `Command::none()`.
 - `App::dispatch` starts the command `update` returns.
+- Window sizes passed to `run`, `run_windowed` and `run_windowed_cpu` are
+  logical pixels; `WinitBackend::on_resize` receives the physical surface size.
 - `Ui::memo` also reruns when a signal read inside it changes, and it keeps clicks,
   keyboard input, focus, accessibility labels, signal bindings and motions working
   inside reused subtrees. Before, a reused subtree dropped them. Cached subtrees that
@@ -70,6 +86,15 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   hit and miss counters.
 - The framework comparison benchmarks and their patched third-party crates moved to
   [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench). The glyph atlas packing benchmark stays in `bench/glyph-atlas`.
+
+### Fixed
+
+- A click in a windowed app now shows its result immediately. The view could
+  read state before the click handler changed it, and the window kept showing
+  the old value until the next input.
+- The Win32 host no longer shows a text field's placeholder as its text.
+- With `accesskit-winit`, the first frame was painted while the window was
+  hidden and the visible window stayed blank until the first input.
 
 ### Removed
 
