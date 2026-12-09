@@ -25,7 +25,10 @@ pub mod anim;
 pub mod backend;
 pub mod core;
 pub mod executor;
+pub mod fuzzy;
 pub mod geom;
+pub mod history;
+pub mod i18n;
 pub mod render;
 pub mod tree;
 
