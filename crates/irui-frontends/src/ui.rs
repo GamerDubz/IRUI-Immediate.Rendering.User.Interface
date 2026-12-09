@@ -1724,6 +1724,7 @@ impl<P: Program> App<P> {
         /// Switch theme; the next frame repaints the whole window with it.
         /// A view can also switch with [`Ui::set_theme`].
         pub fn set_theme(&mut self, theme: Theme) { self.inner.ext.theme = theme; }
+        #[cfg(feature = "automation")]
         pub(crate) fn is_custom_widget(&self, id: NodeId) -> bool { self.inner.customs.contains_key(&id) }
         fn has_active_motion(&self) -> bool { self.inner.motion_states.values().any(|s| s.iter().any(|sp| !sp.is_settled())) }
     }
