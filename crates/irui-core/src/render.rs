@@ -1,7 +1,7 @@
 //! Scene definition, draw-call batching, GPU device trait, and CPU rasterizer.
 
 use crate::core::*;
-use crate::geom::ceilf;
+use crate::geom::{ceilf, floorf};
 use crate::tree::Damage;
 use alloc::vec::Vec;
 #[cfg(feature = "std")]
@@ -502,6 +502,14 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
             if clip.is_empty() {
                 continue;
             }
+            // Repaint every pixel touched by the fractional clear.
+            let clip = if !STRIP && sys.is_none() {
+                let x = floorf(clip.x);
+                let y = floorf(clip.y);
+                Rect::new(x, y, ceilf(clip.right()) - x, ceilf(clip.bottom()) - y)
+            } else {
+                clip
+            };
             let mut covered = false;
             for item in items {
                 match item {
@@ -756,6 +764,31 @@ mod tests {
     }
     fn dmg(r: Rect) -> Damage {
         Damage { rects: vec![r] }
+    }
+
+    #[test]
+    fn moving_bitmap_text_matches_full_redraw_across_fractional_damage() {
+        let (mut retained, mut inr) = (CpuRenderer::new(12, 8, Color::BLACK), Interner::new());
+        let text = inr.get_or_intern("H");
+        let full = dmg(Rect::new(0.0, 0.0, 12.0, 8.0));
+        let mut previous = Rect::EMPTY;
+        for (x, y) in [(10.125, 6.125), (1.125, 1.125), (0.125, -0.125)] {
+            let items = [ti(x, y, text, 5.0, Color::WHITE)];
+            let mut fresh = CpuRenderer::new(12, 8, Color::BLACK);
+            fresh.render(&items, &inr, &full);
+            assert!(fresh.pixels_written > 0);
+            let current = Rect::new(x, y, 3.0, 6.25);
+            let overlap = Rect::new(-1.0, -1.0, x + 0.9375, 10.0);
+            retained.render(
+                &items,
+                &inr,
+                &Damage {
+                    rects: vec![previous, current, overlap],
+                },
+            );
+            assert_eq!(retained.fb, fresh.fb, "text origin ({x}, {y})");
+            previous = current;
+        }
     }
 
     #[test]
