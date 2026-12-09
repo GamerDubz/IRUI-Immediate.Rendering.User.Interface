@@ -25,6 +25,7 @@
 //! exact footprint, so a target's RAM budget is checkable arithmetic. The
 //! surfaces never allocate; [`screen::Screen`] keeps its node tree and
 //! layout cache on the heap (`alloc`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 #![no_std]
 extern crate alloc;

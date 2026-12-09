@@ -7,6 +7,11 @@ description = "IRUI Layer 4 bare-metal backend: caller-owned fixed buffers, stri
 license.workspace = true
 repository.workspace = true
 
+[package.metadata.docs.rs]
+# Document every feature-gated API; rustdoc labels each with the features it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # Scanline-painting evaluation: embedded-graphics mono-font painting.
 embedded-graphics = ["dep:embedded-graphics"]

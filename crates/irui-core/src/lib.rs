@@ -11,7 +11,7 @@
 //! the std-gated surface (thread-local signal registries, `FileDialog`,
 //! PPM/terminal io). `--no-default-features` builds pure no_std+alloc
 //! with local signals. Dependency tracking and wakeup registration require `std`.
-
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
