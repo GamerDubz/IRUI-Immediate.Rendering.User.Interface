@@ -8,17 +8,12 @@ use std::time::Instant;
 struct Model {
     tick: Signal<u64>,
 }
-#[derive(Clone)]
-#[allow(dead_code)]
-enum Msg {
-    None,
-}
 struct LargeApp;
 impl Program for LargeApp {
     type Model = Model;
-    type Msg = Msg;
-    fn update(_m: &mut Model, _msg: Msg) {}
-    fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
+    type Msg = ();
+    fn update(_m: &mut Model, _msg: ()) {}
+    fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
         let t = m.tick.get();
         ui.column(Style::default().grow(1.0), |ui| {
             ui.label(&format!("tick {t}"));
