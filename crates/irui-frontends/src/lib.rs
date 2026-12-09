@@ -25,6 +25,7 @@ pub mod kit;
 mod perfetto;
 pub mod snapshot;
 pub mod ui;
+pub mod widget;
 #[cfg(feature = "winit-input")]
 #[doc(hidden)]
 pub mod winit_input;

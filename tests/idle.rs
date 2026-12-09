@@ -48,9 +48,9 @@ impl Program for Screen {
         ui.row(Style::default().padding_all(12.0).gap(12.0), |ui| {
             ui.column(Style::default().width(300.0).gap(8.0), |ui| {
                 ui.label(&format!("count: {}", m.count));
-                ui.button_msg("Add one", Msg::Inc);
+                ui.add(Button::new("Add one").on_press(Msg::Inc));
                 ui.text_input(&mut m.name, "Your name", Style::default());
-                ui.checkbox("Enabled", &mut m.on);
+                ui.checkbox(&mut m.on, "Enabled");
                 let (_, v) = ui.slider(m.level, Style::default().width(200.0));
                 m.level = v;
                 ui.progress(0.4, Style::default().width(200.0));

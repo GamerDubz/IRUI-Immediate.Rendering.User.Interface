@@ -562,25 +562,39 @@ impl<'a, M> Ui<'a, M> {
         /// An image loaded from `path`, sized by `style`.
         #[track_caller] pub fn image(&mut self, path: &str, style: Style) { self.push_node(Kind::Image, path, style, 0.0, false); }
         /// A button. Returns `true` on the frame it is clicked.
-        #[track_caller] pub fn button(&mut self, text: &str) -> bool { self.button_styled(text, Style::default()) }
+        ///
+        /// For styling, disabling, keyboard focus or a message, use the
+        /// builder: `ui.add(Button::new("Save").style(s).enabled(ok).on_press(Msg::Save))`.
+        #[track_caller] pub fn button(&mut self, text: &str) -> bool { self.button_impl(text, true, false, Style::default()) }
         /// A styled button. Returns `true` on the frame it is clicked.
+        #[deprecated(since = "0.2.0", note = "use `ui.add(Button::new(text).style(s)).clicked()`")]
         #[track_caller] #[inline] pub fn button_styled(&mut self, text: &str, s: Style) -> bool { self.button_impl(text, true, false, s) }
         /// A button that can be disabled and takes keyboard focus. Returns `true` when activated while enabled.
-        #[track_caller] pub fn button_enabled(&mut self, text: &str, en: bool) -> bool { self.button_enabled_styled(text, en, Style::default()) }
+        #[deprecated(since = "0.2.0", note = "use `ui.add(Button::new(text).enabled(en).focusable(true)).clicked()`")]
+        #[track_caller] pub fn button_enabled(&mut self, text: &str, en: bool) -> bool { self.button_impl(text, en, true, Style::default()) }
         /// A styled button that can be disabled and takes keyboard focus.
+        #[deprecated(since = "0.2.0", note = "use `ui.add(Button::new(text).enabled(en).focusable(true).style(s)).clicked()`")]
         #[track_caller] pub fn button_enabled_styled(&mut self, text: &str, en: bool, s: Style) -> bool { self.button_impl(text, en, true, s) }
         /// A button that queues `msg` when clicked. Also returns whether it was clicked.
-        #[track_caller] pub fn button_msg(&mut self, text: &str, msg: M) -> bool where M: Clone { self.button_msg_styled(text, Style::default(), msg) }
+        #[deprecated(since = "0.2.0", note = "use `ui.add(Button::new(text).on_press(msg))`")]
+        #[track_caller] pub fn button_msg(&mut self, text: &str, msg: M) -> bool where M: Clone {
+            let hit = self.button_impl(text, true, false, Style::default());
+            if hit { self.pending.push(msg); }
+            hit
+        }
         /// A styled button that queues `msg` when clicked.
+        #[deprecated(since = "0.2.0", note = "use `ui.add(Button::new(text).style(s).on_press(msg))`")]
         #[track_caller] pub fn button_msg_styled(&mut self, text: &str, s: Style, msg: M) -> bool where M: Clone {
-            let hit = self.button_styled(text, s);
+            let hit = self.button_impl(text, true, false, s);
             if hit { self.pending.push(msg); }
             hit
         }
         /// A checkbox that flips `v` when clicked. Returns `true` on the frame it changes.
-        #[track_caller] pub fn checkbox(&mut self, text: &str, v: &mut bool) -> bool { self.checkbox_styled(text, v, Style::default()) }
+        ///
+        /// The value comes first and the label second, as in egui (changed in 0.2).
+        #[track_caller] pub fn checkbox(&mut self, v: &mut bool, text: &str) -> bool { self.checkbox_styled(v, text, Style::default()) }
         /// A styled checkbox that flips `v` when clicked.
-        #[track_caller] pub fn checkbox_styled(&mut self, text: &str, v: &mut bool, s: Style) -> bool {
+        #[track_caller] pub fn checkbox_styled(&mut self, v: &mut bool, text: &str, s: Style) -> bool {
             let id = self.node_id_peek(Kind::Checkbox);
             let hit = (self.input.click_edge || self.input.access_click.is_some()) && self.activated(id);
             if hit { *v = !*v; }
@@ -972,7 +986,13 @@ impl<'a, M> Ui<'a, M> {
     }
 
     #[track_caller]
-    fn button_impl(&mut self, text: &str, enabled: bool, keyboard: bool, mut s: Style) -> bool {
+    pub(crate) fn button_impl(
+        &mut self,
+        text: &str,
+        enabled: bool,
+        keyboard: bool,
+        mut s: Style,
+    ) -> bool {
         if s.padding == Edges::ZERO {
             s.padding = Edges::symmetric(14.0, 7.0);
         }

@@ -249,7 +249,7 @@ pub trait WinitBackend<P: Program, E: 'static> {
         window: &Arc<winit::window::Window>,
         app: &mut App<P>,
         smoke: bool,
-    ) -> Result<(), String>;
+    ) -> Result<(), Box<dyn std::error::Error>>;
     fn on_user_event(&mut self, event: E, app: Option<&mut App<P>>) -> bool;
     fn on_window_event(&mut self, _w: &winit::window::Window, _ev: &WindowEvent) {}
     /// The window surface was resized; `size` is in physical pixels.
@@ -463,6 +463,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         waker_registered: bool,
         proxy: Option<EventLoopProxy<E>>,
         backend: B,
+        init_error: Option<Box<dyn std::error::Error>>,
         #[cfg(feature = "automation")]
         automation: Option<crate::automation::Automation>,
         /// Wake events sent by the automation thread and not yet received.
@@ -606,7 +607,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                 &mut app,
                 self.deadline.is_some(),
             ) {
-                eprintln!("irui: {e}");
+                self.init_error = Some(e);
                 el.exit();
                 return;
             }
@@ -684,6 +685,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         waker_registered: false,
         proxy: None,
         backend,
+        init_error: None,
         #[cfg(feature = "automation")]
         automation: None,
         #[cfg(feature = "automation")]
@@ -695,6 +697,9 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         el.set_control_flow(ControlFlow::Poll);
     }
     el.run_app(&mut runner)?;
+    if let Some(e) = runner.init_error {
+        return Err(e);
+    }
     if let (Some(path), Some(app)) = (runner.trace_path, runner.app) {
         use std::io::{BufWriter, Write};
         let mut f = BufWriter::new(std::fs::File::create_new(path)?);

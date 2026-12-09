@@ -34,6 +34,7 @@
 //! ```
 
 use crate::ui::Ui;
+use crate::widget::Button;
 use irui_core::geom::{Align, Color, Edges, Style};
 use std::time::{Duration, Instant};
 
@@ -222,7 +223,7 @@ pub fn show_toasts_at<M>(ui: &mut Ui<'_, M>, toasts: &mut Toasts, now: Instant) 
                             .bg(Color::from_hex(0x3a3a46))
                             .padding(Edges::symmetric(6.0, 2.0))
                             .size(24.0, 24.0);
-                        if ui.button_styled("x", close) {
+                        if ui.add(Button::new("x").style(close)).clicked() {
                             dismissed = Some(t.id);
                         }
                     },

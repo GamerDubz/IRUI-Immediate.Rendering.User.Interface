@@ -13,6 +13,7 @@
 //! by the widget's id, so callers only hold their own data.
 
 use super::*;
+use crate::widget::Button;
 use irui_core::theme::Theme;
 
 /// Per-app widget state that lives across frames. The `App` swaps it into
@@ -223,7 +224,7 @@ impl<M> Ui<'_, M> {
     /// An on/off switch with a label. Click it, or focus it and press Space
     /// or Enter. Returns true when it flipped.
     #[track_caller]
-    pub fn toggle(&mut self, text: &str, on: &mut bool) -> bool {
+    pub fn toggle(&mut self, on: &mut bool, text: &str) -> bool {
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
         let hit = self.activated(id) | self.key_activated(id);
@@ -285,7 +286,7 @@ impl<M> Ui<'_, M> {
                     Style::default().bg(Color::TRANSPARENT).fg(t.text)
                 };
                 ui.key(i as u64);
-                if ui.button_styled(label, s) && *selected != i {
+                if ui.add(Button::new(*label).style(s)).clicked() && *selected != i {
                     *selected = i;
                     changed = true;
                 }
@@ -439,7 +440,7 @@ impl<M> Ui<'_, M> {
                     for (i, opt) in options.iter().enumerate() {
                         ui.key(i as u64);
                         let s = ui.item_style(i == *selected);
-                        if ui.button_styled(opt, s) {
+                        if ui.add(Button::new(*opt).style(s)).clicked() {
                             changed = *selected != i;
                             *selected = i;
                             open = false;
@@ -502,7 +503,7 @@ impl<M> Ui<'_, M> {
     #[track_caller]
     pub fn menu_item(&mut self, text: &str) -> bool {
         let s = self.item_style(false);
-        let hit = self.button_styled(text, s);
+        let hit = self.add(Button::new(text).style(s)).clicked();
         if hit {
             self.ext.close_popup = true;
         }
@@ -701,7 +702,7 @@ mod tests {
                 ui.radio_value(&mut m.radio, 0, "Small");
                 ui.radio_value(&mut m.radio, 1, "Large");
             });
-            ui.toggle("Wi-Fi", &mut m.on);
+            ui.toggle(&mut m.on, "Wi-Fi");
             ui.tabs(&mut m.tab, &["One", "Two"]);
             ui.separator();
             ui.collapsing("More", false, |ui| ui.label("Hidden body"));
@@ -721,7 +722,7 @@ mod tests {
             if m.show_modal {
                 ui.modal("Confirm", |ui| {
                     ui.label("Sure?");
-                    if ui.button_enabled("Done", true) {
+                    if ui.add(Button::new("Done").focusable(true)).clicked() {
                         m.show_modal = false;
                     }
                 });

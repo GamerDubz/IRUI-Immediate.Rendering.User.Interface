@@ -204,6 +204,7 @@ impl<T: ViewProgram> Program for ViewProgramApp<T> {
 mod tests {
     use super::*;
     use crate::ui::TestHarness;
+    use crate::widget::Button;
     use irui_core::core::*;
 
     struct Counter {
@@ -240,7 +241,7 @@ mod tests {
                 let l = s.label.get();
                 ui.column(Style::default().gap(4.0), |ui| {
                     ui.label(&l);
-                    ui.button_msg("inc", XM::Inc);
+                    ui.add(Button::new("inc").on_press(XM::Inc));
                 });
             }
             fn event(s: &mut XS, _: XM) {

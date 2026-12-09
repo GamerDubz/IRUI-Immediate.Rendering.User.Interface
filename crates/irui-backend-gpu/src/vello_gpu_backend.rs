@@ -5,9 +5,12 @@
 //! wgpu texture. Images use the same deterministic tint as the other
 //! backends (placeholder parity — there is no texture upload path yet).
 
-use crate::gpu::{
-    border_rects, present_surface, request_offscreen, request_surface, tex2d, tex_view,
-};
+use crate::gpu::border_rects;
+use crate::wgpu30::{present_surface, request_offscreen, request_surface, rgba8, tex2d, tex_view};
+use crate::GpuError;
+use ::wgpu30 as wgpu;
+/// The wgpu 30 API used by [`VelloDevice`] for externally owned devices and surfaces.
+pub use ::wgpu30 as vello_wgpu;
 use irui_core::core::*;
 use irui_core::render::*;
 use kurbo::{
@@ -92,19 +95,18 @@ fn outline_path(cmds: &[OutlineCmd], x: f32, baseline: f32) -> BezPath {
 
 impl VelloDevice {
     /// Offscreen vello renderer on its own wgpu device.
-    pub fn new_offscreen(w: u32, h: u32) -> Result<Self, String> {
+    pub fn new_offscreen(w: u32, h: u32) -> Result<Self, GpuError> {
         let (dev, q, _) = request_offscreen("irui-vello", false)?;
         Self::new_with(dev, q, w, h)
     }
 
-    /// Offscreen vello renderer on a caller-shared wgpu device/queue (e.g.
-    /// the quad pipeline's — same wgpu major since the wgpu-30 unification).
+    /// Offscreen Vello renderer on a caller-shared [`vello_wgpu`] device and queue.
     pub fn new_with(
         device: wgpu::Device,
         queue: wgpu::Queue,
         width: u32,
         height: u32,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, GpuError> {
         let renderer = Renderer::new(
             &device,
             RendererOptions {
@@ -114,7 +116,7 @@ impl VelloDevice {
                 pipeline_cache: None,
             },
         )
-        .map_err(|e| format!("vello renderer failed: {e:?}"))?;
+        .map_err(GpuError::Vello)?;
         let texture = target_texture(&device, width, height);
         Ok(Self {
             device,
@@ -140,17 +142,14 @@ impl VelloDevice {
         surface: wgpu::Surface<'static>,
         w: u32,
         h: u32,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, GpuError> {
         let (dev, q, cfg, _) = request_surface(inst, &surface, "irui-vello", false, w, h, |fs| {
-            fs.iter()
-                .copied()
-                .find(|f| {
-                    matches!(
-                        f,
-                        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
-                    )
-                })
-                .ok_or_else(|| "no non-srgb surface format for vello blit".into())
+            fs.iter().copied().find(|f| {
+                matches!(
+                    f,
+                    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+                )
+            })
         })?;
         let blitter = wgpu::util::TextureBlitter::new(&dev, cfg.format);
         let mut v = Self::new_with(dev, q, w, h)?;
@@ -174,8 +173,8 @@ impl VelloDevice {
     }
 
     /// Read back the offscreen target as RGBA8 rows (tightly packed).
-    pub fn read_rgba8(&self) -> Result<Vec<u8>, String> {
-        crate::readback::rgba8(
+    pub fn read_rgba8(&self) -> Result<Vec<u8>, GpuError> {
+        rgba8(
             &self.device,
             &self.queue,
             &self.texture,
@@ -268,7 +267,7 @@ impl GpuDevice for VelloDevice {
     }
 }
 
-irui_core::impl_gpu_backend!(VelloDevice, String, irui_frontends::ui::FrameInput);
+irui_core::impl_gpu_backend!(VelloDevice, GpuError, irui_frontends::ui::FrameInput);
 
 #[cfg(feature = "shaped-text")]
 #[cfg(test)]
@@ -324,8 +323,8 @@ mod tests {
         );
 
         let mut quad = crate::gpu::WgpuRenderer::new_offscreen(65, 3).unwrap();
-        let mut vello =
-            VelloDevice::new_with(quad.device().clone(), quad.queue().clone(), 65, 3).unwrap();
+        let (device, queue, _) = request_offscreen("irui-vello-shared-test", false).unwrap();
+        let mut vello = VelloDevice::new_with(device, queue, 65, 3).unwrap();
         let rows = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
         let strip = std::array::from_fn::<_, 3, _>(|y| DisplayItem::Rect {
             rect: Rect::new(0.0, y as f32, 65.0, 1.0),

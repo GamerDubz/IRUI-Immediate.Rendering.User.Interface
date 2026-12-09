@@ -18,11 +18,13 @@ pub use crate::core::{
     TextEditor,
 };
 pub use crate::effect::{AbortHandle, Subscription, Task};
+pub use crate::extend::{Immediate, ImmediateApp, NoMsg};
 pub use crate::text_doc::Lines;
 pub use crate::text_edit::EditCommand;
 pub use crate::theme::{Theme, ThemeMode};
 pub use crate::tree::{AccessInfo, AccessRole, CustomWidget, WidgetEvent};
 pub use crate::ui::{App, FrameInput, Program, ScrollController, TestHarness, TextView, Ui};
+pub use crate::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
 
 #[cfg(feature = "window")]
 pub use crate::run;

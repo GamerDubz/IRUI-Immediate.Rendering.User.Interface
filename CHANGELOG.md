@@ -4,6 +4,31 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [0.2.0] (not yet tagged)
+
+### Upgrading from 0.1
+
+- `Ui::checkbox` and `Ui::checkbox_styled` take the value first, as in egui:
+  `ui.checkbox(&mut on, "Label")`. The compiler flags every old call with a type
+  error. Swap the first two arguments to fix it.
+- `button_styled`, `button_enabled`, `button_enabled_styled`, `button_msg` and
+  `button_msg_styled` are deprecated in favour of the `Button` builder. They still
+  work and are removed in 0.3. Replace them as follows:
+  - `ui.button_msg(t, msg)` → `ui.add(Button::new(t).on_press(msg))`
+  - `ui.button_styled(t, s)` → `ui.add(Button::new(t).style(s)).clicked()`
+  - `ui.button_enabled(t, en)` → `ui.add(Button::new(t).enabled(en).focusable(true)).clicked()`
+  - add `.style(s)` for the `_styled` variants.
+  `ui.button(t)` stays as the short form.
+- `Ui::toggle` also takes the value first: `ui.toggle(&mut on, "Wi-Fi")`.
+- `Program::update` returns `Task<Msg>`. Return `Task::none()` when there is no
+  follow-up work (see the effects entry below).
+- Exhaustive `FrameInput` literals need the new input fields. Use
+  `..FrameInput::default()` for fields your host does not provide.
+- Exhaustive matches on `KeyAction` and `ClientKey` need to handle the new
+  navigation keys.
+- The quad renderer uses wgpu 31. Vello uses wgpu 30 through `irui::vello_wgpu`;
+  its constructors accept devices and surfaces from that version.
+
 ### Added
 
 - The native Win32 host (`irui::run_native`) starts the automation endpoint
@@ -60,6 +85,25 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   - `irui::persist` (feature `persist`): atomic JSON state files in the
     platform config folder that skip unchanged writes.
 - `Ui::input()` exposes the frame's raw input to widgets outside `ui.rs`.
+- Migration guides for egui and Iced users (`docs/migrating/`) with side-by-side
+  code, and the ports `examples/from_egui.rs` and `examples/from_iced.rs`.
+- egui- and Iced-shaped widget builders in `irui::widget`: `ui.add(Button::new("Save")).clicked()`,
+  `Slider::new(&mut age, 0..=120).text("age")` over any integer or float range,
+  `Checkbox::new(&mut on, "Label")`, `TextEdit::singleline(&mut s).hint_text(..)`,
+  and Iced's `button("+").on_press(Msg)`, `text(..)`, `checkbox(v).label(..).on_toggle(..)`,
+  `slider(range, v, Msg::Changed)` and `text_input(placeholder, &v).on_input(..)`.
+  `ui.add` returns a `Response` with `clicked()` and `changed()`. Your own widgets
+  can implement `Widget`. All of these build the same nodes as the existing `Ui` methods.
+- egui-named `Ui` helpers: `horizontal`, `vertical`, `heading`, `add_space`,
+  `text_edit_singleline`, `text_edit_multiline`.
+- `irui::application(boot, update, view)`: an Iced-style app from plain functions,
+  with `.title(..)`, `.window_size(..)`, `.run()` (feature `window`), `.into_app()`
+  and `.into_harness()`.
+- Standard conversions: `Point`/`Size` from `(f32, f32)` and `[f32; 2]` (and back),
+  `Default` for `Point`, `Size` and `Rect`, `Edges` from `f32`, `[h, v]` and
+  `[top, right, bottom, left]`, `Color` from `[u8; 3]`, `[u8; 4]` and `(u8, u8, u8)`.
+- The prelude now also exports `ImmediateApp`, `Immediate`, `NoMsg` and the widget
+  builder types.
 - Bare-metal frame loop (`irui_backend_baremetal::screen`): a `no_std`
   immediate-mode builder with touch and button-focus input, layout and
   damage tracking, and framebuffer-free strip streaming
@@ -114,14 +158,33 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - `App::dispatch` starts the task `update` returns.
 - Window sizes passed to `run`, `run_windowed` and `run_windowed_cpu` are
   logical pixels; `WinitBackend::on_resize` receives the physical surface size.
+- `Ui::checkbox(value, label)` and `Ui::checkbox_styled(value, label, style)`
+  take egui's argument order (breaking; see "Upgrading from 0.1").
+- `Button`, `Checkbox`, `Label`, `Slider`, `TextEdit`, `Response` and `Widget` are
+  also exported from the crate root.
 - `Ui::memo` also reruns when a signal read inside it changes, and it keeps clicks,
   keyboard input, focus, accessibility labels, signal bindings and motions working
   inside reused subtrees. Before, a reused subtree dropped them. Cached subtrees that
   no frame uses are dropped at the end of the frame.
 - `Ui::new` takes one `&mut MemoCache` in place of the template map and the two
   hit and miss counters.
+- **Breaking:** GPU and native-host APIs return typed errors instead of `String`.
+  `WgpuRenderer`, `VelloDevice` and `FallbackDevice` use `irui_backend_gpu::GpuError`;
+  the Win32, AppKit, GTK and UIKit hosts use `irui_backend_os::HostError`. Both
+  are `#[non_exhaustive]` and implement `std::error::Error`.
+- **Breaking:** `irui::html::parse` returns `HtmlError`, which carries the message
+  and the byte offset, instead of `String`.
+- **Breaking:** `irui::snapshot::Image::from_png` returns `PngError`, and the Win32
+  `Win32App::new`, `Win32App::run` and `run_native` return `HostError`, instead of `String`.
+- `run_windowed` and `run_windowed_cpu` return the window or surface setup
+  error instead of printing it and returning `Ok(())`.
 - The framework comparison benchmarks and their patched third-party crates moved to
   [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench). The glyph atlas packing benchmark stays in `bench/glyph-atlas`.
+
+### Deprecated
+
+- `Ui::button_styled`, `button_enabled`, `button_enabled_styled`, `button_msg` and
+  `button_msg_styled`, replaced by `ui.add(Button::new(..))`. Removal is planned for 0.3.
 
 ### Fixed
 

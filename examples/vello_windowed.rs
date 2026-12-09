@@ -1,7 +1,7 @@
 //! Live window on the GPU Vello backend. Run: cargo run --features window,vello --example vello_windowed
 #[cfg(all(feature = "window", feature = "vello"))]
 fn main() {
-    use irui::*;
+    use irui::{vello_wgpu as wgpu, *};
     use std::sync::Arc;
     use winit::{
         application::ApplicationHandler,
@@ -40,8 +40,8 @@ fn main() {
                     );
                     ui.label(&format!("count: {m}"));
                     ui.row(Style::default().gap(8.0), |ui| {
-                        ui.button_msg("-", Msg::Dec);
-                        ui.button_msg("+", Msg::Inc);
+                        ui.add(Button::new("-").on_press(Msg::Dec));
+                        ui.add(Button::new("+").on_press(Msg::Inc));
                     });
                 },
             );
