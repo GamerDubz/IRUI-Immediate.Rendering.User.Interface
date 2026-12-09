@@ -33,11 +33,11 @@ impl Program for EffectsDemo {
     type Model = Model;
     type Msg = Msg;
 
-    fn update(m: &mut Model, msg: Msg) -> Command<Msg> {
+    fn update(m: &mut Model, msg: Msg) -> Task<Msg> {
         match msg {
             // Blocking I/O goes to a background thread; the result comes back
             // as a message on the UI thread.
-            Msg::LoadFile => Command::spawn_blocking(
+            Msg::LoadFile => Task::spawn_blocking(
                 || std::fs::read_to_string("Cargo.toml").map_err(|e| e.to_string()),
                 Msg::FileLoaded,
             ),
@@ -46,22 +46,22 @@ impl Program for EffectsDemo {
                 toast(m, "File loaded")
             }
             // Any future works; this one stands in for an API call.
-            Msg::Ask => Command::perform(async { 6 * 7 }, Msg::Answered),
+            Msg::Ask => Task::perform(async { 6 * 7 }, Msg::Answered),
             Msg::Answered(n) => {
                 m.answer = Some(n);
                 toast(m, "Answer received")
             }
             Msg::HideToast => {
                 m.toast = None;
-                Command::none()
+                Task::none()
             }
             Msg::StartStop => {
                 m.running = !m.running;
-                Command::none()
+                Task::none()
             }
             Msg::Tick => {
                 m.tenths += 1;
-                Command::none()
+                Task::none()
             }
         }
     }
@@ -108,14 +108,14 @@ impl Program for EffectsDemo {
 }
 
 /// Show a toast for two seconds, restarting the timer if one is showing.
-fn toast(m: &mut Model, text: &'static str) -> Command<Msg> {
+fn toast(m: &mut Model, text: &'static str) -> Task<Msg> {
     if let Some(old) = m.toast_timer.take() {
         old.abort();
     }
     m.toast = Some(text);
-    let (cmd, handle) = Command::after(Duration::from_secs(2), Msg::HideToast).abortable();
+    let (task, handle) = Task::after(Duration::from_secs(2), Msg::HideToast).abortable();
     m.toast_timer = Some(handle);
-    cmd
+    task
 }
 
 fn main() {

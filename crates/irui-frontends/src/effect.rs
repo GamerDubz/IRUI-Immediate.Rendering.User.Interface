@@ -1,6 +1,6 @@
 //! Side effects for the Elm-style [`Program`](crate::ui::Program).
 //!
-//! [`Program::update`](crate::ui::Program::update) returns a [`Command`]: work
+//! [`Program::update`](crate::ui::Program::update) returns a [`Task`]: work
 //! to run after the model changed, whose results come back as messages.
 //! [`Program::subscription`](crate::ui::Program::subscription) declares
 //! [`Subscription`]s: long-lived sources of messages, such as a clock tick,
@@ -8,18 +8,22 @@
 //!
 //! | You want to…                         | Use                                   |
 //! |--------------------------------------|---------------------------------------|
-//! | do nothing                           | [`Command::none`]                     |
-//! | send yourself a message right away   | [`Command::done`]                     |
-//! | send a message after a delay         | [`Command::after`]                    |
-//! | await a future (HTTP client, channel) | [`Command::perform`]                 |
-//! | run blocking work (file I/O, CPU)    | [`Command::spawn_blocking`]           |
-//! | run several of the above             | [`Command::batch`]                    |
-//! | cancel work in flight                | [`Command::abortable`]                |
+//! | do nothing                           | [`Task::none`]                     |
+//! | send yourself a message right away   | [`Task::done`]                     |
+//! | send a message after a delay         | [`Task::after`]                    |
+//! | await a future (HTTP client, channel) | [`Task::perform`]                 |
+//! | run blocking work (file I/O, CPU)    | [`Task::spawn_blocking`]           |
+//! | run several of the above             | [`Task::batch`]                    |
+//! | cancel work in flight                | [`Task::abortable`]                |
 //! | tick while a condition holds         | [`Subscription::every`]               |
+//!
+//! `Task` follows Iced's `Task` (`none`, `done`, `perform`, `batch`, `map`,
+//! `abortable`). It is unrelated to [`App::spawn_task`](crate::ui::App::spawn_task),
+//! which steps a closure once per frame.
 //!
 //! Everything runs without an async runtime dependency. Futures are polled on
 //! the UI thread by a small built-in executor, so they must not block; put
-//! blocking calls in [`Command::spawn_blocking`], which uses a `std` thread.
+//! blocking calls in [`Task::spawn_blocking`], which uses a `std` thread.
 //! Futures that need a specific runtime (for example Tokio's I/O types) can be
 //! driven from `spawn_blocking` with that runtime's `block_on`.
 //!
@@ -31,7 +35,7 @@
 //! effects in flight still costs nothing while idle.
 //!
 //! ```
-//! use irui_frontends::effect::Command;
+//! use irui_frontends::effect::Task;
 //! use irui_frontends::ui::{Program, Ui};
 //! use std::time::Duration;
 //!
@@ -45,23 +49,23 @@
 //! impl Program for Notes {
 //!     type Model = Model;
 //!     type Msg = Msg;
-//!     fn update(m: &mut Model, msg: Msg) -> Command<Msg> {
+//!     fn update(m: &mut Model, msg: Msg) -> Task<Msg> {
 //!         match msg {
-//!             Msg::Load => Command::spawn_blocking(
+//!             Msg::Load => Task::spawn_blocking(
 //!                 || std::fs::read_to_string("notes.txt").unwrap_or_default(),
 //!                 Msg::Loaded,
 //!             ),
 //!             Msg::Loaded(text) => {
 //!                 m.text = Some(text);
-//!                 Command::none()
+//!                 Task::none()
 //!             }
 //!             Msg::Saved => {
 //!                 m.saved = true;
-//!                 Command::after(Duration::from_secs(2), Msg::HideSaved)
+//!                 Task::after(Duration::from_secs(2), Msg::HideSaved)
 //!             }
 //!             Msg::HideSaved => {
 //!                 m.saved = false;
-//!                 Command::none()
+//!                 Task::none()
 //!             }
 //!         }
 //!     }
@@ -92,34 +96,34 @@ enum Op<M> {
 /// Work returned from [`Program::update`](crate::ui::Program::update) whose
 /// results come back as messages.
 ///
-/// A `Command` does nothing until the [`App`](crate::ui::App) that received it
+/// A `Task` does nothing until the [`App`](crate::ui::App) that received it
 /// runs it. Build one with the constructors below and combine several with
-/// [`Command::batch`].
-#[must_use = "a Command does nothing unless it is returned from update"]
-pub struct Command<M> {
+/// [`Task::batch`].
+#[must_use = "a Task does nothing unless it is returned from update"]
+pub struct Task<M> {
     ops: Vec<(Op<M>, Option<AbortHandle>)>,
 }
 
-impl<M> Default for Command<M> {
+impl<M> Default for Task<M> {
     fn default() -> Self {
         Self::none()
     }
 }
 
-impl<M> std::fmt::Debug for Command<M> {
+impl<M> std::fmt::Debug for Task<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Command")
+        f.debug_struct("Task")
             .field("ops", &self.ops.len())
             .finish()
     }
 }
 
-impl<M> Command<M> {
-    /// A command that does nothing.
+impl<M> Task<M> {
+    /// A task that does nothing.
     pub const fn none() -> Self {
         Self { ops: Vec::new() }
     }
-    /// True if this command does nothing.
+    /// True if this task does nothing.
     pub fn is_none(&self) -> bool {
         self.ops.is_empty()
     }
@@ -133,15 +137,15 @@ impl<M> Command<M> {
     pub fn after(delay: Duration, msg: M) -> Self {
         Self::one(Op::After(delay, msg))
     }
-    /// Run all of `commands`.
-    pub fn batch(commands: impl IntoIterator<Item = Command<M>>) -> Self {
+    /// Run all of `tasks`.
+    pub fn batch(tasks: impl IntoIterator<Item = Task<M>>) -> Self {
         Self {
-            ops: commands.into_iter().flat_map(|c| c.ops).collect(),
+            ops: tasks.into_iter().flat_map(|c| c.ops).collect(),
         }
     }
-    /// Make this command cancellable.
+    /// Make this task cancellable.
     ///
-    /// Calling [`AbortHandle::abort`] drops whatever part of the command has
+    /// Calling [`AbortHandle::abort`] drops whatever part of the task has
     /// not delivered its message yet. A `spawn_blocking` job that is already
     /// running finishes on its thread, but its result is discarded.
     pub fn abortable(mut self) -> (Self, AbortHandle) {
@@ -158,7 +162,7 @@ impl<M> Command<M> {
     }
 }
 
-impl<M: 'static> Command<M> {
+impl<M: 'static> Task<M> {
     /// Await `future` on the UI thread and turn its output into a message.
     ///
     /// The future is polled only when its waker fires, so it must not block.
@@ -181,11 +185,11 @@ impl<M: 'static> Command<M> {
             f(r.expect("spawn_blocking job panicked"))
         })
     }
-    /// Turn every message this command produces into another type, for
-    /// example to embed a child component's commands in a parent's.
-    pub fn map<N: 'static>(self, f: impl Fn(M) -> N + 'static) -> Command<N> {
+    /// Turn every message this task produces into another type, for
+    /// example to embed a child component's tasks in a parent's.
+    pub fn map<N: 'static>(self, f: impl Fn(M) -> N + 'static) -> Task<N> {
         let f = Rc::new(f);
-        Command {
+        Task {
             ops: self
                 .ops
                 .into_iter()
@@ -203,12 +207,12 @@ impl<M: 'static> Command<M> {
     }
 }
 
-/// Cancels a command made with [`Command::abortable`].
+/// Cancels a task made with [`Task::abortable`].
 #[derive(Debug, Clone, Default)]
 pub struct AbortHandle(Rc<Cell<bool>>);
 
 impl AbortHandle {
-    /// Stop the command. Messages it has already delivered stay delivered.
+    /// Stop the task. Messages it has already delivered stay delivered.
     pub fn abort(&self) {
         self.0.set(true);
     }
@@ -388,7 +392,7 @@ impl Wake for TaskWaker {
     }
 }
 
-struct Task<M> {
+struct Job<M> {
     future: LocalFuture<M>,
     abort: Option<AbortHandle>,
 }
@@ -410,7 +414,7 @@ struct Running<M> {
 pub(crate) struct Runtime<M> {
     queue: VecDeque<M>,
     timers: Vec<Timer<M>>,
-    tasks: Vec<Option<Task<M>>>,
+    tasks: Vec<Option<Job<M>>>,
     free: Vec<usize>,
     subs: Vec<Running<M>>,
     shared: Arc<Shared>,
@@ -438,7 +442,7 @@ impl<M: Clone> Runtime<M> {
             .unwrap_or_else(PoisonError::into_inner) = Some(f);
     }
 
-    pub(crate) fn spawn(&mut self, cmd: Command<M>) {
+    pub(crate) fn spawn(&mut self, cmd: Task<M>) {
         let now = Instant::now();
         for (op, abort) in cmd.ops {
             if abort.as_ref().is_some_and(AbortHandle::is_aborted) {
@@ -452,7 +456,7 @@ impl<M: Clone> Runtime<M> {
                     abort,
                 }),
                 Op::Future(future) => {
-                    let task = Some(Task { future, abort });
+                    let task = Some(Job { future, abort });
                     let id = match self.free.pop() {
                         Some(id) => {
                             self.tasks[id] = task;
@@ -600,21 +604,21 @@ mod tests {
     #[test]
     fn done_batch_and_map() {
         let mut rt = Runtime::default();
-        let cmd = Command::batch([Command::done(1), Command::none(), Command::done(2)]);
+        let cmd = Task::batch([Task::done(1), Task::none(), Task::done(2)]);
         rt.spawn(cmd.map(|m| m * 10));
         assert_eq!(drain(&mut rt), [10, 20]);
-        assert!(Command::<i32>::none().is_none() && rt.deadline().is_none());
+        assert!(Task::<i32>::none().is_none() && rt.deadline().is_none());
     }
 
     #[test]
     fn futures_resolve_and_abort() {
         let mut rt = Runtime::default();
-        rt.spawn(Command::perform(async { 2 }, |v| v + 1));
+        rt.spawn(Task::perform(async { 2 }, |v| v + 1));
         assert!(rt.has_ready());
         assert_eq!(drain(&mut rt), [3]);
         assert_eq!(rt.in_flight(), 0);
 
-        let (cmd, h) = Command::perform(std::future::pending::<i32>(), |v| v).abortable();
+        let (cmd, h) = Task::perform(std::future::pending::<i32>(), |v| v).abortable();
         rt.spawn(cmd);
         assert_eq!((drain(&mut rt), rt.in_flight()), (vec![], 1));
         h.abort();
@@ -634,7 +638,7 @@ mod tests {
         // The job waits until the first poll has parked the future, so its
         // completion has to go through the waker.
         let (go, gate) = std::sync::mpsc::channel::<()>();
-        rt.spawn(Command::spawn_blocking(
+        rt.spawn(Task::spawn_blocking(
             move || {
                 gate.recv().unwrap();
                 6 * 7
@@ -656,8 +660,8 @@ mod tests {
     #[test]
     fn timers_fire_after_deadline_and_can_be_aborted() {
         let mut rt = Runtime::default();
-        rt.spawn(Command::after(Duration::from_secs(60), 1));
-        let (cmd, h) = Command::after(Duration::from_secs(1), 2).abortable();
+        rt.spawn(Task::after(Duration::from_secs(60), 1));
+        let (cmd, h) = Task::after(Duration::from_secs(1), 2).abortable();
         rt.spawn(cmd);
         let now = Instant::now();
         assert!(rt

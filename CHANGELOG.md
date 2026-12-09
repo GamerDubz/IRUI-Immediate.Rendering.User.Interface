@@ -7,7 +7,7 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 ### Added
 
 - Side effects in the Elm-style app model: `Program::update` returns a
-  `Command` (`none`, `done`, `after`, `perform` for futures,
+  `Task` (`none`, `done`, `after`, `perform` for futures,
   `spawn_blocking` for blocking work, `batch`, `map`, `abortable`), and the new
   `Program::subscription` declares recurring messages with
   `Subscription::every`. Effects need no async runtime dependency; the window
@@ -47,10 +47,10 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Changed
 
-- **Breaking:** `Program::update` now returns `Command<Self::Msg>`. Existing
-  apps add `-> Command<Msg>` to the signature and end `update` with
-  `Command::none()`.
-- `App::dispatch` starts the command `update` returns.
+- **Breaking:** `Program::update` now returns `Task<Self::Msg>`. Existing
+  apps add `-> Task<Msg>` to the signature and end `update` with
+  `Task::none()`.
+- `App::dispatch` starts the task `update` returns.
 - `Ui::memo` also reruns when a signal read inside it changes, and it keeps clicks,
   keyboard input, focus, accessibility labels, signal bindings and motions working
   inside reused subtrees. Before, a reused subtree dropped them. Cached subtrees that

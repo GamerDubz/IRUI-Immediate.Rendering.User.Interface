@@ -10,8 +10,8 @@ struct DashFastApp;
 impl Program for DashFastApp {
     type Model = DashModel;
     type Msg = NoMsg;
-    fn update(_: &mut DashModel, _: NoMsg) -> Command<Self::Msg> {
-        Command::none()
+    fn update(_: &mut DashModel, _: NoMsg) -> Task<Self::Msg> {
+        Task::none()
     }
     fn view(m: &mut DashModel, ui: &mut Ui<'_, NoMsg>) {
         let t = m.tick.get();
@@ -44,8 +44,8 @@ struct Virt10kApp;
 impl Program for Virt10kApp {
     type Model = Signal<u64>;
     type Msg = NoMsg;
-    fn update(_: &mut Signal<u64>, _: NoMsg) -> Command<Self::Msg> {
-        Command::none()
+    fn update(_: &mut Signal<u64>, _: NoMsg) -> Task<Self::Msg> {
+        Task::none()
     }
     fn view(tick: &mut Signal<u64>, ui: &mut Ui<'_, NoMsg>) {
         let t = tick.get();

@@ -18,7 +18,7 @@
 //! rendering via `GpuDevice`, windowing via `run_windowed` (or any loop that
 //! produces `FrameInput` and calls `App::frame_with`).
 
-use crate::effect::Command;
+use crate::effect::Task;
 use crate::ui::{Program, Ui};
 
 /// Convert a custom widget's accessibility description to an AccessKit node
@@ -159,8 +159,8 @@ pub struct Immediate<T>(pub T);
 impl<T: ImmediateApp> Program for Immediate<T> {
     type Model = T;
     type Msg = NoMsg;
-    fn update(_: &mut T, _: NoMsg) -> Command<Self::Msg> {
-        Command::none()
+    fn update(_: &mut T, _: NoMsg) -> Task<Self::Msg> {
+        Task::none()
     }
     fn view(m: &mut T, ui: &mut Ui<'_, NoMsg>) {
         T::ui(m, ui);
@@ -186,9 +186,9 @@ pub struct ViewProgramApp<T: ViewProgram>(pub std::marker::PhantomData<T>);
 impl<T: ViewProgram> Program for ViewProgramApp<T> {
     type Model = T::State;
     type Msg = T::Msg;
-    fn update(m: &mut T::State, msg: T::Msg) -> Command<Self::Msg> {
+    fn update(m: &mut T::State, msg: T::Msg) -> Task<Self::Msg> {
         T::event(m, msg);
-        Command::none()
+        Task::none()
     }
     fn view(m: &mut T::State, ui: &mut Ui<'_, T::Msg>) {
         T::view(m, ui);

@@ -7,8 +7,8 @@ macro_rules! view_app {
         impl Program for $name {
             type Model = $model;
             type Msg = ();
-            fn update(_: &mut $model, _: ()) -> Command<Self::Msg> {
-                Command::none()
+            fn update(_: &mut $model, _: ()) -> Task<Self::Msg> {
+                Task::none()
             }
             fn view($m: &mut $model, $ui: &mut Ui<'_, ()>) {
                 $body
@@ -77,12 +77,12 @@ struct CounterApp;
 impl Program for CounterApp {
     type Model = Counter;
     type Msg = Msg;
-    fn update(m: &mut Counter, msg: Msg) -> Command<Self::Msg> {
+    fn update(m: &mut Counter, msg: Msg) -> Task<Self::Msg> {
         match msg {
             Msg::Inc => m.count += 1,
             Msg::Dec => m.count -= 1,
         }
-        Command::none()
+        Task::none()
     }
     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
         let t = m.tick.get();
@@ -924,9 +924,9 @@ fn harness_window_custom_widget_and_virtual_list() {
     impl Program for WinApp {
         type Model = (i32, String);
         type Msg = M7;
-        fn update(m: &mut Self::Model, _: M7) -> Command<Self::Msg> {
+        fn update(m: &mut Self::Model, _: M7) -> Task<Self::Msg> {
             m.0 += 1;
-            Command::none()
+            Task::none()
         }
         fn view(m: &mut Self::Model, ui: &mut Ui<'_, M7>) {
             ui.window("Harness Window", Style::default(), |ui| {
@@ -1179,9 +1179,9 @@ fn identity_damage_ordering_seams_progress_and_incremental() {
     impl Program for OrderApp {
         type Model = (String, String);
         type Msg = OMsg;
-        fn update(m: &mut Self::Model, _: OMsg) -> Command<Self::Msg> {
+        fn update(m: &mut Self::Model, _: OMsg) -> Task<Self::Msg> {
             m.1 = m.0.clone();
-            Command::none()
+            Task::none()
         }
         fn view(m: &mut Self::Model, ui: &mut Ui<'_, OMsg>) {
             ui.column(Style::default().grow(1.0).gap(4.0), |ui| {

@@ -6,8 +6,8 @@ struct LargeApp;
 impl Program for LargeApp {
     type Model = Signal<u64>;
     type Msg = ();
-    fn update(_: &mut Signal<u64>, _: ()) -> Command<Self::Msg> {
-        Command::none()
+    fn update(_: &mut Signal<u64>, _: ()) -> Task<Self::Msg> {
+        Task::none()
     }
     fn view(tick: &mut Signal<u64>, ui: &mut Ui<'_, ()>) {
         let t = tick.get();

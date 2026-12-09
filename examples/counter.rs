@@ -11,13 +11,13 @@ struct CounterApp;
 impl Program for CounterApp {
     type Model = i32;
     type Msg = Msg;
-    fn update(m: &mut i32, msg: Msg) -> Command<Self::Msg> {
+    fn update(m: &mut i32, msg: Msg) -> Task<Self::Msg> {
         match msg {
             Msg::Inc => *m += 1,
             Msg::Dec => *m -= 1,
             Msg::Reset => *m = 0,
         }
-        Command::none()
+        Task::none()
     }
     fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
         ui.column(

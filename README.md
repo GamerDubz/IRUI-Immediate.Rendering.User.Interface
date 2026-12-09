@@ -55,9 +55,9 @@ struct CounterApp;
 impl Program for CounterApp {
     type Model = Counter;
     type Msg = Msg;
-    fn update(m: &mut Counter, msg: Msg) -> Command<Msg> {
+    fn update(m: &mut Counter, msg: Msg) -> Task<Msg> {
         match msg { Msg::Inc => m.count += 1, Msg::Dec => m.count -= 1 }
-        Command::none() // no side effects
+        Task::none() // no side effects
     }
     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0).grow(1.0), |ui| {

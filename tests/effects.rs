@@ -1,4 +1,4 @@
-//! Commands and subscriptions returned from `Program` run through `App`.
+//! Tasks and subscriptions returned from `Program` run through `App`.
 
 use irui::*;
 use std::time::{Duration, Instant};
@@ -26,11 +26,11 @@ struct Effects;
 impl Program for Effects {
     type Model = Model;
     type Msg = Msg;
-    fn update(m: &mut Model, msg: Msg) -> Command<Msg> {
+    fn update(m: &mut Model, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Load => {
                 m.status = "loading".into();
-                Command::spawn_blocking(
+                Task::spawn_blocking(
                     || {
                         std::thread::sleep(Duration::from_millis(50));
                         "from disk".to_owned()
@@ -40,22 +40,22 @@ impl Program for Effects {
             }
             Msg::Loaded(s) => {
                 m.status = s;
-                Command::none()
+                Task::none()
             }
-            Msg::Fetch => Command::perform(async { 40 + 2 }, |n| Msg::Loaded(format!("got {n}"))),
-            Msg::Later => Command::after(Duration::from_millis(20), Msg::Loaded("later".into())),
+            Msg::Fetch => Task::perform(async { 40 + 2 }, |n| Msg::Loaded(format!("got {n}"))),
+            Msg::Later => Task::after(Duration::from_millis(20), Msg::Loaded("later".into())),
             Msg::StartTicks => {
                 m.ticking = true;
-                Command::none()
+                Task::none()
             }
             Msg::Tick => {
                 m.ticks += 1;
                 m.ticking = m.ticks < 3;
-                Command::none()
+                Task::none()
             }
             Msg::Echo => {
                 m.echo += 1;
-                Command::done(Msg::Echo)
+                Task::done(Msg::Echo)
             }
         }
     }
@@ -142,7 +142,7 @@ fn subscription_runs_while_model_asks_for_it() {
 }
 
 #[test]
-fn self_sending_command_does_not_freeze_a_frame() {
+fn self_sending_task_does_not_freeze_a_frame() {
     let mut h = harness();
     h.app.dispatch(Msg::Echo);
     h.frame(&FrameInput::default());

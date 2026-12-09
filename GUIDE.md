@@ -17,9 +17,9 @@ struct CounterApp;
 impl Program for CounterApp {
     type Model = Model;
     type Msg = Msg;
-    fn update(m: &mut Model, msg: Msg) -> Command<Msg> {
+    fn update(m: &mut Model, msg: Msg) -> Task<Msg> {
         match msg { Msg::Inc => m.count += 1, Msg::Dec => m.count -= 1 }
-        Command::none() // no side effects
+        Task::none() // no side effects
     }
     fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0).grow(1.0), |ui| {
@@ -44,27 +44,27 @@ in tests finds a button's laid-out rect for simulating clicks.
 
 ## 2. Side effects and async work — `examples/effects.rs`
 
-`update` returns a `Command`: work to run after the model changed, whose
-result comes back as another message. Return `Command::none()` when there is
+`update` returns a `Task`: work to run after the model changed, whose
+result comes back as another message. Return `Task::none()` when there is
 nothing to do.
 
 ```rust
 use std::time::Duration;
 
-fn update(m: &mut Model, msg: Msg) -> Command<Msg> {
+fn update(m: &mut Model, msg: Msg) -> Task<Msg> {
     match msg {
         // Blocking I/O runs on a background thread.
-        Msg::Open => Command::spawn_blocking(
+        Msg::Open => Task::spawn_blocking(
             || std::fs::read_to_string("notes.txt").map_err(|e| e.to_string()),
             Msg::Opened,
         ),
-        Msg::Opened(text) => { m.text = Some(text); Command::none() }
+        Msg::Opened(text) => { m.text = Some(text); Task::none() }
         // Any future: an HTTP client, a channel, a database driver.
-        Msg::Refresh => Command::perform(fetch_items(), Msg::Items),
-        Msg::Items(items) => { m.items = items; Command::none() }
+        Msg::Refresh => Task::perform(fetch_items(), Msg::Items),
+        Msg::Items(items) => { m.items = items; Task::none() }
         // A message to yourself later; no thread involved.
-        Msg::Saved => Command::after(Duration::from_secs(2), Msg::HideToast),
-        Msg::HideToast => { m.toast = None; Command::none() }
+        Msg::Saved => Task::after(Duration::from_secs(2), Msg::HideToast),
+        Msg::HideToast => { m.toast = None; Task::none() }
     }
 }
 
@@ -80,9 +80,9 @@ fn subscription(m: &Model) -> Subscription<Msg> {
 
 | Want | Use |
 |------|-----|
-| several effects at once | `Command::batch([a, b])` |
-| cancel in-flight work | `let (cmd, handle) = cmd.abortable();` then `handle.abort()` |
-| embed a child's commands | `child_cmd.map(Msg::Child)` |
+| several effects at once | `Task::batch([a, b])` |
+| cancel in-flight work | `let (task, handle) = task.abortable();` then `handle.abort()` |
+| embed a child's tasks | `child_task.map(Msg::Child)` |
 | a subscription per list item | `Subscription::every(..).with_key(item.id)` |
 
 Futures are polled on the UI thread by a built-in executor with no runtime
@@ -95,7 +95,7 @@ is on screen in the frame that receives it. The windowed and terminal runners
 wake for finished work and timers on their own; with nothing in flight
 `app.wake_deadline()` is `None` and the app sleeps. Custom hosts call
 `app.set_waker(..)` and run a frame when it fires. In tests,
-`app.settle(timeout)` runs frames until every command has delivered.
+`app.settle(timeout)` runs frames until every task has delivered.
 
 ## 3. Immediate responses
 

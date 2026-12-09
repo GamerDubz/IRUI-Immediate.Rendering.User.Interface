@@ -191,8 +191,8 @@ enum Demo {}
 impl Program for Demo {
     type Model = Panels;
     type Msg = ();
-    fn update(_: &mut Panels, _: ()) -> Command<Self::Msg> {
-        Command::none()
+    fn update(_: &mut Panels, _: ()) -> Task<Self::Msg> {
+        Task::none()
     }
     fn view(m: &mut Panels, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().grow(1.0), |ui| {
