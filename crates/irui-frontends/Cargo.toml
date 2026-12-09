@@ -2,6 +2,7 @@
 name = "irui-frontends"
 version = "0.1.1"
 edition = "2021"
+rust-version.workspace = true
 description = "IRUI Layer 1 front-end: the immediate/Elm Rust API (Ui/App/Program, app-shape adapters, normalized ui-events input) over irui-core."
 license.workspace = true
 repository.workspace = true

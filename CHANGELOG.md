@@ -4,6 +4,11 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+### Added
+
+- Declared a minimum supported Rust version of 1.96 (`rust-version` in every
+  workspace crate), with a CI job that checks the workspace on that toolchain.
+
 ### Changed
 
 - The framework comparison benchmarks and their patched third-party crates moved to

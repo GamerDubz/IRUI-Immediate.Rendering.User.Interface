@@ -2,6 +2,7 @@
 name = "irui-backend-os"
 version = "0.1.1"
 edition = "2021"
+rust-version.workspace = true
 description = "IRUI Layer 4 native OS projector: diff arena snapshots onto live native widgets (changed properties only). Win32, AppKit, GTK and UIKit hosts behind the `windows`, `appkit`, `gtk` and `uikit` features."
 license.workspace = true
 repository.workspace = true

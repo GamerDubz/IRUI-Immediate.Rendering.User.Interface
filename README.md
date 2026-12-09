@@ -3,6 +3,7 @@
 [![Rust checks](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/actions/workflows/check.yml/badge.svg)](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/actions/workflows/check.yml)
 [![crates.io](https://img.shields.io/crates/v/irui.svg)](https://crates.io/crates/irui)
 [![docs.rs](https://docs.rs/irui/badge.svg)](https://docs.rs/irui)
+[![MSRV 1.96](https://img.shields.io/badge/MSRV-1.96-orange.svg)](#minimum-supported-rust-version)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 IRUI (Immediate Rendering User Interface) is an immediate-mode UI library for
@@ -26,7 +27,7 @@ renders through a GPU renderer, a software rasterizer or a terminal.
 
 ## Quickstart
 
-Install stable Rust, then add [IRUI on crates.io](https://crates.io/crates/irui)
+Install Rust 1.96 or newer, then add [IRUI on crates.io](https://crates.io/crates/irui)
 to a Cargo project.
 
 ```sh
@@ -156,6 +157,13 @@ color emoji are outside the current glyph interface.
 
 An `App` owns one window's scene. Multiple windows are coordinated by
 the host. Windowed coordinates currently use physical pixels.
+
+## Minimum supported Rust version
+
+IRUI builds on Rust 1.96 and newer, with every Cargo feature enabled. CI
+checks the whole workspace on 1.96 so the floor stays accurate. Raising it
+is a minor-version change and is noted in the [changelog](CHANGELOG.md).
+The `parley-text` feature's dependencies set this floor today.
 
 ## Documentation
 

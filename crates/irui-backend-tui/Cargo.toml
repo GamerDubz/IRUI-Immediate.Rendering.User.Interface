@@ -2,6 +2,7 @@
 name = "irui-backend-tui"
 version = "0.1.1"
 edition = "2021"
+rust-version.workspace = true
 description = "IRUI Layer 4 terminal target: ANSI TerminalDevice with UAX#14 wrapping and a crossterm input runner over the same scene/layout tree."
 license.workspace = true
 repository.workspace = true
