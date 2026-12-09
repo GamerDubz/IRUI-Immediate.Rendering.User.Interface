@@ -3,10 +3,14 @@
 //! frame pipeline: view -> hash -> cached layout -> diff -> damage -> pooled
 //! scene -> batched GPU calls + CPU rasterizer.
 
+use crate::effect::{Runtime, Subscription, Task};
 use irui_core::anim::Spring;
 use irui_core::core::*;
 use irui_core::executor::{Executor, TaskId};
 use irui_core::render::*;
+use irui_core::text_edit::{
+    EditCommand, EditState, FieldGeom, KeyMods, Motion, Segmenter, TextBuffer,
+};
 use irui_core::tree::*;
 use std::any::Any;
 use std::collections::{HashSet, VecDeque};
@@ -14,8 +18,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod text_view;
+pub use text_view::TextView;
+
 /// Node ID of the root container every view builds into.
 pub const ROOT_ID: NodeId = 0xffff_ffff_ffff_fffe;
+
+mod widgets;
+use irui_core::theme::Theme;
 
 macro_rules! fns {
     ($($item:item)*) => { $($item)* };
@@ -80,13 +90,38 @@ pub struct FrameInput {
     pub paste: Option<String>,
     /// IME pre-edit composition string (display only until commit).
     pub ime_composition: Option<String>,
+    /// The IME's caret inside `ime_composition`, as a byte offset.
+    pub ime_cursor: Option<usize>,
     /// IME committed string to insert at the cursor.
     pub ime_commit: Option<String>,
     /// Discrete key for this frame.
     pub key: Option<KeyAction>,
+    /// Shift and word modifiers held with `key`, `backspace` or a click.
+    pub mods: KeyMods,
+    /// Select all, copy, cut, undo or redo shortcut.
+    pub command: Option<EditCommand>,
     /// An assistive-technology Click action directed to a node by identity.
     pub access_click: Option<NodeId>,
+    /// Set a widget's value from outside the pointer and keyboard path: a
+    /// native control a host projects the widget onto, or an assistive
+    /// technology's "set value" action. `text_input` takes `Text` and
+    /// `slider` takes `Number` in `0.0..=1.0`; other targets ignore it.
+    pub access_value: Option<(NodeId, AccessValue)>,
 }
+
+/// Text colour (`0xRRGGBB`) of an empty text field's placeholder. Native
+/// hosts use it to tell a placeholder from typed text in a snapshot.
+pub const PLACEHOLDER_FG: u32 = 0x8a8a95;
+
+/// A value for [`FrameInput::access_value`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccessValue {
+    /// New contents of a text field.
+    Text(String),
+    /// New position of a slider, `0.0..=1.0`.
+    Number(f64),
+}
+
 impl FrameInput {
     /// Whether this frame carries any input beyond pointer position.
     pub fn has_events(&self) -> bool {
@@ -99,17 +134,24 @@ impl FrameInput {
             || self.ime_composition.is_some()
             || self.ime_commit.is_some()
             || self.key.is_some()
+            || self.command.is_some()
             || self.access_click.is_some()
+            || self.access_value.is_some()
     }
-    fn commits(&self) -> impl Iterator<Item = &str> {
-        [
-            self.paste.as_deref(),
-            self.ime_commit.as_deref(),
-            Some(self.text.as_str()),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
+    /// One-shot input (clicks, keys, text, scroll, accessibility actions),
+    /// as opposed to state that persists across frames (pointer position,
+    /// held button, IME preedit).
+    fn has_edge_events(&self) -> bool {
+        self.click_edge
+            || self.scroll_y != 0.0
+            || !self.text.is_empty()
+            || self.backspace
+            || self.paste.is_some()
+            || self.ime_commit.is_some()
+            || self.key.is_some()
+            || self.command.is_some()
+            || self.access_click.is_some()
+            || self.access_value.is_some()
     }
 }
 
@@ -129,15 +171,28 @@ impl FrameInput {
 /// frame's laid-out rects**, which are known before the view runs: a click
 /// on a widget that first appears this frame registers next frame
 /// (one-frame latency for newly-created widgets only).
+///
+/// `update` returns a [`Task`] for side effects (file or network I/O,
+/// timers, background work); their results come back to `update` as more
+/// messages. Return [`Task::none()`] when there is nothing to do. Each
+/// frame, messages from finished effects, timers and subscriptions go through
+/// `update` first, before the view; after each batch of updates,
+/// [`subscription`](Self::subscription) is asked again.
 pub trait Program {
     /// Application state.
     type Model;
     /// Messages emitted by `*_msg` widgets and handled in [`update`](Program::update).
     type Msg: Clone;
-    /// Applies one message to the model. Runs after the view, in queue order.
-    fn update(model: &mut Self::Model, msg: Self::Msg);
+    /// Applies one message to the model and returns the side effects to run.
+    fn update(model: &mut Self::Model, msg: Self::Msg) -> Task<Self::Msg>;
     /// Builds the UI for the current model.
     fn view(model: &mut Self::Model, ui: &mut Ui<'_, Self::Msg>);
+    /// Long-lived message sources, such as a clock tick, that should run
+    /// while the model is in its current state. Called after every `update`;
+    /// see [`Subscription`].
+    fn subscription(_model: &Self::Model) -> Subscription<Self::Msg> {
+        Subscription::none()
+    }
     /// Observe the completed frame, including skipped frames. Model changes
     /// made here can be shown on the next frame with `App::wake_in`.
     fn after_frame(_app: &mut App<Self>, _input: &FrameInput)
@@ -261,6 +316,11 @@ pub struct Ui<'a, M> {
     /// Node ids whose paint must be damaged this frame even if their
     /// structural hash is unchanged (custom-widget internal state changes).
     pub force_damage: Vec<NodeId>,
+    ext: widgets::WidgetState,
+    edit_states: FastMap<NodeId, EditState>,
+    clipboard_out: Option<String>,
+    ime_area: Option<Rect>,
+    text_cache: Option<&'a TextCache>,
 }
 
 #[inline(always)]
@@ -271,55 +331,98 @@ fn location_hash(loc: &'static std::panic::Location<'static>) -> u64 {
     )
 }
 
-trait Editable {
-    fn apply_key_ed(&mut self, k: KeyAction);
-    fn backspace_ed(&mut self);
-    fn insert_ed(&mut self, s: &str);
-    fn cursor_ed(&self) -> usize;
-    fn text_ed(&self) -> String;
+/// A buffer a text widget edits, plus how it behaves.
+trait EditTarget: TextBuffer {
+    /// Enter inserts a newline, Up/Down move between lines.
+    const MULTILINE: bool;
+    /// The buffer's own caret, for types that carry one.
+    fn caret(&self) -> Option<usize> {
+        None
+    }
+    fn set_caret(&mut self, _at: usize) {}
 }
 
-macro_rules! impl_editable {
-    ($ty:ty, $text:expr) => {
-        impl Editable for $ty {
-            fn apply_key_ed(&mut self, k: KeyAction) {
-                #[cfg(feature = "grapheme")]
-                {
-                    use irui_layout::grapheme::GraphemeEdit;
-                    match k {
-                        KeyAction::Left => self.move_left_grapheme(),
-                        KeyAction::Right => self.move_right_grapheme(),
-                        KeyAction::Delete => self.delete_grapheme(),
-                        _ => self.apply_key(k),
-                    }
-                }
-                #[cfg(not(feature = "grapheme"))]
-                self.apply_key(k);
-            }
-            fn backspace_ed(&mut self) {
-                #[cfg(feature = "grapheme")]
-                <$ty as irui_layout::grapheme::GraphemeEdit>::backspace_grapheme(self);
-                #[cfg(not(feature = "grapheme"))]
-                self.backspace();
-            }
-            fn insert_ed(&mut self, s: &str) {
-                self.insert_str(s);
-            }
-            fn cursor_ed(&self) -> usize {
-                self.cursor
-            }
-            fn text_ed(&self) -> String {
-                ($text)(self)
-            }
-        }
-    };
+impl EditTarget for String {
+    const MULTILINE: bool = false;
 }
-impl_editable!(TextEditor, |e: &TextEditor| e.text.clone());
+
+/// `text_area`'s view of a `String`: same buffer, multi-line behaviour.
+struct Area<'s>(&'s mut String);
+impl TextBuffer for Area<'_> {
+    fn text(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(self.0)
+    }
+    fn replace(&mut self, range: std::ops::Range<usize>, with: &str) {
+        self.0.replace_range(range, with);
+    }
+}
+impl EditTarget for Area<'_> {
+    const MULTILINE: bool = true;
+}
+
+impl EditTarget for TextEditor {
+    const MULTILINE: bool = true;
+    fn caret(&self) -> Option<usize> {
+        Some(self.cursor)
+    }
+    fn set_caret(&mut self, at: usize) {
+        self.cursor = at;
+    }
+}
+
 #[cfg(feature = "rope")]
-impl_editable!(
-    irui_layout::rope_editor::RopeEditor,
-    |e: &irui_layout::rope_editor::RopeEditor| e.text()
-);
+impl EditTarget for irui_layout::rope_editor::RopeEditor {
+    const MULTILINE: bool = true;
+    fn caret(&self) -> Option<usize> {
+        Some(self.cursor)
+    }
+    fn set_caret(&mut self, at: usize) {
+        self.cursor = at;
+    }
+}
+
+/// Caret stops: grapheme clusters with the `grapheme` feature, else chars.
+struct Seg;
+impl Segmenter for Seg {
+    fn prev(&self, text: &str, at: usize) -> usize {
+        #[cfg(feature = "grapheme")]
+        return irui_layout::grapheme::prev_grapheme_boundary(text, at);
+        #[cfg(not(feature = "grapheme"))]
+        irui_core::text_edit::CharSegmenter.prev(text, at)
+    }
+    fn next(&self, text: &str, at: usize) -> usize {
+        #[cfg(feature = "grapheme")]
+        return irui_layout::grapheme::next_grapheme_boundary(text, at);
+        #[cfg(not(feature = "grapheme"))]
+        irui_core::text_edit::CharSegmenter.next(text, at)
+    }
+}
+
+/// Measures field text exactly like the scene builder does.
+fn field_measure(cache: Option<&TextCache>, fs: f32) -> impl Fn(&str) -> Size + '_ {
+    let sys = cache.and_then(|c| c.system());
+    move |s: &str| sys.map_or_else(|| measure_text_size(s, fs), |t| t.measure(s, fs))
+}
+
+/// Keep what a field can hold: single-line fields turn line breaks into
+/// spaces; every field drops other control characters except tabs.
+fn sanitize(s: &str, multiline: bool) -> std::borrow::Cow<'_, str> {
+    let keep = |c: char| c == '\t' || (c == '\n' && multiline) || !c.is_control();
+    if s.chars().all(keep) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let s = s.replace("\r\n", "\n");
+    std::borrow::Cow::Owned(
+        s.chars()
+            .filter_map(|c| match c {
+                '\n' | '\r' if !multiline => Some(' '),
+                '\r' => Some('\n'),
+                c if keep(c) => Some(c),
+                _ => None,
+            })
+            .collect(),
+    )
+}
 
 impl<'a, M> Ui<'a, M> {
     /// Builds one view. Pass the last view's focusable IDs in `focusables`
@@ -393,6 +496,11 @@ impl<'a, M> Ui<'a, M> {
             context,
             pending: Vec::new(),
             force_damage: Vec::new(),
+            ext: Default::default(),
+            edit_states: FastMap::default(),
+            clipboard_out: None,
+            ime_area: None,
+            text_cache: None,
         }
     }
 
@@ -414,9 +522,9 @@ impl<'a, M> Ui<'a, M> {
         /// context, without the generic threading): theme/services lookup.
         pub fn context<T: Any>(&self) -> Option<&T> { self.context.as_deref().and_then(|b| b.downcast_ref()) }
         fn prev_rect(&self, id: NodeId) -> Option<Rect> { self.prev_rects.get(&id).copied() }
-        fn clicked_rect(&self, r: Rect) -> bool { self.input.click_edge && self.input.mouse.is_some_and(|m| r.contains(m)) }
+        fn clicked_rect(&self, r: Rect) -> bool { self.input.click_edge && self.input.mouse.is_some_and(|m| r.contains(m) && !self.occluded(m)) }
         fn activated(&self, id: NodeId) -> bool {
-            self.input.access_click == Some(id) || (self.input.click_edge && self.prev_rect(id).is_some_and(|r| self.clicked_rect(r)))
+            !self.blocked_by_modal() && (self.input.access_click == Some(id) || (self.input.click_edge && self.prev_rect(id).is_some_and(|r| self.clicked_rect(r))))
         }
         /// Set the root container's style (call first in view).
         pub fn root_style(&mut self, style: Style) { let r = self.stack[0].arena_idx; self.arena.get_mut(r).style = style; }
@@ -536,11 +644,15 @@ impl<'a, M> Ui<'a, M> {
         /// A multi-line editor over a rope buffer, for large documents.
         #[cfg(feature = "rope")] #[track_caller] pub fn text_rope_editor(&mut self, ed: &mut irui_layout::rope_editor::RopeEditor, ph: &str, s: Style) -> bool { self.edit_widget(ed, ph, s) }
         /// A multi-line text field over `buf`. Returns `true` when it changes.
-        #[track_caller] pub fn text_area(&mut self, buf: &mut String, ph: &str, s: Style) -> bool { self.text_input(buf, ph, s) }
+        #[track_caller] pub fn text_area(&mut self, buf: &mut String, ph: &str, s: Style) -> bool { self.edit_field(&mut Area(buf), ph, s).0 }
     }
 
     /// The first focusable widget takes focus when there is no previous owner.
     fn focus_register(&mut self, id: NodeId) -> bool {
+        if self.blocked_by_modal() {
+            self.focusables.push(id);
+            return false;
+        }
         let focused = *self.focus_target.get_or_insert(id) == id;
         if focused {
             *self.focus = Some(id);
@@ -671,7 +783,10 @@ impl<'a, M> Ui<'a, M> {
             return false;
         }
         let owns = |id: NodeId| e.nodes.iter().any(|n| n.id == id);
-        if inp.access_click.is_some_and(owns) || self.capture.is_some_and(owns) {
+        if inp.access_click.is_some_and(owns)
+            || inp.access_value.as_ref().is_some_and(|(id, _)| owns(*id))
+            || self.capture.is_some_and(owns)
+        {
             return false;
         }
         if inp.click_edge || inp.mouse_down || inp.scroll_y != 0.0 {
@@ -827,6 +942,7 @@ impl<'a, M> Ui<'a, M> {
         checked: bool,
     ) -> usize {
         let (parent, id) = self.resolve_id(kind, std::panic::Location::caller(), true);
+        style = self.ext.theme.resolve(kind, style);
         if style.width.is_none() && kind == Kind::Slider {
             style.width = Some(160.0);
         }
@@ -858,12 +974,13 @@ impl<'a, M> Ui<'a, M> {
         if s.gap == 0.0 {
             s.gap = 8.0;
         }
-        s.radius = s.radius.max(8.0);
+        let t = self.ext.theme;
+        s.radius = s.radius.max(t.radius_lg);
         s.direction = Direction::Column;
-        s.bg.get_or_insert(Color::from_hex(0x1e1e28));
-        s.border.get_or_insert(Color::from_hex(0x3c3c48));
+        s.bg.get_or_insert(t.surface);
+        s.border.get_or_insert(t.border);
         self.container(s, |ui| {
-            ui.label_styled(title, Style::default().fg(Color::WHITE).font_size(16.0));
+            ui.label_styled(title, Style::default().font_size(t.font_size_lg));
             f(ui);
         });
     }
@@ -879,12 +996,15 @@ impl<'a, M> Ui<'a, M> {
         if s.padding == Edges::ZERO {
             s.padding = Edges::symmetric(14.0, 7.0);
         }
-        let bg = s.bg.unwrap_or(Color::from_hex(0x2e8bff));
-        s = s.fg(Color::WHITE).radius(6.0).bg(if enabled {
-            bg
-        } else {
-            bg.lerp(Color::from_hex(0x4a4a4a), 0.85)
-        });
+        let t = self.ext.theme;
+        let bg = s.bg.unwrap_or(t.accent);
+        if s.fg == Style::DEFAULT_FG {
+            s.fg = t.on_accent;
+        }
+        let radius = s.radius.max(t.radius_md);
+        s = s
+            .radius(radius)
+            .bg(if enabled { bg } else { t.disabled_fill(bg) });
         let idx = self.push_node(Kind::Button, text, s, 0.0, false);
         let n = self.arena.get_mut(idx);
         (n.disabled, n.keyboard_button) = (!enabled, enabled && keyboard);
@@ -905,12 +1025,19 @@ impl<'a, M> Ui<'a, M> {
 
     /// Returns (changed, new_value 0..1).
     #[track_caller]
-    pub fn slider(&mut self, value: f64, mut style: Style) -> (bool, f64) {
+    pub fn slider(&mut self, value: f64, style: Style) -> (bool, f64) {
         let (mut v, mut changed) = (value.clamp(0.0, 1.0), false);
-        if self.input.mouse_down {
+        if let Some((id, AccessValue::Number(nv))) = &self.input.access_value {
+            if *id == self.node_id_peek(Kind::Slider) && nv.is_finite() && !self.blocked_by_modal()
+            {
+                let nv = nv.clamp(0.0, 1.0);
+                changed = (nv - v).abs() > f64::EPSILON;
+                v = nv;
+            }
+        } else if self.input.mouse_down {
             let id = self.node_id_peek(Kind::Slider);
             if let (Some(r), Some(m)) = (self.prev_rect(id), self.input.mouse) {
-                if r.inflate(6.0).contains(m) {
+                if r.inflate(6.0).contains(m) && !self.occluded(m) {
                     let nv = ((m.x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64;
                     if (nv - v).abs() > f64::EPSILON {
                         (v, changed) = (nv, true);
@@ -918,88 +1045,180 @@ impl<'a, M> Ui<'a, M> {
                 }
             }
         }
-        style.bg.get_or_insert(Color::from_hex(0x2e8bff));
         self.push_node(Kind::Slider, "", style, v, false);
         (changed, v)
     }
 
-    #[track_caller]
-    fn edit_widget<E: Editable>(&mut self, ed: &mut E, placeholder: &str, style: Style) -> bool {
-        let id = self.node_id_peek(Kind::TextInput);
-        let focused = self.focus_register(id);
-        let before = (ed.text_ed(), ed.cursor_ed());
-        if focused {
-            if let Some(k) = self.input.key {
-                ed.apply_key_ed(k);
-            }
-            if self.input.backspace {
-                ed.backspace_ed();
-            }
-            for s in self.input.commits() {
-                ed.insert_ed(s);
-            }
-        }
-        let text = ed.text_ed();
-        let changed = (text.as_str(), ed.cursor_ed()) != (before.0.as_str(), before.1);
-        self.push_text_field(&text, ed.cursor_ed(), placeholder, style, focused);
-        changed
-    }
-
-    /// Single-line text input. Keyboard editing applies only while this
-    /// widget has focus (click-to-focus, Tab cycling, first focusable
-    /// auto-focuses — see `focus_register`).
+    /// Single-line text field over a `String`. Caret, selection and undo
+    /// history live in the `App`, keyed by the field's id. Returns `true`
+    /// when the text changed.
     #[track_caller]
     pub fn text_input(&mut self, buf: &mut String, placeholder: &str, style: Style) -> bool {
-        let id = self.node_id_peek(Kind::TextInput);
-        let focused = self.focus_register(id);
-        let mut changed = false;
-        if focused {
-            if self.input.backspace {
-                #[cfg(feature = "grapheme")]
-                {
-                    let prev = irui_layout::grapheme::prev_grapheme_boundary(buf, buf.len());
-                    changed = prev < buf.len();
-                    buf.truncate(prev);
-                }
-                #[cfg(not(feature = "grapheme"))]
-                {
-                    changed = buf.pop().is_some();
-                }
-            }
-            for s in self.input.commits() {
-                buf.push_str(s);
-                changed = true;
-            }
-        }
-        self.push_text_field(buf, buf.len(), placeholder, style, focused);
-        changed
+        self.edit_field(buf, placeholder, style).0
     }
 
     #[track_caller]
-    fn push_text_field(
+    fn edit_widget<B: EditTarget>(&mut self, buf: &mut B, placeholder: &str, style: Style) -> bool {
+        let (changed, moved) = self.edit_field(buf, placeholder, style);
+        changed || moved
+    }
+
+    /// The shared text-field engine: pointer, keys, shortcuts, typed text,
+    /// paste and IME go through one [`EditState`]. Returns (text changed,
+    /// caret or selection moved).
+    #[track_caller]
+    fn edit_field<B: EditTarget>(
         &mut self,
-        text: &str,
-        cursor: usize,
-        ph: &str,
+        buf: &mut B,
+        placeholder: &str,
         style: Style,
-        focused: bool,
-    ) {
-        let comp = self.input.ime_composition.as_deref().unwrap_or("");
-        if focused && !comp.is_empty() {
-            let c = text.floor_char_boundary(cursor);
-            let preview = format!("{}{comp}{}", &text[..c], &text[c..]);
-            self.push_node(Kind::TextInput, &preview, style, 0.0, false);
-        } else if text.is_empty() {
-            self.push_node(
-                Kind::TextInput,
-                ph,
-                style.fg(Color::from_hex(0x8a8a95)),
-                0.0,
-                false,
-            );
-        } else {
-            self.push_node(Kind::TextInput, text, style, 0.0, false);
+    ) -> (bool, bool) {
+        let id = self.node_id_peek(Kind::TextInput);
+        let focused = self.focus_register(id);
+        let inp = self.input;
+        let mut st = self.edit_states.remove(&id).unwrap_or_else(|| {
+            let mut st = EditState::new(buf.caret().unwrap_or(usize::MAX));
+            st.clamp(&buf.text());
+            st
+        });
+        if let Some(c) = buf.caret().filter(|&c| c != st.cursor()) {
+            st.set_cursor(&buf.text(), c, false); // moved by the app
         }
+        st.clamp(&buf.text());
+        let before = (st.cursor(), st.anchor());
+        let comp = inp.ime_composition.as_deref().filter(|s| !s.is_empty());
+        let mut changed = false;
+        if let Some((target, AccessValue::Text(value))) = &inp.access_value {
+            if *target == id && !self.blocked_by_modal() {
+                let value = sanitize(value, B::MULTILINE);
+                if buf.text() != value {
+                    st.select_all(&buf.text());
+                    changed = st.paste(buf, &value);
+                    buf.set_caret(st.cursor());
+                }
+            }
+        }
+        let mods = inp.mods;
+        let prev = self.prev_rect(id);
+        if focused {
+            // Pointer: click places the caret (shift-click extends), drag selects.
+            let pressed = inp.click_edge && prev.zip(inp.mouse).is_some_and(|(r, m)| r.contains(m));
+            let dragging = !inp.click_edge && inp.mouse_down && *self.capture == Some(id);
+            if let (true, Some(r), Some(m)) = (pressed || dragging, prev, inp.mouse) {
+                let text = buf.text();
+                let measure = field_measure(self.text_cache, style.font_size);
+                let g = FieldGeom::new(r, &style, &text, Some(st.cursor()), &measure);
+                let at = g.hit(&text, m.x, m.y, &measure);
+                st.set_cursor(&text, at, dragging || mods.shift);
+                if pressed {
+                    *self.capture = Some(id);
+                }
+            }
+            if comp.is_none() {
+                if let Some(cmd) = inp.command {
+                    match cmd {
+                        EditCommand::SelectAll => st.select_all(&buf.text()),
+                        EditCommand::Copy => {
+                            self.clipboard_out = st
+                                .selected_text(&buf.text())
+                                .map(Into::into)
+                                .or(self.clipboard_out.take());
+                        }
+                        EditCommand::Cut => {
+                            if let Some(t) = st.cut(buf) {
+                                (self.clipboard_out, changed) = (Some(t), true);
+                            }
+                        }
+                        EditCommand::Undo => changed |= st.undo(buf),
+                        EditCommand::Redo => changed |= st.redo(buf),
+                    }
+                }
+                if let Some(k) = inp.key {
+                    let motion = match k {
+                        KeyAction::Left => Some(Motion::Left),
+                        KeyAction::Right => Some(Motion::Right),
+                        KeyAction::Home if mods.word || !B::MULTILINE => Some(Motion::Start),
+                        KeyAction::End if mods.word || !B::MULTILINE => Some(Motion::EndOfText),
+                        KeyAction::Home => Some(Motion::Home),
+                        KeyAction::End => Some(Motion::End),
+                        KeyAction::Up if B::MULTILINE => Some(Motion::Up),
+                        KeyAction::Down if B::MULTILINE => Some(Motion::Down),
+                        KeyAction::Up | KeyAction::PageUp => Some(Motion::Start),
+                        KeyAction::Down | KeyAction::PageDown => Some(Motion::EndOfText),
+                        _ => None,
+                    };
+                    if let Some(m) = motion {
+                        st.move_caret(&buf.text(), m, mods, &Seg);
+                    }
+                    match k {
+                        KeyAction::Delete => changed |= st.delete(buf, mods.word, &Seg),
+                        KeyAction::Enter if B::MULTILINE => changed |= st.insert(buf, "\n"),
+                        _ => {}
+                    }
+                }
+                if inp.backspace {
+                    changed |= st.backspace(buf, mods.word, &Seg);
+                }
+            }
+            if let Some(p) = &inp.paste {
+                changed |= st.paste(buf, &sanitize(p, B::MULTILINE));
+            }
+            if let Some(c) = &inp.ime_commit {
+                changed |= st.paste(buf, &sanitize(c, B::MULTILINE));
+            }
+            if comp.is_none() && !inp.text.is_empty() {
+                changed |= st.insert(buf, &sanitize(&inp.text, B::MULTILINE));
+            }
+            buf.set_caret(st.cursor());
+        }
+        if *self.capture == Some(id) && !inp.mouse_down {
+            *self.capture = None;
+        }
+        let moved = (st.cursor(), st.anchor()) != before;
+        let text = buf.text();
+        let (shown, caret) = match (focused, comp) {
+            (true, Some(c)) => {
+                let (p, at, r) = st.preedit_preview(&text, c, inp.ime_cursor);
+                let caret = TextCaret {
+                    cursor: at as u32,
+                    anchor: at as u32,
+                    preedit_start: r.start as u32,
+                    preedit_end: r.end as u32,
+                    ..Default::default()
+                };
+                (std::borrow::Cow::Owned(p), Some(caret))
+            }
+            (true, None) => {
+                let caret = TextCaret {
+                    cursor: st.cursor() as u32,
+                    anchor: st.anchor().unwrap_or(st.cursor()) as u32,
+                    ..Default::default()
+                };
+                (text, Some(caret))
+            }
+            (false, _) => (text, None),
+        };
+        if let (Some(c), Some(r)) = (caret, prev) {
+            let measure = field_measure(self.text_cache, style.font_size);
+            let g = FieldGeom::new(r, &style, &shown, Some(c.cursor as usize), &measure);
+            self.ime_area = Some(g.caret_rect(&shown, c.cursor as usize, &measure));
+        }
+        let idx = if shown.is_empty() {
+            let ph = style.fg(Color::from_hex(0x8a8a95));
+            self.push_node(Kind::TextInput, placeholder, ph, 0.0, false)
+        } else {
+            self.push_node(Kind::TextInput, &shown, style, 0.0, false)
+        };
+        drop(shown);
+        self.arena.get_mut(idx).caret = caret.map(|c| {
+            if buf.text().is_empty() && comp.is_none() {
+                TextCaret::default()
+            } else {
+                c
+            }
+        });
+        self.edit_states.insert(id, st);
+        (changed, moved)
     }
 
     /// Host a foreign/custom widget (measured, painted, evented through the
@@ -1027,6 +1246,7 @@ impl<'a, M> Ui<'a, M> {
             released,
         };
         let handled = if self.input.access_click == Some(id)
+            && !self.blocked_by_modal()
             && widget
                 .accessibility()
                 .is_some_and(|i| i.role == AccessRole::Button)
@@ -1293,7 +1513,14 @@ pub struct Stats {
     pub memo_hits: u64,
     /// Memoized subtrees that had to be rebuilt.
     pub memo_misses: u64,
+    /// Times the string interner was rebuilt after passing
+    /// `INTERNER_COMPACT_BYTES`.
+    pub interner_compactions: u64,
 }
+
+/// Interned text above which `App` rebuilds its interner (see
+/// `Stats::interner_compactions`).
+pub const INTERNER_COMPACT_BYTES: usize = 32 << 20;
 
 #[derive(Default)]
 struct AppInner {
@@ -1308,6 +1535,9 @@ struct AppInner {
     hit_index: SpatialIndex,
     hit_index_valid: bool,
     clipboard: Option<Box<dyn Clipboard>>,
+    edit_states: FastMap<NodeId, EditState>,
+    copied: Option<String>,
+    ime_area: Option<Rect>,
     file_dialog: Option<Box<dyn FileDialog>>,
     perfetto: Option<crate::perfetto::Trace>,
     flight: VecDeque<FlightRecord>,
@@ -1330,6 +1560,9 @@ struct AppInner {
     last_root_hash: Option<u64>,
     wake_at: Option<Instant>,
     motion_wake_at: Option<Instant>,
+    /// The last frame handled input or messages, so the view may have read
+    /// state before it changed: run one more frame to show the result.
+    settle: bool,
     last_root: usize,
     last_hover: Option<NodeId>,
     new_rects: FastMap<NodeId, Rect>,
@@ -1337,7 +1570,23 @@ struct AppInner {
     new_info: FastMap<NodeId, (Kind, InternId)>,
     new_order: Vec<NodeId>,
     batches: Vec<Batch>,
+    ext: widgets::WidgetState,
+    floating_ids: Vec<NodeId>,
+    /// Physical pixels per logical pixel (HiDPI). 1.0 draws the scene as laid out.
+    scale: f32,
+    scaled_scene: Vec<DisplayItem>,
+    scaled_batches: Vec<Batch>,
 }
+
+impl AppInner {
+    fn settle_at(&self) -> Option<Instant> {
+        self.settle.then(Instant::now)
+    }
+}
+
+/// Messages handled per frame before the rest wait for the next one, so a
+/// command that keeps sending itself messages cannot freeze the UI.
+const EFFECT_BUDGET: usize = 1024;
 
 /// A running [`Program`]: owns the model and the retained tree, and turns input into frames.
 pub struct App<P: Program> {
@@ -1352,6 +1601,8 @@ pub struct App<P: Program> {
     /// Running totals.
     pub stats: Stats,
     inner: AppInner,
+    effects: Runtime<P::Msg>,
+    subscribed: bool,
     _program: std::marker::PhantomData<P>,
 }
 
@@ -1362,6 +1613,7 @@ impl<P: Program> App<P> {
             interner: Interner::new(),
             fmt_buf: String::with_capacity(64),
             ui_stack: Vec::with_capacity(32),
+            scale: 1.0,
             ..Default::default()
         };
         Self {
@@ -1370,13 +1622,31 @@ impl<P: Program> App<P> {
             renderer: CpuRenderer::new(
                 viewport.w as u32,
                 viewport.h as u32,
-                Color::from_hex(0x14141a),
+                Theme::dark().background,
             ),
             gpu: NullGpu::default(),
             stats: Stats::default(),
             inner,
+            effects: Runtime::default(),
+            subscribed: false,
             _program: std::marker::PhantomData,
         }
+    }
+
+    /// Drop every interned string and the caches keyed by them. The next
+    /// frame rebuilds from scratch.
+    fn compact_interner(&mut self) {
+        let d = &mut self.inner;
+        d.interner = Interner::new();
+        d.text_cache.clear();
+        d.memo.clear();
+        d.ink_damage = InkDamage::default();
+        d.layout_cache.clear();
+        d.retained = Retained::default();
+        d.scene.clear();
+        (d.last_root_hash, d.hit_index_valid) = (None, false);
+        d.deps.clear();
+        self.stats.interner_compactions += 1;
     }
 
     /// Install a shaping backend (e.g. cosmic-text); forces a full relayout.
@@ -1398,8 +1668,10 @@ impl<P: Program> App<P> {
         /// Cancel the wake scheduled by [`Self::wake_in`], if any.
         /// Other sources of redraws are unaffected.
         pub fn cancel_wake(&mut self) { self.inner.wake_at = None; }
-        /// When the app next needs a frame (timer or running animation), if ever.
-        pub fn wake_deadline(&self) -> Option<Instant> { self.inner.wake_at.into_iter().chain(self.inner.motion_wake_at).min() }
+        /// When the host should run the next frame even without input: for a
+        /// [`wake_in`](Self::wake_in) timer, an animation, or effects that
+        /// are ready or due. `None` means sleep until input or the waker.
+        pub fn wake_deadline(&self) -> Option<Instant> { self.inner.wake_at.into_iter().chain(self.inner.motion_wake_at).chain(self.inner.settle_at()).chain(self.effects.deadline()).min() }
         /// Spawn a cooperative task stepped once per frame (before the view).
         pub fn spawn_task(&mut self, name: impl Into<String>, f: impl FnMut() -> bool + 'static) -> TaskId { self.inner.executor.spawn(name, f) }
         /// The cooperative task executor.
@@ -1429,6 +1701,14 @@ impl<P: Program> App<P> {
         pub fn paste_from_clipboard(&mut self) -> Option<String> { self.inner.clipboard.as_mut().and_then(|c| c.get_text()) }
         /// Copies `text` to the installed clipboard. Returns whether it worked.
         pub fn copy_to_clipboard(&mut self, text: &str) -> bool { self.inner.clipboard.as_mut().is_some_and(|c| c.set_text(text)) }
+        /// Text a field copied or cut this frame, for hosts that own the OS
+        /// clipboard. Empty when a [`Clipboard`] was installed with `set_clipboard`.
+        pub fn take_copied_text(&mut self) -> Option<String> { self.inner.copied.take() }
+        /// Caret rectangle of the focused text field, for the IME candidate
+        /// window. `None` when no text field has focus: hosts turn IME off.
+        pub fn ime_cursor_area(&self) -> Option<Rect> { self.inner.ime_area }
+        /// Caret and selection of the focused text field, as last drawn.
+        pub fn text_caret(&self) -> Option<TextCaret> { self.inner.arena.iter_alive().find_map(|(_, n)| n.caret) }
         /// Installs the native file-dialog implementation.
         pub fn set_file_dialog(&mut self, fd: Box<dyn FileDialog>) { self.inner.file_dialog = Some(fd); }
         /// Blocking platform open-file dialog; `None` if unset or cancelled.
@@ -1456,15 +1736,131 @@ impl<P: Program> App<P> {
         pub fn memo_cache(&self) -> &MemoCache { &self.inner.memo }
         /// Writes the CPU framebuffer as a binary PPM image.
         pub fn write_ppm(&self, path: &str) -> std::io::Result<()> { self.renderer.write_ppm(path) }
-        /// Dispatch a message outside a frame (Elm loop entry point).
-        pub fn dispatch(&mut self, msg: P::Msg) { P::update(&mut self.model, msg); }
+        /// Run `msg` through [`Program::update`] now and start the task it
+        /// returns. Its messages arrive on later frames.
+        pub fn dispatch(&mut self, msg: P::Msg) { self.update(msg); }
+        /// The current theme.
+        pub fn theme(&self) -> &Theme { &self.inner.ext.theme }
+        /// Switch theme; the next frame repaints the whole window with it.
+        /// A view can also switch with [`Ui::set_theme`].
+        pub fn set_theme(&mut self, theme: Theme) { self.inner.ext.theme = theme; }
+        #[cfg(feature = "automation")]
+        pub(crate) fn is_custom_widget(&self, id: NodeId) -> bool { self.inner.customs.contains_key(&id) }
         fn has_active_motion(&self) -> bool { self.inner.motion_states.values().any(|s| s.iter().any(|sp| !sp.is_settled())) }
     }
 
-    /// Resizes the viewport and framebuffer. The next frame lays out from scratch.
+    fn update(&mut self, msg: P::Msg) {
+        let cmd = P::update(&mut self.model, msg);
+        self.effects.spawn(cmd);
+        self.subscribed = false;
+    }
+
+    /// Fold effect results into the model: run due timers and subscriptions,
+    /// poll woken futures, and pass their messages to `update`, until nothing
+    /// is ready or the per-frame budget is spent. Returns how many messages
+    /// were handled. [`frame`](Self::frame) calls this before `view`; tests
+    /// and custom hosts can call it directly.
+    pub fn run_effects(&mut self) -> usize {
+        let mut handled = 0;
+        while handled < EFFECT_BUDGET {
+            self.effects.poll(Instant::now());
+            let Some(msg) = self.effects.pop() else { break };
+            self.update(msg);
+            handled += 1;
+        }
+        self.resubscribe();
+        handled
+    }
+
+    fn resubscribe(&mut self) {
+        if !self.subscribed {
+            self.subscribed = true;
+            self.effects.subscribe(P::subscription(&self.model));
+        }
+    }
+
+    /// Futures, timers and queued messages from tasks that have not
+    /// delivered their result yet. Zero means only input, subscriptions or a
+    /// [`wake_in`](Self::wake_in) timer can wake the app.
+    pub fn effects_in_flight(&self) -> usize {
+        self.effects.in_flight()
+    }
+
+    /// Subscriptions currently running, from the last
+    /// [`Program::subscription`] call.
+    pub fn subscriptions_running(&self) -> usize {
+        self.effects.subscriptions()
+    }
+
+    /// Run frames until every task has delivered its result, sleeping
+    /// until the next timer or wake-up in between. Returns `false` if effects
+    /// are still in flight after `timeout`. Running subscriptions do not keep
+    /// this waiting. Meant for tests and headless tools.
+    pub fn settle(&mut self, timeout: Duration) -> bool {
+        let end = Instant::now() + timeout;
+        loop {
+            self.frame(&FrameInput::default());
+            if self.effects.in_flight() == 0 {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= end {
+                return false;
+            }
+            // Background work signals through the waker, which a headless
+            // caller has no loop for, so check back at least every millisecond.
+            let next = self
+                .effects
+                .deadline()
+                .unwrap_or(end)
+                .min(now + Duration::from_millis(1));
+            std::thread::sleep(next.min(end).saturating_duration_since(now));
+        }
+    }
+
+    /// Set the callback that wakes the host's event loop when a background
+    /// effect finishes. It may be called from any thread; it should make the
+    /// host run a frame soon (for winit, send an event through an
+    /// `EventLoopProxy`). The built-in runners set this for you.
+    pub fn set_waker(&mut self, waker: impl Fn() + Send + Sync + 'static) {
+        self.effects.set_waker(std::sync::Arc::new(waker));
+    }
+
+    /// Set the HiDPI scale factor: physical pixels per logical pixel.
+    ///
+    /// `viewport`, layout, hit testing, input positions and the
+    /// accessibility tree stay in logical pixels. The CPU framebuffer, the
+    /// scene handed to the `GpuDevice` and [`App::last_damage_rects`] are in
+    /// physical pixels (`logical * scale`). Window hosts call this with the
+    /// platform scale factor, so a 2x display draws crisp text at the same
+    /// apparent size as a 1x display. Non-finite or non-positive values
+    /// reset the scale to 1.0.
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        if scale != self.inner.scale {
+            self.inner.scale = scale;
+            self.resize(self.viewport);
+        }
+    }
+
+    /// The HiDPI scale factor set by [`App::set_scale_factor`] (1.0 by default).
+    pub fn scale_factor(&self) -> f32 {
+        self.inner.scale
+    }
+
+    /// Resize the logical viewport. The CPU framebuffer becomes
+    /// `viewport * scale_factor()` physical pixels.
     pub fn resize(&mut self, viewport: Size) {
         self.viewport = viewport;
-        self.renderer.resize(viewport.w as u32, viewport.h as u32);
+        let s = self.inner.scale;
+        self.renderer.resize(
+            (viewport.w * s).round() as u32,
+            (viewport.h * s).round() as u32,
+        );
         let d = &mut self.inner;
         d.layout_cache.clear();
         d.retained = Retained::default();
@@ -1490,6 +1886,16 @@ impl<P: Program> App<P> {
     }
 
     fn finish_frame(&mut self, input: &FrameInput) {
+        let ext = &mut self.inner.ext;
+        if !input.mouse_down {
+            ext.drag = None;
+        }
+        ext.prev_mouse_down = input.mouse_down;
+        if let Some(cb) = &mut self.inner.clipboard {
+            if let Some(t) = self.inner.copied.take() {
+                cb.set_text(&t);
+            }
+        }
         self.inner.motion_wake_at = self
             .has_active_motion()
             .then(|| Instant::now() + Duration::from_millis(16));
@@ -1524,11 +1930,19 @@ impl<P: Program> App<P> {
             (Instant::now(), [None; 4], self.inner.perfetto.is_some());
         let ts = || traced.then(|| started.elapsed().as_micros() as u64);
         self.stats.frames += 1;
+        self.run_effects();
         let d = &mut self.inner;
         if d.wake_at.is_some_and(|t| Instant::now() >= t) {
             d.wake_at = None;
         }
         d.executor.step_all();
+        if d.interner.byte_len() > INTERNER_COMPACT_BYTES {
+            // Changing text (a scrolled log, a ticking clock) interns new
+            // strings every frame. Start over before that grows without
+            // bound; one full repaint pays for it.
+            self.compact_interner();
+        }
+        let d = &mut self.inner;
         d.arena.reset();
         let root = d.arena.alloc(Node::new(ROOT_ID, Kind::Container));
         d.last_root = root;
@@ -1565,17 +1979,38 @@ impl<P: Program> App<P> {
             st.push(UiFrame::new(root, ROOT_ID));
             ui.stack = st;
             ui.viewport = Some(self.viewport);
+            ui.ext = std::mem::take(&mut d.ext);
+            ui.ext.floating.clear();
+            ui.ext.previous_modal = ui.ext.modal.take();
+            ui.ext.modal_focus = None;
+            ui.edit_states = std::mem::take(&mut d.edit_states);
+            ui.text_cache = Some(&d.text_cache);
             track_into(&mut d.deps, || P::view(&mut self.model, &mut ui));
             if let Some(idx) = ui.focused_button {
                 let n = ui.arena.get_mut(idx);
                 if *ui.focus == Some(n.id) {
-                    n.style.border = Some(Color::from_hex(0xffe080));
+                    n.style.border = Some(ui.ext.theme.focus);
                 }
             }
             if ui.focus.is_some_and(|id| !ui.focusables.contains(&id)) {
                 *ui.focus = None;
             }
+            let live = &ui.focusables;
+            ui.edit_states.retain(|id, _| live.contains(id));
+            if let Some(range) = ui.ext.modal_focus.take() {
+                ui.focusables.truncate(range.end);
+                ui.focusables.drain(..range.start);
+                if ui.focus.is_none_or(|id| !ui.focusables.contains(&id)) {
+                    *ui.focus = ui.focusables.first().copied();
+                }
+            }
+            d.edit_states = std::mem::take(&mut ui.edit_states);
+            d.ime_area = ui.ime_area;
+            if let Some(t) = ui.clipboard_out.take() {
+                d.copied = Some(t);
+            }
             (d.loc_counts, d.fmt_buf, d.ui_stack) = (ui.loc_counts, ui.fmt_buf, ui.stack);
+            d.ext = std::mem::take(&mut ui.ext);
             (
                 std::mem::take(&mut ui.pending),
                 std::mem::take(&mut ui.force_damage),
@@ -1583,11 +2018,15 @@ impl<P: Program> App<P> {
         };
         d.retained.rects = prev_rects;
         d.memo.end_frame();
+        let theme_changed = self.renderer.clear != d.ext.theme.background;
+        let flow_children = attach_floating(d, root);
 
         let had_msgs = !pending.is_empty();
+        self.inner.settle = had_msgs || input.has_edge_events();
         for m in pending {
-            P::update(&mut self.model, m);
+            self.update(m);
         }
+        self.resubscribe();
 
         let d = &mut self.inner;
         if !d.bindings.is_empty() {
@@ -1660,17 +2099,7 @@ impl<P: Program> App<P> {
         d.new_order.clear();
         d.new_hashes.clear();
         d.new_info.clear();
-        irui_layout::arrange(
-            &d.arena,
-            &d.interner,
-            &mut d.text_cache,
-            &mut d.layout_cache,
-            root,
-            vp_rect,
-            &mut d.new_rects,
-            &mut d.new_order,
-            Some(&d.customs),
-        );
+        arrange_with_floating(d, root, vp_rect, flow_children);
         collect_info(&d.arena, root, &mut d.new_hashes, &mut d.new_info);
 
         if !d.motion_states.is_empty() || !d.motions_pending.is_empty() {
@@ -1709,6 +2138,10 @@ impl<P: Program> App<P> {
         }
 
         let mut damage = diff(&d.retained, &d.new_rects, &d.new_hashes);
+        if theme_changed {
+            self.renderer.clear = d.ext.theme.background;
+            damage.add(vp_rect);
+        }
         for id in forced.into_iter().chain(d.pending_force.drain(..)) {
             if let Some(&r) = d.new_rects.get(&id) {
                 damage.add(r);
@@ -1769,20 +2202,44 @@ impl<P: Program> App<P> {
                     Rect::new(x, y, r.right().ceil() - x, r.bottom().ceil() - y).intersect(vp_rect);
             }
         }
-        d.last_damage.extend_from_slice(&damage.rects);
         (stats.damage_rects, stats.damage_area) = (damage.rects.len(), damage.bounds().area());
 
         batch_into(&d.scene, &mut d.batches);
-        marks[2] = ts();
-        device.draw(&d.batches, &d.scene, &d.interner);
-        marks[3] = ts();
         let sys = d.text_cache.system();
-        if let Some(sys) = sys.filter(|_| track_ink) {
-            self.renderer
-                .render_with_ink(&d.scene, &d.interner, &damage, sys, &d.ink_damage);
+        if d.scale == 1.0 {
+            d.last_damage.extend_from_slice(&damage.rects);
+            marks[2] = ts();
+            device.draw(&d.batches, &d.scene, &d.interner);
+            marks[3] = ts();
+            if let Some(sys) = sys.filter(|_| track_ink) {
+                self.renderer
+                    .render_with_ink(&d.scene, &d.interner, &damage, sys, &d.ink_damage);
+            } else {
+                self.renderer
+                    .render_with_sys(&d.scene, &d.interner, &damage, sys);
+            }
         } else {
+            let s = d.scale;
+            let phys = Rect::new(0.0, 0.0, self.renderer.w as f32, self.renderer.h as f32);
+            for r in &mut damage.rects {
+                let (x, y) = ((r.x * s).floor(), (r.y * s).floor());
+                *r = Rect::new(
+                    x,
+                    y,
+                    (r.right() * s).ceil() - x,
+                    (r.bottom() * s).ceil() - y,
+                )
+                .intersect(phys);
+            }
+            damage.rects.retain(|r| !r.is_empty());
+            d.last_damage.extend_from_slice(&damage.rects);
+            scale_items_into(&d.scene, s, &mut d.scaled_scene);
+            batch_into(&d.scaled_scene, &mut d.scaled_batches);
+            marks[2] = ts();
+            device.draw(&d.scaled_batches, &d.scaled_scene, &d.interner);
+            marks[3] = ts();
             self.renderer
-                .render_with_sys(&d.scene, &d.interner, &damage, sys);
+                .render_with_sys(&d.scaled_scene, &d.interner, &damage, sys);
         }
 
         std::mem::swap(&mut d.retained.rects, &mut d.new_rects);
@@ -1991,6 +2448,14 @@ impl<P: Program> App<P> {
     }
 }
 
+impl<M> Ui<'_, M> {
+    /// This frame's raw input (pointer, keys, text). Lets widgets built
+    /// outside this module, such as [`crate::kit`], react to keys.
+    pub fn input(&self) -> &FrameInput {
+        self.input
+    }
+}
+
 /// Headless test harness (Masonry `TestHarness` pattern): drive a `Program`
 /// with simulated input and assert on model, scene texts, accessibility
 /// tree and pixels — no window involved.
@@ -2032,6 +2497,18 @@ impl<P: Program> TestHarness<P> {
         pub fn type_text(&mut self, s: &str) { self.app.frame(&FrameInput { text: s.to_owned(), ..Default::default() }); }
         /// Presses one key.
         pub fn press(&mut self, key: KeyAction) { self.app.frame(&FrameInput { key: Some(key), ..Default::default() }); }
+        /// Press `key` with Shift and/or the word modifier held.
+        pub fn press_with(&mut self, key: KeyAction, mods: KeyMods) { self.app.frame(&FrameInput { key: Some(key), mods, ..Default::default() }); }
+        /// Presses Backspace.
+        pub fn backspace(&mut self) { self.app.frame(&FrameInput { backspace: true, ..Default::default() }); }
+        /// Select all, copy, cut, undo or redo, as the platform shortcut would.
+        pub fn command(&mut self, cmd: EditCommand) { self.app.frame(&FrameInput { command: Some(cmd), ..Default::default() }); }
+        /// Pastes `s` into the focused field.
+        pub fn paste(&mut self, s: &str) { self.app.frame(&FrameInput { paste: Some(s.to_owned()), ..Default::default() }); }
+        /// Show an IME composition (empty string closes it).
+        pub fn ime_preedit(&mut self, s: &str) { self.app.frame(&FrameInput { ime_composition: (!s.is_empty()).then(|| s.to_owned()), ..Default::default() }); }
+        /// Commits IME text `s`.
+        pub fn ime_commit(&mut self, s: &str) { self.app.frame(&FrameInput { ime_commit: Some(s.to_owned()), ..Default::default() }); }
         /// Text of every text item in the scene.
         pub fn texts(&self) -> Vec<String> { self.app.scene_texts() }
         /// kittest-style access to the live accessibility tree: find a node by
@@ -2097,6 +2574,106 @@ impl<P: Program> TestHarness<P> {
     }
 }
 
+/// Give the root the theme background (unless the view set one), then hang
+/// this frame's floating subtrees off the root, after its other children, so
+/// every tree walk (hashing, painting, accessibility) sees them on top.
+/// Returns the root's last in-flow child and in-flow child count, which
+/// layout needs to lay the floating part out separately.
+fn attach_floating(d: &mut AppInner, root: usize) -> (Option<usize>, u32) {
+    let bg = d.ext.theme.background;
+    let r = d.arena.get_mut(root);
+    if r.style.bg.is_none() && bg != Theme::dark().background {
+        r.style.bg = Some(bg);
+    }
+    let flow = (r.last_child, r.child_count);
+    d.floating_ids.clear();
+    for &(idx, _) in &d.ext.floating {
+        d.floating_ids.push(d.arena.get(idx).id);
+        if let Some(l) = d.arena.get(root).last_child {
+            d.arena.get_mut(l).next_sibling = Some(idx);
+        } else {
+            d.arena.get_mut(root).first_child = Some(idx);
+        }
+        let r = d.arena.get_mut(root);
+        r.last_child = Some(idx);
+        r.child_count += 1;
+    }
+    flow
+}
+
+/// Lay out the in-flow tree, then each floating subtree at its requested
+/// position, sized to its content and shifted to stay inside the viewport.
+fn arrange_with_floating(
+    d: &mut AppInner,
+    root: usize,
+    vp: Rect,
+    (flow_last, flow_count): (Option<usize>, u32),
+) {
+    let full = {
+        let r = d.arena.get(root);
+        (r.first_child, r.last_child, r.child_count)
+    };
+    if !d.ext.floating.is_empty() {
+        // Detach the floating tail so the layout solver only sees flow.
+        let r = d.arena.get_mut(root);
+        (r.last_child, r.child_count) = (flow_last, flow_count);
+        match flow_last {
+            Some(l) => d.arena.get_mut(l).next_sibling = None,
+            None => d.arena.get_mut(root).first_child = None,
+        }
+    }
+    irui_layout::arrange(
+        &d.arena,
+        &d.interner,
+        &mut d.text_cache,
+        &mut d.layout_cache,
+        root,
+        vp,
+        &mut d.new_rects,
+        &mut d.new_order,
+        Some(&d.customs),
+    );
+    if d.ext.floating.is_empty() {
+        d.ext.prev_floating.clear();
+        return;
+    }
+    let mut placed = Vec::with_capacity(d.ext.floating.len());
+    for &(idx, at) in &d.ext.floating {
+        let size = measure_ex(
+            &d.arena,
+            &d.interner,
+            &mut d.text_cache,
+            &mut d.layout_cache,
+            idx,
+            Size::new(vp.w, vp.h),
+            Some(&d.customs),
+        );
+        let (w, h) = (size.w.min(vp.w), size.h.min(vp.h));
+        let x = at.x.min(vp.right() - w).max(vp.x);
+        let y = at.y.min(vp.bottom() - h).max(vp.y);
+        let rect = Rect::new(x, y, w, h);
+        irui_layout::arrange(
+            &d.arena,
+            &d.interner,
+            &mut d.text_cache,
+            &mut d.layout_cache,
+            idx,
+            rect,
+            &mut d.new_rects,
+            &mut d.new_order,
+            Some(&d.customs),
+        );
+        placed.push(rect);
+    }
+    d.ext.prev_floating = placed;
+    // Re-attach for painting, hit testing and accessibility.
+    let r = d.arena.get_mut(root);
+    (r.first_child, r.last_child, r.child_count) = full;
+    if let (Some(l), Some(&(first, _))) = (flow_last, d.ext.floating.first()) {
+        d.arena.get_mut(l).next_sibling = Some(first);
+    }
+}
+
 fn collect_info(
     arena: &Arena<Node>,
     idx: usize,
@@ -2123,7 +2700,9 @@ mod tests {
         impl Program for Swatches {
             type Model = [Color; 2];
             type Msg = ();
-            fn update(_: &mut Self::Model, _: ()) {}
+            fn update(_: &mut Self::Model, _: ()) -> Task<Self::Msg> {
+                Task::none()
+            }
             fn view(c: &mut Self::Model, ui: &mut Ui<'_, ()>) {
                 let s = Style::default().size(20.0, 16.0);
                 ui.column(s.clone().bg(c[0]), |_| {});
@@ -2156,7 +2735,9 @@ mod tests {
         impl Program for Empty {
             type Model = ();
             type Msg = ();
-            fn update(_: &mut (), _: ()) {}
+            fn update(_: &mut (), _: ()) -> Task<Self::Msg> {
+                Task::none()
+            }
             fn view(_: &mut (), _: &mut Ui<'_, ()>) {}
         }
         let (mut app, inp) = (
@@ -2176,6 +2757,122 @@ mod tests {
         assert_eq!(app.wake_deadline(), None);
     }
 
+    #[test]
+    fn hidpi_scale_draws_physical_pixels_but_lays_out_logical() {
+        struct Swatch;
+        impl Program for Swatch {
+            type Model = u32;
+            type Msg = ();
+            fn update(_: &mut u32, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view(n: &mut u32, ui: &mut Ui<'_, ()>) {
+                let s = Style::default()
+                    .size(20.0, 10.0)
+                    .bg(Color::from_hex(0xff0000));
+                ui.column(s, |_| {});
+                if ui.button("Tap") {
+                    *n += 1;
+                }
+            }
+        }
+        let mut app = App::<Swatch>::new(0, Size::new(100.0, 60.0));
+        assert_eq!(app.scale_factor(), 1.0);
+        app.set_scale_factor(2.0);
+        assert_eq!(app.scale_factor(), 2.0);
+        assert_eq!((app.renderer.w, app.renderer.h), (200, 120));
+        app.frame(&FrameInput::default());
+        // Layout, scene and hit testing stay logical.
+        assert_eq!(app.viewport, Size::new(100.0, 60.0));
+        let swatch = app.scene().iter().find_map(|i| match i {
+            DisplayItem::Rect { rect, color, .. } if *color == Color::from_hex(0xff0000) => {
+                Some(*rect)
+            }
+            _ => None,
+        });
+        assert_eq!(swatch.map(|r| (r.w, r.h)), Some((20.0, 10.0)));
+        // The framebuffer is painted at 2x: the 20x10 swatch covers 40x20 pixels.
+        let red = Color::from_hex(0xff0000);
+        let r = swatch.unwrap();
+        let (px, py) = ((r.x * 2.0) as u32, (r.y * 2.0) as u32);
+        assert_eq!(app.renderer.pixel(px + 39, py + 19), red);
+        assert_ne!(app.renderer.pixel(px + 41, py + 19), red);
+        assert!(app
+            .last_damage_rects()
+            .iter()
+            .all(|d| d.right() <= 200.0 && d.bottom() <= 120.0));
+        assert!(app.last_damage_rects().iter().any(|d| d.w > 100.0));
+        // Clicks arrive in logical pixels.
+        let b = app.find_rect("Tap").unwrap();
+        let at = Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0);
+        for f in [
+            FrameInput {
+                mouse: Some(at),
+                click_edge: true,
+                mouse_down: true,
+                ..Default::default()
+            },
+            FrameInput {
+                mouse: Some(at),
+                ..Default::default()
+            },
+        ] {
+            app.frame(&f);
+        }
+        assert_eq!(app.model, 1);
+        // Invalid scales fall back to 1.0.
+        for bad in [0.0, -1.0, f32::NAN] {
+            app.set_scale_factor(bad);
+            assert_eq!((app.scale_factor(), app.renderer.w), (1.0, 100));
+        }
+    }
+
+    #[test]
+    fn click_schedules_one_settle_frame_so_the_window_shows_the_result() {
+        struct Counter;
+        impl Program for Counter {
+            type Model = i32;
+            type Msg = ();
+            fn update(_: &mut i32, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view(n: &mut i32, ui: &mut Ui<'_, ()>) {
+                ui.label(&format!("Clicked {n} times"));
+                if ui.button("Click me") {
+                    *n += 1;
+                }
+            }
+        }
+        let mut app = App::<Counter>::new(0, Size::new(200.0, 80.0));
+        app.frame(&FrameInput::default());
+        assert_eq!(app.wake_deadline(), None);
+        let b = app.find_rect("Click me").unwrap();
+        let at = Some(Point::new(b.x + 4.0, b.y + 4.0));
+        // A press and release in one frame, as a fast click arrives.
+        app.frame(&FrameInput {
+            mouse: at,
+            click_edge: true,
+            ..Default::default()
+        });
+        // The label was built before the click handler ran...
+        assert!(app.scene_texts().iter().any(|t| t == "Clicked 0 times"));
+        // ...so the app asks the host for one more frame right away.
+        assert!(app.wake_deadline().is_some_and(|t| t <= Instant::now()));
+        app.frame(&FrameInput {
+            mouse: at,
+            ..Default::default()
+        });
+        assert!(app.scene_texts().iter().any(|t| t == "Clicked 1 times"));
+        // Then it goes idle: holding the pointer still asks for nothing.
+        assert_eq!(app.wake_deadline(), None);
+        app.frame(&FrameInput {
+            mouse: at,
+            mouse_down: true,
+            ..Default::default()
+        });
+        assert_eq!(app.wake_deadline(), None);
+    }
+
     #[cfg(feature = "grapheme")]
     #[test]
     fn single_line_backspace_pops_whole_grapheme_cluster() {
@@ -2183,7 +2880,9 @@ mod tests {
         impl Program for Field {
             type Model = String;
             type Msg = ();
-            fn update(_: &mut String, _: ()) {}
+            fn update(_: &mut String, _: ()) -> Task<Self::Msg> {
+                Task::none()
+            }
             fn view(m: &mut String, ui: &mut Ui<'_, ()>) {
                 ui.text_input(m, "placeholder", Style::default());
             }

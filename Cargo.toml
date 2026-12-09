@@ -48,10 +48,14 @@ path = "src/bin/irui.rs"
 required-features = ["mcp"]
 
 [features]
-# Real window + GPU backend (winit + wgpu) over the batched scene. Off by
-# default so the core crate stays dependency-free and builds anywhere.
-# (facade wgpu/winit/pollster deps kept only for examples/vello_windowed.rs,
-# which uses them directly; the backend crates carry their own.)
+# A real window (`irui::run`) with live platform accessibility out of the
+# box. Headless, terminal, web and embedded users opt out with
+# `default-features = false`; the irui-core crate itself never has deps.
+default = ["window", "accesskit-winit"]
+# Real window + GPU backend (winit + wgpu) over the batched scene, with
+# HiDPI scale-factor handling. (facade wgpu/winit/pollster deps kept only for
+# examples/vello_windowed.rs, which uses them directly; the backend crates
+# carry their own.)
 window = ["dep:wgpu", "dep:winit", "dep:pollster", "irui-backend-gpu/window"]
 # Real text shaping/rasterization via cosmic-text (HarfBuzz-class shaping,
 # swash rasterization, system font fallback).
@@ -60,10 +64,14 @@ shaped-text = [
     "irui-backend-gpu/shaped-text",
     "irui-backend-cpu/shaped-text",
 ]
-# CLI + MCP stdio binary; use a standards-compliant JSON parser.
-mcp = ["dep:serde_json"]
-# PNG screenshots for the CLI, without changing default PPM output.
-png-output = ["mcp", "dep:png"]
+# CLI + MCP stdio binary; use a standards-compliant JSON parser. PNG encodes
+# MCP screenshots; `automation` lets the server attach to running apps.
+mcp = ["dep:serde_json", "dep:png", "automation"]
+# PNG output for `irui render`/`irui replay`, without changing default PPM output.
+png-output = ["mcp"]
+# Loopback endpoint (IRUI_AUTOMATION=1) that lets tests and AI agents click,
+# type, read the accessibility tree and take screenshots of a running app.
+automation = ["irui-frontends/automation"]
 # Rasterize small SVG icon assets outside the rendering loop.
 svg-icons = ["dep:resvg"]
 # OS clipboard via arboard (Ctrl+V paste in the winit runner).
@@ -109,6 +117,12 @@ tiny-skia = ["irui-backend-cpu/tiny-skia"]
 tui = ["irui-backend-tui/crossterm"]
 # Native file dialogs via rfd (FileDialog seam on App).
 file-dialog = ["dep:rfd"]
+# Native Win32 host: real Win32 controls, message loop, per-monitor DPI and
+# UI Automation through the controls (`irui::run_native`). Windows only;
+# a no-op on other targets.
+win32 = ["dep:irui-backend-os", "irui-backend-os/windows"]
+# Save/load app state as JSON in the platform config folder (persist.rs).
+persist = ["dep:serde", "dep:serde_json", "dep:tempfile"]
 
 [dependencies]
 # Layer 2 core; dependency-free itself, see crates/irui-core.
@@ -122,7 +136,11 @@ irui-backend-gpu = { path = "crates/irui-backend-gpu", version = "0.2.0" }
 irui-backend-cpu = { path = "crates/irui-backend-cpu", version = "0.2.0" }
 # Layer 4 terminal target, see crates/irui-backend-tui.
 irui-backend-tui = { path = "crates/irui-backend-tui", version = "0.2.0" }
+# Layer 4 native OS hosts, see crates/irui-backend-os (feature `win32`).
+irui-backend-os = { path = "crates/irui-backend-os", version = "0.2.0", optional = true }
 serde_json = { version = "1.0.157", optional = true }
+serde = { version = "1.0.230", optional = true, features = ["derive"] }
+tempfile = { version = "3.27.0", optional = true }
 png = { version = "0.18.1", optional = true }
 resvg = { version = "0.51", default-features = false, optional = true }
 # Kept for examples/vello_windowed.rs direct use (see `window` feature).
@@ -137,6 +155,10 @@ rfd = { version = "0.18", optional = true }
 [[example]]
 name = "bench_shaped_draw"
 required-features = ["shaped-text"]
+
+[[example]]
+name = "win32_native"
+required-features = ["win32"]
 
 [[example]]
 name = "frame_history"

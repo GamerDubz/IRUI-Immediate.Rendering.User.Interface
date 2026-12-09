@@ -1,0 +1,904 @@
+//! Themed widgets built on the core node kinds, plus the floating layer
+//! they need: tooltips, combo boxes, menus, tabs, radio buttons, switches,
+//! separators, collapsing sections, modal dialogs and drag and drop.
+//!
+//! Everything here is plain `Ui` methods. Popups, tooltips, modals and drag
+//! ghosts go on a *floating layer*: [`Ui::floating`] places a subtree at an
+//! absolute window position, above the rest of the frame, kept inside the
+//! viewport. While a floating subtree covers a point, clicks there no longer
+//! reach the widgets underneath.
+//!
+//! Widgets that remember things between frames (whether a combo box is
+//! open, whether a section is expanded) keep a small per-widget value keyed
+//! by the widget's id, so callers only hold their own data.
+
+use super::*;
+use irui_core::theme::Theme;
+
+/// Per-app widget state that lives across frames. The `App` swaps it into
+/// each frame's `Ui` and back out again.
+#[derive(Default)]
+pub(crate) struct WidgetState {
+    pub(crate) theme: Theme,
+    /// Small per-widget memory (open/closed and similar), keyed by id.
+    mem: FastMap<NodeId, u64>,
+    /// Floating subtrees built this frame: arena index and requested origin.
+    pub(crate) floating: Vec<(usize, Point)>,
+    /// Where last frame's floating subtrees ended up; clicks inside them
+    /// don't reach the widgets below.
+    pub(crate) prev_floating: Vec<Rect>,
+    floating_depth: u32,
+    pub(super) previous_modal: Option<NodeId>,
+    pub(super) modal: Option<NodeId>,
+    pub(super) modal_focus: Option<std::ops::Range<usize>>,
+    pub(crate) drag: Option<Drag>,
+    pub(crate) prev_mouse_down: bool,
+    close_popup: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Drag {
+    key: u64,
+    source: NodeId,
+    start: Point,
+    grab: Point,
+    size: Size,
+    active: bool,
+}
+
+/// Pixels the pointer must travel with the button held before a press on a
+/// drag source turns into a drag.
+const DRAG_THRESHOLD: f32 = 4.0;
+const POPUP_KEY: u64 = 0x504f_5055_5000;
+const BODY_KEY: u64 = 0x424f_4459_0000;
+const TIP_KEY: u64 = 0x5449_5000;
+const GHOST_KEY: u64 = 0x4748_4f53_5400;
+
+impl<M> Ui<'_, M> {
+    /// The theme widgets are drawn with this frame.
+    pub fn theme(&self) -> &Theme {
+        &self.ext.theme
+    }
+
+    /// Switch theme. Takes effect for every widget created after this call
+    /// and stays in effect for later frames; the `App` repaints the whole
+    /// window when the theme changes. Call it at the top of `view` to drive
+    /// the theme from your model.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.ext.theme = theme;
+    }
+
+    pub(super) fn blocked_by_modal(&self) -> bool {
+        self.ext.previous_modal.is_some_and(|modal| {
+            !self
+                .stack
+                .iter()
+                .any(|frame| self.arena.get(frame.arena_idx).id == modal)
+        })
+    }
+
+    pub(super) fn occluded(&self, p: Point) -> bool {
+        self.blocked_by_modal()
+            || (self.ext.floating_depth == 0
+                && self.ext.prev_floating.iter().any(|r| r.contains(p)))
+    }
+
+    fn mem(&self, id: NodeId) -> u64 {
+        self.ext.mem.get(&id).copied().unwrap_or(0)
+    }
+
+    fn set_mem(&mut self, id: NodeId, v: u64) {
+        self.ext.mem.insert(id, v);
+    }
+
+    fn hovered_rect(&self, r: Rect) -> bool {
+        self.input
+            .mouse
+            .is_some_and(|m| r.contains(m) && !self.occluded(m))
+    }
+
+    fn released(&self) -> bool {
+        self.ext.prev_mouse_down && !self.input.mouse_down
+    }
+
+    fn key_activated(&mut self, id: NodeId) -> bool {
+        let target = self.focus_target == Some(id);
+        let focused = self.focus_register(id);
+        target && focused && matches!(self.input.key, Some(KeyAction::Enter | KeyAction::Space))
+    }
+
+    /// Build `f` on the floating layer with its top-left corner at `pos`
+    /// (window coordinates). The subtree is sized to its content (or to
+    /// `style`'s width/height), drawn above everything else in the frame and
+    /// shifted as needed to stay inside the viewport. Returns its node id.
+    ///
+    /// Floating subtrees made inside [`Ui::memo`] are not replayed on memo
+    /// hits; build them outside memoized blocks.
+    #[track_caller]
+    pub fn floating(&mut self, pos: Point, style: Style, f: impl FnOnce(&mut Self)) -> NodeId {
+        let (_, id) = self.resolve_id(Kind::Container, std::panic::Location::caller(), true);
+        let mut node = Node::new(id, Kind::Container);
+        node.style = self.ext.theme.resolve(Kind::Container, style);
+        let idx = self.arena.alloc(node);
+        self.ext.floating.push((idx, pos));
+        self.push_frame(idx);
+        self.ext.floating_depth += 1;
+        f(self);
+        self.ext.floating_depth -= 1;
+        self.stack.pop();
+        id
+    }
+
+    #[track_caller]
+    fn floating_keyed(
+        &mut self,
+        key: u64,
+        pos: Point,
+        style: Style,
+        f: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.next_key = Some(key);
+        self.floating(pos, style, f)
+    }
+
+    fn last_node_id(&self) -> Option<NodeId> {
+        let parent = self.stack.last()?.arena_idx;
+        self.arena
+            .get(parent)
+            .last_child
+            .map(|c| self.arena.get(c).id)
+    }
+
+    /// Show `text` in a tooltip while the pointer rests on the widget made
+    /// just before this call.
+    ///
+    /// ```ignore
+    /// ui.button("Save");
+    /// ui.tooltip("Write the file to disk (Ctrl+S)");
+    /// ```
+    pub fn tooltip(&mut self, text: &str) {
+        let Some(id) = self.last_node_id() else {
+            return;
+        };
+        let Some(r) = self.prev_rect(id) else {
+            return;
+        };
+        if self.input.mouse_down || !self.hovered_rect(r) || self.ext.drag.is_some_and(|d| d.active)
+        {
+            return;
+        }
+        let t = self.ext.theme;
+        let style = Style::default()
+            .bg(t.surface_raised)
+            .border(t.border)
+            .radius(t.radius_sm)
+            .padding(Edges::symmetric(8.0, 4.0));
+        let at = Point::new(r.x, r.bottom() + t.space_sm);
+        self.floating_keyed(mix_u64(id, TIP_KEY), at, style, |ui| {
+            ui.label_styled(text, Style::default().font_size(t.font_size_sm));
+        });
+    }
+
+    /// A thin line between groups: horizontal in a column, vertical in a row.
+    #[track_caller]
+    pub fn separator(&mut self) {
+        let t = self.ext.theme;
+        let parent = self.stack.last().expect("ui has a root").arena_idx;
+        let s = if self.arena.get(parent).style.direction == Direction::Row {
+            Style::default().width(1.0)
+        } else {
+            Style::default().height(1.0)
+        };
+        self.push_node(Kind::Container, "", s.bg(t.border), 0.0, false);
+    }
+
+    /// A radio button. Returns true on the frame it is clicked; the caller
+    /// decides what "selected" means.
+    #[track_caller]
+    pub fn radio(&mut self, text: &str, selected: bool) -> bool {
+        let id = self.node_id_peek(Kind::Checkbox);
+        let hit = self.activated(id);
+        self.push_node(
+            Kind::Checkbox,
+            text,
+            Style::default().radius(9.0),
+            0.0,
+            selected,
+        );
+        hit
+    }
+
+    /// A radio button bound to `current`: selected when `*current == value`,
+    /// and clicking it sets `*current = value`. Returns true when it changed.
+    #[track_caller]
+    pub fn radio_value<T: PartialEq>(&mut self, current: &mut T, value: T, text: &str) -> bool {
+        let hit = self.radio(text, *current == value);
+        if hit && *current != value {
+            *current = value;
+            return true;
+        }
+        false
+    }
+
+    /// An on/off switch with a label. Click it, or focus it and press Space
+    /// or Enter. Returns true when it flipped.
+    #[track_caller]
+    pub fn toggle(&mut self, on: &mut bool, text: &str) -> bool {
+        let t = self.ext.theme;
+        let id = self.node_id_peek(Kind::Container);
+        let hit = self.activated(id) | self.key_activated(id);
+        if hit {
+            *on = !*on;
+        }
+        let (state, focused) = (*on, *self.focus == Some(id));
+        let row = Style::default().row().gap(t.space_md).align(Align::Center);
+        self.container(row, |ui| {
+            let mut track = Style::default()
+                .row()
+                .size(36.0, 20.0)
+                .radius(10.0)
+                .padding_all(2.0)
+                .bg(if state { t.accent } else { t.track })
+                .justify(if state { Justify::End } else { Justify::Start });
+            if focused {
+                track = track.border(t.focus);
+            }
+            ui.container(track, |ui| {
+                ui.spacer(
+                    Style::default()
+                        .size(16.0, 16.0)
+                        .radius(8.0)
+                        .bg(Color::WHITE),
+                );
+            });
+            ui.label(text);
+        });
+        let label = format!("{text}: {}", if state { "on" } else { "off" });
+        self.access.insert(
+            id,
+            AccessInfo {
+                role: AccessRole::Button,
+                label,
+            },
+        );
+        hit
+    }
+
+    /// A row of tabs. `selected` is the index of the active tab; clicking
+    /// another tab changes it. Returns true when the selection changed.
+    #[track_caller]
+    pub fn tabs(&mut self, selected: &mut usize, labels: &[&str]) -> bool {
+        let t = self.ext.theme;
+        let mut changed = false;
+        let bar = Style::default()
+            .row()
+            .gap(2.0)
+            .padding_all(3.0)
+            .radius(t.radius_md + 2.0)
+            .bg(t.surface)
+            .border(t.border);
+        self.container(bar, |ui| {
+            for (i, label) in labels.iter().enumerate() {
+                let s = if i == *selected {
+                    Style::default().bg(t.accent).fg(t.on_accent)
+                } else {
+                    Style::default().bg(Color::TRANSPARENT).fg(t.text)
+                };
+                ui.key(i as u64);
+                if ui.button_impl(label, true, false, s) && *selected != i {
+                    *selected = i;
+                    changed = true;
+                }
+            }
+        });
+        changed
+    }
+
+    /// A header that shows or hides `f` when clicked. Starts open when
+    /// `default_open` is true and remembers its state after that. Returns
+    /// whether it is open.
+    #[track_caller]
+    pub fn collapsing(
+        &mut self,
+        title: &str,
+        default_open: bool,
+        f: impl FnOnce(&mut Self),
+    ) -> bool {
+        let t = self.ext.theme;
+        let id = self.node_id_peek(Kind::Container);
+        let mut open = match self.mem(id) {
+            0 => default_open,
+            v => v == 2,
+        };
+        if self.activated(id) | self.key_activated(id) {
+            open = !open;
+        }
+        self.set_mem(id, if open { 2 } else { 1 });
+        let header = Style::default()
+            .row()
+            .gap(t.space_md)
+            .align(Align::Center)
+            .padding(Edges::symmetric(t.space_sm, t.space_sm));
+        let header = if *self.focus == Some(id) {
+            header.border(t.focus)
+        } else {
+            header
+        };
+        self.container(header, |ui| {
+            ui.label_styled(
+                if open { "v" } else { ">" },
+                Style::default().fg(t.text_muted),
+            );
+            ui.label_styled(title, Style::default().font_size(t.font_size_lg));
+        });
+        let label = format!("{title} ({})", if open { "expanded" } else { "collapsed" });
+        self.access.insert(
+            id,
+            AccessInfo {
+                role: AccessRole::Button,
+                label,
+            },
+        );
+        if open {
+            self.next_key = Some(mix_u64(id, BODY_KEY));
+            let body = Style::default().gap(t.space_md).padding(Edges {
+                left: t.space_lg,
+                ..Edges::ZERO
+            });
+            self.container(body, f);
+        }
+        open
+    }
+
+    /// Shared logic for widgets that open a popup under a trigger.
+    /// Returns whether it is open after handling clicks on the trigger and
+    /// clicks outside the popup.
+    fn popup_state(&mut self, id: NodeId) -> bool {
+        // The popup's node id, saved when it was last built.
+        let popup = self.mem(mix_u64(id, POPUP_KEY));
+        let mut open = self.mem(id) == 1;
+        let trigger = self.activated(id) | self.key_activated(id);
+        if trigger {
+            open = !open;
+        } else if open && self.input.click_edge {
+            let inside = self
+                .input
+                .mouse
+                .zip(self.prev_rect(popup))
+                .is_some_and(|(m, r)| r.contains(m));
+            if !inside {
+                open = false;
+            }
+        }
+        self.set_mem(id, open as u64);
+        open
+    }
+
+    fn popup_style(&self) -> Style {
+        let t = self.ext.theme;
+        Style::default()
+            .bg(t.surface_raised)
+            .border(t.border)
+            .radius(t.radius_md)
+            .padding_all(t.space_sm)
+            .gap(2.0)
+    }
+
+    fn item_style(&self, highlighted: bool) -> Style {
+        let t = self.ext.theme;
+        let s = Style::default()
+            .padding(Edges::symmetric(10.0, 6.0))
+            .radius(t.radius_sm)
+            .justify(Justify::Start);
+        if highlighted {
+            s.bg(t.accent).fg(t.on_accent)
+        } else {
+            s.bg(Color::TRANSPARENT).fg(t.text)
+        }
+    }
+
+    /// A drop-down list. Shows `options[*selected]`; clicking opens the
+    /// list, and picking an entry sets `*selected` and closes it. Clicking
+    /// anywhere else also closes it. Returns true when the selection
+    /// changed.
+    #[track_caller]
+    pub fn combo_box(&mut self, selected: &mut usize, options: &[&str]) -> bool {
+        let t = self.ext.theme;
+        let id = self.node_id_peek(Kind::Container);
+        let mut open = self.popup_state(id);
+        let current = options.get(*selected).copied().unwrap_or("");
+        let trigger = Style::default()
+            .row()
+            .align(Align::Center)
+            .gap(t.space_md)
+            .padding(Edges::symmetric(10.0, 6.0))
+            .radius(t.radius_md)
+            .bg(t.field)
+            .border(if open || *self.focus == Some(id) {
+                t.focus.lerp(t.accent, 0.5)
+            } else {
+                t.border_strong
+            });
+        self.container(trigger, |ui| {
+            ui.label_styled(current, Style::default().grow(1.0));
+            ui.label_styled("v", Style::default().fg(t.text_muted));
+        });
+        self.access.insert(
+            id,
+            AccessInfo {
+                role: AccessRole::Button,
+                label: current.to_owned(),
+            },
+        );
+        let mut changed = false;
+        if open {
+            if let Some(r) = self.prev_rect(id) {
+                let style = self.popup_style().width(r.w);
+                let at = Point::new(r.x, r.bottom() + t.space_sm);
+                let popup = self.floating_keyed(mix_u64(id, POPUP_KEY), at, style, |ui| {
+                    for (i, opt) in options.iter().enumerate() {
+                        ui.key(i as u64);
+                        let s = ui.item_style(i == *selected);
+                        if ui.button_impl(opt, true, false, s) {
+                            changed = *selected != i;
+                            *selected = i;
+                            open = false;
+                        }
+                    }
+                });
+                self.set_mem(mix_u64(id, POPUP_KEY), popup);
+            }
+        }
+        self.set_mem(id, open as u64);
+        changed
+    }
+
+    /// A button that opens a menu built by `f`. Use [`Ui::menu_item`] inside
+    /// `f`; clicking an item closes the menu. Returns whether it is open.
+    #[track_caller]
+    pub fn menu_button(&mut self, text: &str, f: impl FnOnce(&mut Self)) -> bool {
+        let t = self.ext.theme;
+        let id = self.node_id_peek(Kind::Container);
+        let mut open = self.popup_state(id);
+        let trigger = Style::default()
+            .padding(Edges::symmetric(10.0, 6.0))
+            .radius(t.radius_md)
+            .bg(if open {
+                t.surface_raised
+            } else {
+                Color::TRANSPARENT
+            })
+            .border(if *self.focus == Some(id) {
+                t.focus
+            } else {
+                Color::TRANSPARENT
+            });
+        self.container(trigger, |ui| ui.label(text));
+        self.access.insert(
+            id,
+            AccessInfo {
+                role: AccessRole::Button,
+                label: text.to_owned(),
+            },
+        );
+        if open {
+            if let Some(r) = self.prev_rect(id) {
+                let style = self.popup_style().width(r.w.max(160.0));
+                let at = Point::new(r.x, r.bottom() + t.space_sm);
+                let outer = self.ext.close_popup;
+                self.ext.close_popup = false;
+                let popup = self.floating_keyed(mix_u64(id, POPUP_KEY), at, style, f);
+                self.set_mem(mix_u64(id, POPUP_KEY), popup);
+                open &= !self.ext.close_popup;
+                self.ext.close_popup = outer;
+            }
+        }
+        self.set_mem(id, open as u64);
+        open
+    }
+
+    /// An entry in a [`Ui::menu_button`] menu. Returns true when clicked,
+    /// and closes the menu.
+    #[track_caller]
+    pub fn menu_item(&mut self, text: &str) -> bool {
+        let s = self.item_style(false);
+        let hit = self.button_impl(text, true, false, s);
+        if hit {
+            self.ext.close_popup = true;
+        }
+        hit
+    }
+
+    /// A modal dialog: a window titled `title`, centered over a dimmed
+    /// backdrop that blocks clicks to everything else. Show it while your
+    /// model says it is open; close it from a button inside `f`.
+    #[track_caller]
+    pub fn modal(&mut self, title: &str, f: impl FnOnce(&mut Self)) {
+        let t = self.ext.theme;
+        let vp = self.viewport.unwrap_or(Size::new(800.0, 600.0));
+        let backdrop = Style::default()
+            .size(vp.w, vp.h)
+            .bg(t.scrim)
+            .align(Align::Center)
+            .justify(Justify::Center);
+        let key = fnv1a(0x6d6f_6461_6c00, title.as_bytes());
+        self.floating_keyed(key, Point::ZERO, backdrop, |ui| {
+            let modal = ui
+                .stack
+                .last()
+                .map(|frame| ui.arena.get(frame.arena_idx).id);
+            ui.ext.modal = modal;
+            let start = ui.focusables.len();
+            let win = Style::default()
+                .bg(t.surface)
+                .border(t.border)
+                .radius(t.radius_lg)
+                .width((vp.w - 2.0 * t.space_lg).min(420.0));
+            ui.window(title, win, f);
+            if ui.ext.modal == modal {
+                ui.ext.modal_focus = Some(start..ui.focusables.len());
+            }
+        });
+    }
+
+    /// Make `f` draggable, carrying `key` as its payload. While a drag is
+    /// under way a translucent ghost follows the pointer. Returns true while
+    /// this source is being dragged. Pair with [`Ui::drop_target`].
+    #[track_caller]
+    pub fn drag_source(&mut self, key: u64, style: Style, f: impl FnOnce(&mut Self)) -> bool {
+        let t = self.ext.theme;
+        let id = self.node_id_peek(Kind::Container);
+        let prev = self.prev_rect(id);
+        if let (Some(r), Some(m)) = (prev, self.input.mouse) {
+            if self.input.click_edge && r.contains(m) && !self.occluded(m) {
+                self.ext.drag = Some(Drag {
+                    key,
+                    source: id,
+                    start: m,
+                    grab: Point::new(m.x - r.x, m.y - r.y),
+                    size: Size::new(r.w, r.h),
+                    active: false,
+                });
+            }
+        }
+        let mut dragging = false;
+        if let (Some(d), Some(m)) = (self.ext.drag.as_mut(), self.input.mouse) {
+            if d.source == id && self.input.mouse_down {
+                let moved = (m.x - d.start.x).abs().max((m.y - d.start.y).abs());
+                d.active |= moved >= DRAG_THRESHOLD;
+                dragging = d.active;
+            }
+        }
+        let style = if dragging {
+            style.border(t.accent)
+        } else {
+            style
+        };
+        self.container(style, f);
+        if dragging {
+            let d = self.ext.drag.expect("drag is set while dragging");
+            let m = self.input.mouse.unwrap_or(d.start);
+            let ghost = Style::default()
+                .size(d.size.w, d.size.h)
+                .radius(t.radius_md)
+                .bg(t.accent.with_alpha(70))
+                .border(t.accent);
+            let at = Point::new(m.x - d.grab.x, m.y - d.grab.y);
+            self.floating_keyed(mix_u64(id, GHOST_KEY), at, ghost, |_| {});
+        }
+        dragging
+    }
+
+    /// A place to drop what a [`Ui::drag_source`] carries. Highlights while
+    /// a drag hovers over it and returns the payload key on the frame the
+    /// button is released over it.
+    #[track_caller]
+    pub fn drop_target(&mut self, style: Style, f: impl FnOnce(&mut Self)) -> Option<u64> {
+        let t = self.ext.theme;
+        let id = self.node_id_peek(Kind::Container);
+        let drag = self.ext.drag.filter(|d| d.active);
+        // Plain containment: the drag ghost floats right under the pointer
+        // and must not hide the target from itself.
+        let over = drag.is_some()
+            && self
+                .prev_rect(id)
+                .zip(self.input.mouse)
+                .is_some_and(|(r, m)| r.contains(m));
+        let style = if over {
+            style.border(t.accent).bg(t.accent.with_alpha(40))
+        } else {
+            style
+        };
+        self.container(style, f);
+        drag.filter(|_| over && self.released()).map(|d| d.key)
+    }
+
+    /// The payload key of the drag in progress, if any.
+    pub fn dragging(&self) -> Option<u64> {
+        self.ext.drag.filter(|d| d.active).map(|d| d.key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VP: Size = Size { w: 400.0, h: 300.0 };
+
+    fn center(r: Rect) -> Point {
+        Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    struct Themed;
+    impl Program for Themed {
+        type Model = bool;
+        type Msg = ();
+        fn update(_: &mut bool, _: ()) -> Task<()> {
+            Task::none()
+        }
+        fn view(light: &mut bool, ui: &mut Ui<'_, ()>) {
+            ui.set_theme(if *light {
+                Theme::light()
+            } else {
+                Theme::dark()
+            });
+            ui.label("Hello");
+            ui.button("Go");
+        }
+    }
+
+    #[test]
+    fn theme_colors_reach_the_scene_and_repaint_everything() {
+        let mut h = TestHarness::<Themed>::new(false, VP);
+        let text_color = |h: &TestHarness<Themed>| {
+            h.app.scene().iter().find_map(|i| match i {
+                DisplayItem::Text(t) if h.app.interner().resolve(t.text) == "Hello" => {
+                    Some(t.color)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(text_color(&h), Some(Theme::dark().text));
+        h.app.model = true;
+        let stats = h.frame(&FrameInput::default());
+        assert_eq!(text_color(&h), Some(Theme::light().text));
+        assert_eq!(h.app.theme(), &Theme::light());
+        assert_eq!(h.app.renderer.clear, Theme::light().background);
+        let full = VP.w * VP.h;
+        assert!(
+            stats.damage_area >= full,
+            "theme switch repaints the window"
+        );
+        // Nothing changed: the next frame is skipped.
+        assert!(h.frame(&FrameInput::default()).skipped);
+    }
+
+    #[derive(Default)]
+    struct Kit {
+        choice: usize,
+        radio: u8,
+        on: bool,
+        tab: usize,
+        clicks: u32,
+        menu: Vec<&'static str>,
+        dropped: Option<u64>,
+        show_modal: bool,
+    }
+    struct KitApp;
+    impl Program for KitApp {
+        type Model = Kit;
+        type Msg = ();
+        fn update(_: &mut Kit, _: ()) -> Task<()> {
+            Task::none()
+        }
+        fn view(m: &mut Kit, ui: &mut Ui<'_, ()>) {
+            ui.combo_box(&mut m.choice, &["Apple", "Banana", "Cherry"]);
+            if ui.button("Behind") {
+                m.clicks += 1;
+            }
+            ui.tooltip("Counts clicks");
+            ui.row(Style::default().gap(8.0), |ui| {
+                ui.radio_value(&mut m.radio, 0, "Small");
+                ui.radio_value(&mut m.radio, 1, "Large");
+            });
+            ui.toggle(&mut m.on, "Wi-Fi");
+            ui.tabs(&mut m.tab, &["One", "Two"]);
+            ui.separator();
+            ui.collapsing("More", false, |ui| ui.label("Hidden body"));
+            ui.menu_button("File", |ui| {
+                if ui.menu_item("Open") {
+                    m.menu.push("open");
+                }
+            });
+            ui.row(Style::default().gap(8.0), |ui| {
+                ui.drag_source(7, Style::default().padding_all(6.0), |ui| ui.label("Card"));
+                if let Some(k) =
+                    ui.drop_target(Style::default().padding_all(20.0), |ui| ui.label("Bin"))
+                {
+                    m.dropped = Some(k);
+                }
+            });
+            if m.show_modal {
+                ui.modal("Confirm", |ui| {
+                    ui.label("Sure?");
+                    if ui.button_impl("Done", true, true, Style::default()) {
+                        m.show_modal = false;
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn combo_box_opens_picks_and_blocks_clicks_below() {
+        let mut h = TestHarness::<KitApp>::new(Kit::default(), VP);
+        assert!(h.click_text("Apple"));
+        assert!(h.texts().contains(&"Cherry".to_owned()), "list is open");
+        // The list covers the "Behind" button: clicking there picks the
+        // option on top and does not press the button.
+        let behind = h.app.find_rect("Behind").unwrap();
+        h.click_at(center(behind));
+        h.frame(&FrameInput::default());
+        assert_eq!(h.app.model.clicks, 0, "click went to the popup");
+        assert!(!h.texts().contains(&"Cherry".to_owned()), "list closed");
+        h.click_text("Apple");
+        let banana = h.app.find_rect("Banana").unwrap();
+        h.click_at(center(banana));
+        h.frame(&FrameInput::default());
+        assert_eq!(h.app.model.choice, 1);
+        assert!(
+            h.texts().contains(&"Banana".to_owned()),
+            "trigger shows the pick"
+        );
+        // Now the button is reachable again.
+        assert!(h.click_text("Behind"));
+        assert_eq!(h.app.model.clicks, 1);
+    }
+
+    #[test]
+    fn combo_box_closes_on_outside_click() {
+        let mut h = TestHarness::<KitApp>::new(Kit::default(), VP);
+        h.click_text("Apple");
+        assert!(h.texts().contains(&"Cherry".to_owned()));
+        h.click_at(Point::new(VP.w - 2.0, VP.h - 2.0));
+        h.frame(&FrameInput::default());
+        assert!(!h.texts().contains(&"Cherry".to_owned()));
+        assert_eq!(h.app.model.choice, 0);
+    }
+
+    #[test]
+    fn tooltip_shows_on_hover_and_stays_in_viewport() {
+        let mut h = TestHarness::<KitApp>::new(Kit::default(), VP);
+        assert!(!h.texts().contains(&"Counts clicks".to_owned()));
+        let r = h.app.find_rect("Behind").unwrap();
+        h.hover(center(r));
+        h.frame(&FrameInput {
+            mouse: Some(center(r)),
+            ..Default::default()
+        });
+        let tip = h.app.find_rect("Counts clicks").expect("tooltip shown");
+        assert!(tip.y >= r.bottom(), "below the widget");
+        assert!(tip.right() <= VP.w && tip.bottom() <= VP.h);
+        h.hover(Point::new(VP.w - 1.0, VP.h - 1.0));
+        assert!(!h.texts().contains(&"Counts clicks".to_owned()));
+    }
+
+    #[test]
+    fn radio_toggle_tabs_and_collapsing() {
+        let mut h = TestHarness::<KitApp>::new(Kit::default(), VP);
+        h.click_text("Large");
+        assert_eq!(h.app.model.radio, 1);
+        h.click_text("Wi-Fi");
+        assert!(h.app.model.on);
+        assert!(h.find_access(AccessRole::Button, "Wi-Fi: on").is_some());
+        h.click_text("Two");
+        assert_eq!(h.app.model.tab, 1);
+        assert!(!h.texts().contains(&"Hidden body".to_owned()));
+        h.click_text("More");
+        assert!(h.texts().contains(&"Hidden body".to_owned()));
+        assert!(h
+            .find_access(AccessRole::Button, "More (expanded)")
+            .is_some());
+        h.click_text("More");
+        assert!(!h.texts().contains(&"Hidden body".to_owned()));
+    }
+
+    #[test]
+    fn toggle_works_from_the_keyboard() {
+        let mut h = TestHarness::<KitApp>::new(Kit::default(), VP);
+        let sw = h.find_access(AccessRole::Button, "Wi-Fi: off").unwrap();
+        // Tab until the switch has focus, then press Space.
+        for _ in 0..8 {
+            if h.focused_access().is_some_and(|n| n.id == sw.id) {
+                break;
+            }
+            h.press(KeyAction::Tab);
+        }
+        assert_eq!(h.focused_access().map(|n| n.id), Some(sw.id));
+        h.press(KeyAction::Space);
+        assert!(h.app.model.on);
+    }
+
+    #[test]
+    fn menu_item_runs_and_closes_menu() {
+        let mut h = TestHarness::<KitApp>::new(Kit::default(), VP);
+        h.click_text("File");
+        assert!(h.click_text("Open"));
+        assert_eq!(h.app.model.menu, ["open"]);
+        assert!(!h.texts().contains(&"Open".to_owned()));
+    }
+
+    #[test]
+    fn drag_and_drop_delivers_payload() {
+        let mut h = TestHarness::<KitApp>::new(Kit::default(), VP);
+        let (card, bin) = (
+            center(h.app.find_rect("Card").unwrap()),
+            center(h.app.find_rect("Bin").unwrap()),
+        );
+        h.click_at(card);
+        let mid = Point::new((card.x + bin.x) / 2.0, card.y);
+        h.frame(&FrameInput {
+            mouse: Some(mid),
+            mouse_down: true,
+            ..Default::default()
+        });
+        let ghosts = h.app.scene().len();
+        h.frame(&FrameInput {
+            mouse: Some(bin),
+            mouse_down: true,
+            ..Default::default()
+        });
+        assert!(h.app.scene().len() >= ghosts, "ghost follows the pointer");
+        assert_eq!(h.app.model.dropped, None);
+        h.hover(bin); // button released over the target
+        assert_eq!(h.app.model.dropped, Some(7));
+        h.hover(bin);
+        assert_eq!(h.app.model.dropped, Some(7));
+    }
+
+    #[test]
+    fn short_press_is_not_a_drag() {
+        let mut h = TestHarness::<KitApp>::new(Kit::default(), VP);
+        let card = center(h.app.find_rect("Card").unwrap());
+        h.click_at(card);
+        h.hover(card);
+        assert_eq!(h.app.model.dropped, None);
+    }
+
+    #[test]
+    fn modal_blocks_everything_behind_it() {
+        let mut h = TestHarness::<KitApp>::new(
+            Kit {
+                show_modal: true,
+                ..Kit::default()
+            },
+            VP,
+        );
+        h.frame(&FrameInput::default());
+        assert!(h.texts().contains(&"Sure?".to_owned()));
+        let behind = h.app.find_rect("Behind").unwrap();
+        h.click_at(center(behind));
+        h.frame(&FrameInput::default());
+        let behind = h.find_access(AccessRole::Button, "Behind").unwrap().id;
+        h.frame(&FrameInput {
+            access_click: Some(behind),
+            ..Default::default()
+        });
+        assert_eq!(h.app.model.clicks, 0);
+        let done = h.find_access(AccessRole::Button, "Done").unwrap().id;
+        h.frame(&FrameInput {
+            access_click: Some(done),
+            ..Default::default()
+        });
+        assert!(!h.app.model.show_modal);
+    }
+
+    #[test]
+    fn opening_a_popup_does_not_shift_later_widget_ids() {
+        let mut h = TestHarness::<KitApp>::new(Kit::default(), VP);
+        let before = h.find_access(AccessRole::Button, "Wi-Fi: off").unwrap().id;
+        h.click_text("Apple");
+        let after = h.find_access(AccessRole::Button, "Wi-Fi: off").unwrap().id;
+        assert_eq!(before, after);
+    }
+}

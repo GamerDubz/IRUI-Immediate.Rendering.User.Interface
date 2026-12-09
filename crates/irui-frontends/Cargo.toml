@@ -23,6 +23,8 @@ winit-input = ["dep:winit"]
 rope = ["irui-layout/rope"]
 # Taffy whole-tree solver in the frame pipeline (ui.rs cfg taffy-layout).
 taffy-layout = ["irui-layout/taffy-layout"]
+# Loopback automation endpoint for tests and AI agents (automation.rs).
+automation = ["dep:serde_json"]
 # HTML-subset frontend over Ui (html.rs): parse + render into the arena.
 html = []
 # Grapheme-aware cursor movement in editor widgets (irui-layout grapheme).
@@ -34,3 +36,4 @@ irui-layout = { path = "../irui-layout", version = "0.2.0" }
 accesskit = { version = "0.25", optional = true }
 ui-events = { version = "0.3", optional = true }
 winit = { version = "0.30", optional = true }
+serde_json = { version = "1.0.157", optional = true }

@@ -99,7 +99,9 @@ enum Demo {}
 impl Program for Demo {
     type Model = Grid;
     type Msg = ();
-    fn update(_: &mut Grid, _: ()) {}
+    fn update(_: &mut Grid, _: ()) -> Task<Self::Msg> {
+        Task::none()
+    }
     fn view(m: &mut Grid, ui: &mut Ui<'_, ()>) {
         let page = ROW_H * VISIBLE as f32;
         let cell = Style::default().height(ROW_H).padding_all(4.0);

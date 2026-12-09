@@ -1,0 +1,52 @@
+# Widgets
+
+Every built-in widget, how finished it is, and where to see it. Run
+`cargo run --example widgets` to render the gallery to
+`target/widgets-dark.ppm` and `target/widgets-light.ppm`, or add
+`--features window` to use it live.
+
+![Widget gallery, dark theme](images/widgets-dark.png)
+![Widget gallery, light theme](images/widgets-light.png)
+
+| Widget | Status | `Ui` method | Notes |
+| --- | --- | --- | --- |
+| Label | Stable | `label`, `label_styled`, `label_fmt` | Wraps to its box |
+| Button | Stable | `button`, `ui.add(Button::new(..).enabled(..).focusable(..).on_press(..))` | Keyboard focus, disabled state |
+| Checkbox | Stable | `checkbox`, `checkbox_signal` | |
+| Text input / area | Stable | `text_input`, `text_area`, `text_editor` | IME preview |
+| Slider | Stable | `slider`, `slider_signal` | |
+| Progress bar | Stable | `progress` | |
+| Virtual list | Stable | `virtual_list`, `virtual_scroll` | 100k+ keyed rows |
+| Window panel | Stable | `window` | Titled surface |
+| Tooltip | New | `tooltip` | Shows under the widget made just before it |
+| Combo box | New | `combo_box` | Floating list; closes on outside click |
+| Menu | New | `menu_button`, `menu_item` | Item click closes the menu |
+| Tabs | New | `tabs` | Segmented bar |
+| Radio button | New | `radio`, `radio_value` | |
+| Toggle switch | New | `toggle` | Mouse and keyboard (Space/Enter) |
+| Separator | New | `separator` | Horizontal in a column, vertical in a row |
+| Collapsing section | New | `collapsing` | Remembers open state |
+| Modal dialog | New | `modal` | Dims and blocks everything behind it |
+| Drag and drop | New | `drag_source`, `drop_target`, `dragging` | Ghost follows the pointer |
+| Floating layer | New | `floating` | Building block for popups |
+| Tree view | Planned | | |
+| Table sorting | Planned | | |
+| Date and color pickers | Planned | | |
+| Toasts, context menu | Planned | | |
+
+"New" widgets have unit tests in `crates/irui-frontends/src/ui/widgets.rs`
+but have not been used in a real app yet, so their API may still change.
+
+## Themes
+
+`Theme::dark()` (the default) and `Theme::light()` hold every color, radius,
+spacing and font size widgets use. Switch with `ui.set_theme(...)` at the top
+of `view`, or `app.set_theme(...)`; the whole window repaints once. A style
+you set yourself always wins over the theme. To brand an app, change one
+token:
+
+```rust,ignore
+ui.set_theme(Theme { accent: Color::rgb(0x7c, 0x3a, 0xed), ..Theme::light() });
+```
+
+Both themes are tested for WCAG AA contrast (text 4.5:1, controls 3:1).

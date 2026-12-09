@@ -117,7 +117,9 @@ enum History {}
 impl Program for History {
     type Model = Chart;
     type Msg = ();
-    fn update(_: &mut Chart, _: ()) {}
+    fn update(_: &mut Chart, _: ()) -> Task<Self::Msg> {
+        Task::none()
+    }
     fn view(c: &mut Chart, ui: &mut Ui<'_, ()>) {
         ui.root_style(
             Style::default()

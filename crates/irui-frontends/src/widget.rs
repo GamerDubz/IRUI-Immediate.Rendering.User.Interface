@@ -605,6 +605,7 @@ pub fn text_input<'a, M>(placeholder: &'a str, value: &str) -> TextEdit<'a, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effect::Task;
     use crate::ui::{FrameInput, Program, TestHarness};
     use irui_core::core::{Point, Size};
     use irui_core::tree::AccessRole;
@@ -620,7 +621,9 @@ mod tests {
     impl Program for EguiApp {
         type Model = Egui;
         type Msg = ();
-        fn update(_: &mut Egui, _: ()) {}
+        fn update(_: &mut Egui, _: ()) -> Task<()> {
+            Task::none()
+        }
         fn view(m: &mut Egui, ui: &mut Ui<'_, ()>) {
             ui.heading("Hello");
             ui.horizontal(|ui| {
@@ -689,7 +692,7 @@ mod tests {
     impl Program for IcedApp {
         type Model = Iced;
         type Msg = Msg;
-        fn update(m: &mut Iced, msg: Msg) {
+        fn update(m: &mut Iced, msg: Msg) -> Task<Msg> {
             m.log.push(msg.clone());
             match msg {
                 Msg::Inc => m.count += 1,
@@ -697,6 +700,7 @@ mod tests {
                 Msg::Name(n) => m.name = n,
                 Msg::Agree(a) => m.agree = a,
             }
+            Task::none()
         }
         fn view(m: &mut Iced, ui: &mut Ui<'_, Msg>) {
             let m = &*m;
