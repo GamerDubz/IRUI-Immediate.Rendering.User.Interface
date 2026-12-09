@@ -222,7 +222,7 @@ impl<'a, M> Button<'a, M> {
     }
 }
 
-impl<M: Clone> Widget<M> for Button<'_, M> {
+impl<M> Widget<M> for Button<'_, M> {
     #[track_caller]
     fn ui(self, ui: &mut Ui<'_, M>) -> Response {
         let clicked = if self.focusable || !self.enabled {
