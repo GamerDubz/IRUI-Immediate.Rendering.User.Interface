@@ -28,6 +28,9 @@ pub(crate) struct WidgetState {
     /// don't reach the widgets below.
     pub(crate) prev_floating: Vec<Rect>,
     floating_depth: u32,
+    pub(super) previous_modal: Option<NodeId>,
+    pub(super) modal: Option<NodeId>,
+    pub(super) modal_focus: Option<std::ops::Range<usize>>,
     pub(crate) drag: Option<Drag>,
     pub(crate) prev_mouse_down: bool,
     close_popup: bool,
@@ -65,8 +68,19 @@ impl<M> Ui<'_, M> {
         self.ext.theme = theme;
     }
 
+    pub(super) fn blocked_by_modal(&self) -> bool {
+        self.ext.previous_modal.is_some_and(|modal| {
+            !self
+                .stack
+                .iter()
+                .any(|frame| self.arena.get(frame.arena_idx).id == modal)
+        })
+    }
+
     pub(super) fn occluded(&self, p: Point) -> bool {
-        self.ext.floating_depth == 0 && self.ext.prev_floating.iter().any(|r| r.contains(p))
+        self.blocked_by_modal()
+            || (self.ext.floating_depth == 0
+                && self.ext.prev_floating.iter().any(|r| r.contains(p)))
     }
 
     fn mem(&self, id: NodeId) -> u64 {
@@ -509,12 +523,21 @@ impl<M> Ui<'_, M> {
             .justify(Justify::Center);
         let key = fnv1a(0x6d6f_6461_6c00, title.as_bytes());
         self.floating_keyed(key, Point::ZERO, backdrop, |ui| {
+            let modal = ui
+                .stack
+                .last()
+                .map(|frame| ui.arena.get(frame.arena_idx).id);
+            ui.ext.modal = modal;
+            let start = ui.focusables.len();
             let win = Style::default()
                 .bg(t.surface)
                 .border(t.border)
                 .radius(t.radius_lg)
                 .width((vp.w - 2.0 * t.space_lg).min(420.0));
             ui.window(title, win, f);
+            if ui.ext.modal == modal {
+                ui.ext.modal_focus = Some(start..ui.focusables.len());
+            }
         });
     }
 
@@ -610,7 +633,9 @@ mod tests {
     impl Program for Themed {
         type Model = bool;
         type Msg = ();
-        fn update(_: &mut bool, _: ()) {}
+        fn update(_: &mut bool, _: ()) -> Command<()> {
+            Command::none()
+        }
         fn view(light: &mut bool, ui: &mut Ui<'_, ()>) {
             ui.set_theme(if *light {
                 Theme::light()
@@ -663,7 +688,9 @@ mod tests {
     impl Program for KitApp {
         type Model = Kit;
         type Msg = ();
-        fn update(_: &mut Kit, _: ()) {}
+        fn update(_: &mut Kit, _: ()) -> Command<()> {
+            Command::none()
+        }
         fn view(m: &mut Kit, ui: &mut Ui<'_, ()>) {
             ui.combo_box(&mut m.choice, &["Apple", "Banana", "Cherry"]);
             if ui.button("Behind") {
@@ -692,7 +719,12 @@ mod tests {
                 }
             });
             if m.show_modal {
-                ui.modal("Confirm", |ui| ui.label("Sure?"));
+                ui.modal("Confirm", |ui| {
+                    ui.label("Sure?");
+                    if ui.button_enabled("Done", true) {
+                        m.show_modal = false;
+                    }
+                });
             }
         }
     }
@@ -847,7 +879,18 @@ mod tests {
         let behind = h.app.find_rect("Behind").unwrap();
         h.click_at(center(behind));
         h.frame(&FrameInput::default());
+        let behind = h.find_access(AccessRole::Button, "Behind").unwrap().id;
+        h.frame(&FrameInput {
+            access_click: Some(behind),
+            ..Default::default()
+        });
         assert_eq!(h.app.model.clicks, 0);
+        let done = h.find_access(AccessRole::Button, "Done").unwrap().id;
+        h.frame(&FrameInput {
+            access_click: Some(done),
+            ..Default::default()
+        });
+        assert!(!h.app.model.show_modal);
     }
 
     #[test]

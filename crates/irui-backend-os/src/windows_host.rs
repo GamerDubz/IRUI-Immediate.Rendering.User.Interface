@@ -27,7 +27,7 @@
 //!     .unwrap();
 //! ```
 
-use crate::{relative_rect, validate_menu, ControlEvents, NativeHost, Projector};
+use crate::{relative_rect, validate_menu, ControlEvents, NativeHost, Projector, MAX_PENDING};
 use irui_core::core::{Color, FastMap, NodeId, Size};
 use irui_core::tree::{Kind, NodeSnapshot};
 use irui_frontends::ui::{AccessValue, App, FrameInput, Program, PLACEHOLDER_FG};
@@ -107,6 +107,37 @@ fn read_edit(hwnd: HWND) -> Option<String> {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum ControlInput {
+    Click(NodeId),
+    Edit(NodeId, String),
+    Slider(NodeId, f64),
+}
+
+impl ControlInput {
+    pub(super) fn id(&self) -> NodeId {
+        match self {
+            Self::Click(id) | Self::Edit(id, _) | Self::Slider(id, _) => *id,
+        }
+    }
+
+    fn queue(self, input: &mut ControlEvents) {
+        let queue = &mut input.win32_input;
+        // Coalesce consecutive values only. A click in between can observe either value.
+        if !matches!(self, Self::Click(_))
+            && queue.back().is_some_and(|event| {
+                event.id() == self.id()
+                    && core::mem::discriminant(event) == core::mem::discriminant(&self)
+            })
+        {
+            queue.pop_back();
+        }
+        if queue.len() < MAX_PENDING {
+            queue.push_back(self);
+        }
+    }
+}
+
 fn register_class_once() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     // SAFETY: runs once; `class` is NUL-terminated and outlives RegisterClassW.
@@ -164,16 +195,34 @@ unsafe extern "system" fn def_wndproc(
         route(hwnd.0 as usize, &|i| i.push_menu_id(wparam.0 as u16));
     } else if msg == WM_COMMAND && matches!(code, BN_CLICKED | EN_CHANGE) && lparam.0 != 0 {
         let child = lparam.0 as usize;
-        route(GetAncestor(hwnd, GA_ROOT).0 as usize, &|i| {
-            if code == BN_CLICKED {
-                i.click(child)
-            } else {
-                i.text_edited(child)
+        let root = GetAncestor(hwnd, GA_ROOT).0 as usize;
+        if code == BN_CLICKED {
+            route(root, &|i| {
+                if let Some(&id) = i.buttons.get(&child) {
+                    ControlInput::Click(id).queue(i);
+                }
+            });
+        } else {
+            // GetWindowText sends a message. Read before borrowing INPUT.
+            let text = read_edit(HWND(lparam.0 as *mut core::ffi::c_void));
+            if let Some(text) = text {
+                INPUT.with(|m| {
+                    if let Some(input) = m.borrow_mut().get_mut(&root) {
+                        if let Some(edit) = input.edits.get(&child).filter(|e| e.bound) {
+                            ControlInput::Edit(edit.id, text).queue(input);
+                        }
+                    }
+                });
             }
-        });
+        }
     } else if msg == WM_HSCROLL && lparam.0 != 0 {
+        let child = lparam.0 as usize;
+        let hwnd = HWND(lparam.0 as *mut core::ffi::c_void);
+        let value = send(hwnd, TBM_GETPOS, 0, 0).clamp(0, 100) as f64 / 100.0;
         route(GetAncestor(hwnd, GA_ROOT).0 as usize, &|i| {
-            i.slider_moved(lparam.0 as usize)
+            if let Some(&id) = i.sliders.get(&child) {
+                ControlInput::Slider(id, value).queue(i);
+            }
         });
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -357,7 +406,10 @@ impl Win32Host {
     /// checkbox) after dispatching messages. Feed the ID into `access_click`.
     /// The queue keeps the first 64 pending clicks when full.
     pub fn next_button_click(&mut self) -> Option<NodeId> {
-        self.with_input(|i| i.next_click())
+        match self.take_control_input(|event| matches!(event, ControlInput::Click(_)))? {
+            ControlInput::Click(id) => Some(id),
+            _ => unreachable!("filtered for clicks"),
+        }
     }
     /// Take the oldest menu command after message dispatch. Only this host's
     /// registered native menu IDs are returned. The queue keeps the first 64
@@ -472,30 +524,28 @@ impl Win32Host {
 
     /// Drain the latest native value for one changed bound EDIT control.
     /// Forward the value to the app model by node ID before syncing it back.
-    /// Changes coalesce per control until drained after Win32 dispatch.
-    /// Drain after each message if ordering relative to button clicks matters.
-    /// Win32 owns the caret and selection; this is not an IME event stream.
+    /// Consecutive edits to the same control coalesce. Win32 owns its caret and selection.
     pub fn next_text_edit(&mut self) -> Option<(NodeId, String)> {
-        loop {
-            let id = self.with_input(|i| i.next_edit())?;
-            if let Some(t) = self.hwnd_of(id).and_then(read_edit) {
-                return Some((id, t));
-            }
+        match self.take_control_input(|event| matches!(event, ControlInput::Edit(..)))? {
+            ControlInput::Edit(id, text) => Some((id, text)),
+            _ => unreachable!("filtered for edits"),
         }
     }
 
-    /// Drain the latest native value (0..1) for one changed trackbar.
-    /// Forward the value to the app model by node ID before syncing it back.
-    /// Changes coalesce per control until drained after Win32 dispatch,
-    /// like [`Win32Host::next_text_edit`].
+    /// Drain the next native value (0..1) of a changed trackbar.
+    /// Consecutive changes to the same control coalesce.
     pub fn next_slider_value(&mut self) -> Option<(NodeId, f64)> {
-        let id = self.with_input(|i| i.next_slider())?;
-        let hwnd = self.hwnd_of(id)?;
-        // SAFETY: `hwnd` is owned by this host; TBM_GETPOS takes no pointers.
-        Some((
-            id,
-            unsafe { send(hwnd, TBM_GETPOS, 0, 0) }.clamp(0, 100) as f64 / 100.0,
-        ))
+        match self.take_control_input(|event| matches!(event, ControlInput::Slider(..)))? {
+            ControlInput::Slider(id, value) => Some((id, value)),
+            _ => unreachable!("filtered for sliders"),
+        }
+    }
+
+    fn take_control_input(&self, matches: impl Fn(&ControlInput) -> bool) -> Option<ControlInput> {
+        self.with_input(|input| {
+            let index = input.win32_input.iter().position(&matches)?;
+            input.win32_input.remove(index)
+        })
     }
 
     fn with_input<T>(&self, f: impl FnOnce(&mut ControlEvents) -> Option<T>) -> Option<T> {
@@ -664,8 +714,6 @@ pub struct Win32App<P: Program> {
     /// The running app; its model and stats are public.
     pub app: App<P>,
     projector: Projector<Win32Host>,
-    /// Last value each native EDIT was given, keyed by node.
-    edit_values: FastMap<NodeId, String>,
 }
 
 impl<P: Program> Win32App<P> {
@@ -678,7 +726,7 @@ impl<P: Program> Win32App<P> {
         host.set_dpi(unsafe { GetDpiForWindow(host.root) });
         host.set_client_size(size);
         let root = host.root.0 as isize;
-        irui_core::core::register_wakeup(move || {
+        let wake = move || {
             // SAFETY: PostMessageW only queues integers; a destroyed window
             // makes it fail harmlessly.
             let _ = unsafe {
@@ -689,12 +737,13 @@ impl<P: Program> Win32App<P> {
                     LPARAM(0),
                 )
             };
-        });
+        };
+        irui_core::core::register_wakeup(wake);
         let mut me = Self {
             app: App::new(model, size),
             projector: Projector::new(host, (size.w, size.h)),
-            edit_values: FastMap::default(),
         };
+        me.app.set_waker(wake);
         me.sync_size();
         me.app.frame(&FrameInput::default());
         me.project();
@@ -763,25 +812,9 @@ impl<P: Program> Win32App<P> {
         if closed {
             return false;
         }
-        let mut inputs = Vec::new();
-        while let Some(id) = host.next_button_click() {
-            inputs.push(FrameInput {
-                access_click: Some(id),
-                ..Default::default()
-            });
-        }
-        while let Some((id, text)) = host.next_text_edit() {
-            inputs.push(FrameInput {
-                access_value: Some((id, AccessValue::Text(text))),
-                ..Default::default()
-            });
-        }
-        while let Some((id, v)) = host.next_slider_value() {
-            inputs.push(FrameInput {
-                access_value: Some((id, AccessValue::Number(v))),
-                ..Default::default()
-            });
-        }
+        let inputs = host
+            .with_input(|input| Some(core::mem::take(&mut input.win32_input)))
+            .unwrap_or_default();
         if resized {
             self.sync_size();
         }
@@ -789,12 +822,22 @@ impl<P: Program> Win32App<P> {
             .app
             .wake_deadline()
             .is_some_and(|t| t <= Instant::now());
-        if inputs.is_empty() && (resized || woke || due) {
-            inputs.push(FrameInput::default());
-        }
         let mut painted = resized;
-        for input in &inputs {
-            painted |= !self.app.frame(input).skipped;
+        if inputs.is_empty() && (resized || woke || due) {
+            painted |= !self.app.frame(&FrameInput::default()).skipped;
+        }
+        for event in inputs {
+            let mut input = FrameInput::default();
+            match event {
+                ControlInput::Click(id) => input.access_click = Some(id),
+                ControlInput::Edit(id, text) => {
+                    input.access_value = Some((id, AccessValue::Text(text)))
+                }
+                ControlInput::Slider(id, value) => {
+                    input.access_value = Some((id, AccessValue::Number(value)))
+                }
+            }
+            painted |= !self.app.frame(&input).skipped;
         }
         if painted {
             self.project();
@@ -822,17 +865,17 @@ impl<P: Program> Win32App<P> {
     fn project(&mut self) {
         let snap = self.app.arena_snapshot();
         self.projector.apply_snapshot(&snap);
-        // Bind each EDIT to its widget's value. Push a value only when the
-        // app changed it, so typing is never overwritten by a stale model.
-        let mut live = FastMap::default();
+        // The native value may have changed and then been restored by a later
+        // action in the same pump. Compare against the control itself.
         for n in snap.iter().filter(|n| n.kind == Kind::TextInput) {
-            let v = text_value(n);
-            if self.edit_values.get(&n.id).map(String::as_str) != Some(v) {
-                let _ = self.projector.host().set_text_input_value(n.id, v);
+            if let Err(error) = self
+                .projector
+                .host()
+                .set_text_input_value(n.id, text_value(n))
+            {
+                eprintln!("Win32 could not synchronize text input {}: {error}", n.id);
             }
-            live.insert(n.id, v.to_owned());
         }
-        self.edit_values = live;
     }
 }
 
@@ -1016,7 +1059,9 @@ mod tests {
         impl Program for Form {
             type Model = M;
             type Msg = ();
-            fn update(_: &mut M, _: ()) {}
+            fn update(_: &mut M, _: ()) -> Command<()> {
+                Command::none()
+            }
             fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
                 ui.label(&format!("Count {}", m.count));
                 if ui.button("Add") {
@@ -1073,6 +1118,16 @@ mod tests {
             (w.app.model.name.as_str(), read_edit(eh).unwrap_or_default()),
             ("", String::new())
         );
+
+        // An edit and Clear delivered before one pump still happen in that order.
+        unsafe {
+            SetWindowTextW(eh, PCWSTR(ann.as_ptr())).unwrap();
+            send(h(&mut w, clear), BM_CLICK, 0, 0);
+        }
+        assert!(w.pump(false));
+        assert_eq!(w.app.model.name, "");
+        assert!(w.pump(false));
+        assert_eq!(read_edit(eh).unwrap(), "");
 
         // Moving the native trackbar sets the slider value.
         unsafe {

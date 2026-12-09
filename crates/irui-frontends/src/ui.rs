@@ -149,6 +149,7 @@ impl FrameInput {
             || self.paste.is_some()
             || self.ime_commit.is_some()
             || self.key.is_some()
+            || self.command.is_some()
             || self.access_click.is_some()
             || self.access_value.is_some()
     }
@@ -523,7 +524,7 @@ impl<'a, M> Ui<'a, M> {
         fn prev_rect(&self, id: NodeId) -> Option<Rect> { self.prev_rects.get(&id).copied() }
         fn clicked_rect(&self, r: Rect) -> bool { self.input.click_edge && self.input.mouse.is_some_and(|m| r.contains(m) && !self.occluded(m)) }
         fn activated(&self, id: NodeId) -> bool {
-            self.input.access_click == Some(id) || (self.input.click_edge && self.prev_rect(id).is_some_and(|r| self.clicked_rect(r)))
+            !self.blocked_by_modal() && (self.input.access_click == Some(id) || (self.input.click_edge && self.prev_rect(id).is_some_and(|r| self.clicked_rect(r))))
         }
         /// Set the root container's style (call first in view).
         pub fn root_style(&mut self, style: Style) { let r = self.stack[0].arena_idx; self.arena.get_mut(r).style = style; }
@@ -634,6 +635,10 @@ impl<'a, M> Ui<'a, M> {
 
     /// The first focusable widget takes focus when there is no previous owner.
     fn focus_register(&mut self, id: NodeId) -> bool {
+        if self.blocked_by_modal() {
+            self.focusables.push(id);
+            return false;
+        }
         let focused = *self.focus_target.get_or_insert(id) == id;
         if focused {
             *self.focus = Some(id);
@@ -764,7 +769,10 @@ impl<'a, M> Ui<'a, M> {
             return false;
         }
         let owns = |id: NodeId| e.nodes.iter().any(|n| n.id == id);
-        if inp.access_click.is_some_and(owns) || self.capture.is_some_and(owns) {
+        if inp.access_click.is_some_and(owns)
+            || inp.access_value.as_ref().is_some_and(|(id, _)| owns(*id))
+            || self.capture.is_some_and(owns)
+        {
             return false;
         }
         if inp.click_edge || inp.mouse_down || inp.scroll_y != 0.0 {
@@ -1000,7 +1008,8 @@ impl<'a, M> Ui<'a, M> {
     pub fn slider(&mut self, value: f64, style: Style) -> (bool, f64) {
         let (mut v, mut changed) = (value.clamp(0.0, 1.0), false);
         if let Some((id, AccessValue::Number(nv))) = &self.input.access_value {
-            if *id == self.node_id_peek(Kind::Slider) && nv.is_finite() {
+            if *id == self.node_id_peek(Kind::Slider) && nv.is_finite() && !self.blocked_by_modal()
+            {
                 let nv = nv.clamp(0.0, 1.0);
                 changed = (nv - v).abs() > f64::EPSILON;
                 v = nv;
@@ -1059,6 +1068,16 @@ impl<'a, M> Ui<'a, M> {
         let before = (st.cursor(), st.anchor());
         let comp = inp.ime_composition.as_deref().filter(|s| !s.is_empty());
         let mut changed = false;
+        if let Some((target, AccessValue::Text(value))) = &inp.access_value {
+            if *target == id && !self.blocked_by_modal() {
+                let value = sanitize(value, B::MULTILINE);
+                if buf.text() != value {
+                    st.select_all(&buf.text());
+                    changed = st.paste(buf, &value);
+                    buf.set_caret(st.cursor());
+                }
+            }
+        }
         let mods = inp.mods;
         let prev = self.prev_rect(id);
         if focused {
@@ -1207,6 +1226,7 @@ impl<'a, M> Ui<'a, M> {
             released,
         };
         let handled = if self.input.access_click == Some(id)
+            && !self.blocked_by_modal()
             && widget
                 .accessibility()
                 .is_some_and(|i| i.role == AccessRole::Button)
@@ -1940,6 +1960,8 @@ impl<P: Program> App<P> {
             ui.viewport = Some(self.viewport);
             ui.ext = std::mem::take(&mut d.ext);
             ui.ext.floating.clear();
+            ui.ext.previous_modal = ui.ext.modal.take();
+            ui.ext.modal_focus = None;
             ui.edit_states = std::mem::take(&mut d.edit_states);
             ui.text_cache = Some(&d.text_cache);
             track_into(&mut d.deps, || P::view(&mut self.model, &mut ui));
@@ -1954,6 +1976,13 @@ impl<P: Program> App<P> {
             }
             let live = &ui.focusables;
             ui.edit_states.retain(|id, _| live.contains(id));
+            if let Some(range) = ui.ext.modal_focus.take() {
+                ui.focusables.truncate(range.end);
+                ui.focusables.drain(..range.start);
+                if ui.focus.is_none_or(|id| !ui.focusables.contains(&id)) {
+                    *ui.focus = ui.focusables.first().copied();
+                }
+            }
             d.edit_states = std::mem::take(&mut ui.edit_states);
             d.ime_area = ui.ime_area;
             if let Some(t) = ui.clipboard_out.take() {
@@ -2713,7 +2742,9 @@ mod tests {
         impl Program for Swatch {
             type Model = u32;
             type Msg = ();
-            fn update(_: &mut u32, _: ()) {}
+            fn update(_: &mut u32, _: ()) -> Command<()> {
+                Command::none()
+            }
             fn view(n: &mut u32, ui: &mut Ui<'_, ()>) {
                 let s = Style::default()
                     .size(20.0, 10.0)
@@ -2781,7 +2812,9 @@ mod tests {
         impl Program for Counter {
             type Model = i32;
             type Msg = ();
-            fn update(_: &mut i32, _: ()) {}
+            fn update(_: &mut i32, _: ()) -> Command<()> {
+                Command::none()
+            }
             fn view(n: &mut i32, ui: &mut Ui<'_, ()>) {
                 ui.label(&format!("Clicked {n} times"));
                 if ui.button("Click me") {
