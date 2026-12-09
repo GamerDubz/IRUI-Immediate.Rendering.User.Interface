@@ -369,17 +369,39 @@ enum BidiClass {
     N,
 }
 
-fn bidi_class(ch: char) -> BidiClass {
-    match ch as u32 {
-        0x30..=0x39 => BidiClass::EN,
+#[inline]
+fn rtl_class(ch: char) -> Option<BidiClass> {
+    Some(match ch as u32 {
         0x0660..=0x0669 | 0x06F0..=0x06F9 => BidiClass::AN,
         0x0590..=0x05FF | 0xFB1D..=0xFB4F => BidiClass::R,
         0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFD | 0xFE70..=0xFEFF => {
             BidiClass::AL
         }
+        _ => return None,
+    })
+}
+
+// UTF-8 leading bytes covering the ranges in rtl_class; false positives
+// take the exact scalar check. Continuation bytes cannot match.
+fn maybe_rtl(text: &str) -> bool {
+    let (chunks, tail) = text.as_bytes().as_chunks::<32>();
+    let has_prefix = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .any(|&b| matches!(b, 0xD6..=0xDD | 0xE0 | 0xEF))
+    };
+    chunks
+        .iter()
+        .any(|chunk| !chunk.is_ascii() && has_prefix(chunk))
+        || has_prefix(tail)
+}
+
+fn bidi_class(ch: char) -> BidiClass {
+    rtl_class(ch).unwrap_or_else(|| match ch {
+        '0'..='9' => BidiClass::EN,
         _ if ch.is_alphabetic() => BidiClass::L,
         _ => BidiClass::N,
-    }
+    })
 }
 
 /// Reorder `text` from logical to visual order for per-character glyph
@@ -398,10 +420,7 @@ pub fn visual_order(text: &str) -> alloc::borrow::Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     // Fast path: no RTL/Arabic-Indic digits => no odd levels => no reorder.
-    if !text
-        .chars()
-        .any(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN))
-    {
+    if !maybe_rtl(text) || !text.chars().any(|c| rtl_class(c).is_some()) {
         return Cow::Borrowed(text);
     }
     let chars: Vec<char> = text.chars().collect();
@@ -1213,6 +1232,18 @@ mod tests {
         let _ = c.measure_str(&i, t, 14.0);
         assert_eq!(c.hits, 1);
         assert_eq!(c.misses, 1);
+    }
+
+    #[test]
+    fn utf8_prefilter_covers_all_rtl_scalars() {
+        let mut split = "x".repeat(31);
+        split.push('א');
+        assert!(maybe_rtl(&split));
+        for ch in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            if rtl_class(ch).is_some() {
+                assert!(maybe_rtl(ch.encode_utf8(&mut [0; 4])));
+            }
+        }
     }
 
     #[test]
