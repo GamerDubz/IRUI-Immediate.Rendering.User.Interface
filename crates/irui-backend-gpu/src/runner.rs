@@ -1,4 +1,5 @@
-//! winit runner for the wgpu renderer (feature `window`).
+//! winit runner for the wgpu renderer (feature `window`): event loop
+//! feeding `FrameInput` with IME and optional AccessKit and clipboard support.
 
 use crate::gpu::WgpuRenderer;
 use irui_core::core::*;
@@ -9,6 +10,9 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::Window;
 
+/// User event posted by the signal waker (see `register_wakeup`): a
+/// `Signal::set` from any thread wakes the loop to request a redraw, so idle
+/// apps sleep in `ControlFlow::Wait` instead of spinning view+hash.
 #[derive(Debug)]
 pub struct IruiWake;
 
@@ -84,6 +88,9 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
     }
 }
 
+/// Open a real window and run the Elm loop until closed. Coordinates are
+/// physical pixels (text sizes are in device pixels; scale-factor handling is
+/// the caller's `App::resize`).
 pub fn run_windowed<P: Program>(
     model: P::Model,
     title: &str,

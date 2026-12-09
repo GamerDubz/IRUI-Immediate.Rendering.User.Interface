@@ -1,9 +1,15 @@
-//! ANSI terminal device: renders rects and UAX#14-wrapped text with cell-diff presenting.
+//! ANSI terminal device (Ratatui-style): renders the scene as ANSI
+//! escapes — rects become background-coloured cell runs, text is
+//! written as real terminal text at cell coordinates (cell ≈ 8×16px
+//! by default), wrapped with UAX#14 line-break opportunities.
 
 use irui_core::core::*;
 use irui_core::render::{Batch, DisplayItem, GpuDevice};
 use std::fmt::Write as _;
 
+/// Terminal backend (Ratatui-style): renders the scene as ANSI escapes —
+/// rects become background-coloured cell runs, text is written as real
+/// terminal text at cell coordinates (cell ≈ 8×16px by default).
 #[derive(Clone, PartialEq)]
 struct TermCell {
     ch: char,
@@ -28,17 +34,24 @@ fn terminal_char(ch: char) -> char {
     }
 }
 
+/// Terminal device: draws the scene as ANSI text, rewriting only cells that changed.
 pub struct TerminalDevice<W: std::io::Write> {
+    /// Where ANSI output is written.
     pub out: W,
+    /// Terminal width in cells.
     pub cols: u16,
+    /// Terminal height in cells.
     pub rows: u16,
+    /// Logical pixels per cell, horizontally.
     pub cell_w: f32,
+    /// Logical pixels per cell, vertically.
     pub cell_h: f32,
     prev: Vec<TermCell>,
     drawn_once: bool,
 }
 
 impl<W: std::io::Write> TerminalDevice<W> {
+    /// A device writing to `out` for a `cols` × `rows` terminal.
     pub fn new(out: W, cols: u16, rows: u16) -> Self {
         Self {
             out,
@@ -50,6 +63,7 @@ impl<W: std::io::Write> TerminalDevice<W> {
             drawn_once: false,
         }
     }
+    /// Resize the cell grid (next draw repaints everything).
     pub fn resize(&mut self, cols: u16, rows: u16) {
         (self.cols, self.rows, self.drawn_once) = (cols, rows, false);
         self.prev = vec![TermCell::default(); cols as usize * rows as usize];
