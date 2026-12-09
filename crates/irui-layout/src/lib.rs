@@ -11,6 +11,7 @@
 //! `taffy-layout`, the built-in solver otherwise. Text goes through
 //! core's `TextSystem` trait; cosmic/parley above are its plugins
 //! (selected via `App::set_text_system`, default = core bitmap).
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
 use irui_core::core::{Arena, FastMap, Interner, NodeId, Rect, TextCache};

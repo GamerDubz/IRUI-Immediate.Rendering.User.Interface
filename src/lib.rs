@@ -19,7 +19,7 @@
 //!   later `set` wakes only the frames that read it.
 //!
 //! ```rust,no_run
-//! use irui::*;
+//! use irui::prelude::*;
 //!
 //! struct Counter { count: i32 }
 //! #[derive(Clone)]
@@ -43,6 +43,7 @@
 //!     app.write_ppm("frame.ppm").unwrap();
 //! }
 //! ```
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
 /// Crate version reported by the CLI and MCP server.
@@ -100,6 +101,8 @@ pub use irui_layout::parley_text;
 pub use irui_layout::rope_editor;
 #[cfg(feature = "shaped-text")]
 pub use irui_layout::shaping;
+
+pub mod prelude;
 
 pub use irui_core::{anim, core, executor, geom};
 #[cfg(feature = "automation")]
