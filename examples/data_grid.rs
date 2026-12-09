@@ -24,7 +24,7 @@ fn cells(id: usize) -> [String; 3] {
 
 struct Grid {
     order: Vec<usize>,
-    sort: (usize, bool),
+    sort: Vec<(usize, bool)>,
     selected: (usize, usize),
     scroll: f32,
     widths: [f64; 2],
@@ -36,7 +36,7 @@ impl Default for Grid {
     fn default() -> Self {
         Self {
             order: (1..=ROWS).collect(),
-            sort: (0, false),
+            sort: vec![(0, false)],
             selected: (1, 0),
             scroll: 0.0,
             widths: [0.4, 0.4],
@@ -53,22 +53,34 @@ impl Grid {
     fn scroll_by(&mut self, px: f32) {
         self.scroll = (self.scroll + px).clamp(0.0, (ROWS - VISIBLE) as f32 * ROW_H);
     }
-    fn sort_by(&mut self, col: usize) {
-        let desc = self.sort.0 == col && !self.sort.1;
-        self.sort = (col, desc);
-        self.order.sort_unstable_by_key(|&id| {
-            (
-                match col {
-                    0 => id,
-                    1 => sku(id),
-                    _ => stock(id),
-                },
-                id,
-            )
-        });
-        if desc {
-            self.order.reverse();
+    fn sort_by(&mut self, col: usize, append: bool) {
+        let priority = self.sort.iter().position(|&(c, _)| c == col);
+        if append {
+            if let Some(i) = priority {
+                self.sort[i].1 = !self.sort[i].1;
+            } else {
+                self.sort.push((col, false));
+            }
+        } else {
+            let desc = priority == Some(0) && !self.sort[0].1;
+            self.sort.clear();
+            self.sort.push((col, desc));
         }
+        let value = |col, id| match col {
+            0 => id,
+            1 => sku(id),
+            _ => stock(id),
+        };
+        self.order.sort_unstable_by(|&a, &b| {
+            for &(col, desc) in &self.sort {
+                let cmp = value(col, a).cmp(&value(col, b));
+                if !cmp.is_eq() {
+                    return if desc { cmp.reverse() } else { cmp };
+                }
+            }
+            let cmp = a.cmp(&b);
+            if self.sort[0].1 { cmp.reverse() } else { cmp }
+        });
         let idx = self
             .order
             .iter()
@@ -112,7 +124,7 @@ impl Program for Demo {
                 .bg(Color::from_hex(0x171d28)),
         );
         ui.label("Inventory | 100,000 synthetic records");
-        ui.label("Tab and Enter operate controls. Headers sort. Wheel scrolls rows.");
+        ui.label("Headers sort. Shift+click or Shift+Enter adds a sort. Wheel scrolls.");
         ui.row(Style::default().gap(8.0), |ui| {
             if ui
                 .add(
@@ -180,8 +192,10 @@ impl Program for Demo {
         let widths = m.column_widths();
         ui.row(Style::default(), |ui| {
             for (c, title) in COLUMNS.into_iter().enumerate() {
-                let lbl = if m.sort.0 == c {
-                    format!("{title} [{}]", if m.sort.1 { "desc" } else { "asc" })
+                let lbl = if let Some((i, &(_, desc))) =
+                    m.sort.iter().enumerate().find(|&(_, &(col, _))| col == c)
+                {
+                    format!("{title} [{} {}]", i + 1, if desc { "desc" } else { "asc" })
                 } else {
                     title.into()
                 };
@@ -194,7 +208,7 @@ impl Program for Demo {
                     )
                     .clicked()
                 {
-                    m.sort_by(c);
+                    m.sort_by(c, ui.input().mods.shift);
                 }
             }
         });
@@ -281,6 +295,79 @@ mod tests {
     }
 
     #[test]
+    fn multi_sort_keeps_priority_selection_and_virtual_rows() {
+        use std::cmp::Reverse;
+        let mut g = TestHarness::<Demo>::new(Grid::default(), SIZE);
+        assert!(g.click_text("SKU 000035"));
+        let selected = item(&g, 2).id;
+        assert!(g.click_text("Stock"));
+        let shift = KeyMods {
+            shift: true,
+            ..Default::default()
+        };
+        let header = g.find_access(AccessRole::Button, "Item").unwrap();
+        g.frame(&FrameInput {
+            mouse: Some(Point::new(header.rect.x + 1.0, header.rect.y + 1.0)),
+            click_edge: true,
+            mods: shift,
+            ..Default::default()
+        });
+        g.frame(&FrameInput::default());
+        assert_eq!(g.app.model.sort, [(2, false), (1, false)]);
+        g.find_access(AccessRole::Button, "Stock [1 asc]").unwrap();
+        assert!(
+            g.find_access(AccessRole::Button, "Item [2 asc]")
+                .unwrap()
+                .focused
+        );
+        assert!(
+            g.app
+                .model
+                .order
+                .windows(2)
+                .all(|p| (stock(p[0]), sku(p[0])) <= (stock(p[1]), sku(p[1])))
+        );
+
+        g.press_with(KeyAction::Enter, shift);
+        g.frame(&FrameInput::default());
+        assert_eq!(g.app.model.sort, [(2, false), (1, true)]);
+        g.find_access(AccessRole::Button, "Item [2 desc]").unwrap();
+        assert!(
+            g.app
+                .model
+                .order
+                .windows(2)
+                .all(|p| (stock(p[0]), Reverse(sku(p[0]))) <= (stock(p[1]), Reverse(sku(p[1]))))
+        );
+        assert_eq!(g.app.model.selected, (2, 1));
+        assert_eq!(item(&g, 2).id, selected);
+        let inside = item(&g, 2).rect;
+        let frame = g.frame(&FrameInput {
+            mouse: Some(Point::new(inside.x + 1.0, inside.y + 1.0)),
+            scroll_y: ROW_H,
+            ..Default::default()
+        });
+        let first = g.app.model.first();
+        let texts: Vec<_> = g
+            .texts()
+            .into_iter()
+            .filter(|t| t.starts_with("SKU "))
+            .collect();
+        assert_eq!(
+            texts,
+            g.app.model.order[first..first + VISIBLE]
+                .iter()
+                .map(|&id| format!("SKU {:06}", sku(id)))
+                .collect::<Vec<_>>()
+        );
+        assert!(frame.nodes < 100);
+
+        assert!(g.click_text("ID"));
+        assert_eq!(g.app.model.sort, [(0, false)]);
+        assert_eq!(item(&g, 2).id, selected);
+    }
+
+    #[test]
     fn resize_sort_copy_and_virtual_scroll() {
         let mut g = TestHarness::<Demo>::new(Grid::default(), SIZE);
         let w =
@@ -322,19 +409,21 @@ mod tests {
         assert!(
             g.click_text("Stock") && item(&g, 2).id == before.id && g.app.model.first() > VISIBLE
         );
-        assert!(g
-            .app
-            .model
-            .order
-            .windows(2)
-            .all(|p| (stock(p[0]), p[0]) <= (stock(p[1]), p[1])));
-        assert!(g.click_text("Stock [asc]") && item(&g, 2).id == before.id);
-        assert!(g
-            .app
-            .model
-            .order
-            .windows(2)
-            .all(|p| (stock(p[0]), p[0]) >= (stock(p[1]), p[1])));
+        assert!(
+            g.app
+                .model
+                .order
+                .windows(2)
+                .all(|p| (stock(p[0]), p[0]) <= (stock(p[1]), p[1]))
+        );
+        assert!(g.click_text("Stock [1 asc]") && item(&g, 2).id == before.id);
+        assert!(
+            g.app
+                .model
+                .order
+                .windows(2)
+                .all(|p| (stock(p[0]), p[0]) >= (stock(p[1]), p[1]))
+        );
         assert!(
             g.click_text("Copy row as TSV") && &*clip.0.lock().unwrap() == "2\tSKU 000035\t165"
         );
