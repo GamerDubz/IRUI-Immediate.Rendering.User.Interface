@@ -1,5 +1,6 @@
 //! Immediate-mode `Ui`, Elm `Program` loop, signal bindings, and retained frame pipeline.
 
+use crate::effect::{Command, Runtime, Subscription};
 use irui_core::anim::Spring;
 use irui_core::core::*;
 use irui_core::executor::{Executor, TaskId};
@@ -88,11 +89,33 @@ impl FrameInput {
     }
 }
 
+/// An Elm-style application: a model, the messages that change it, and a
+/// view that draws it.
+///
+/// [`App`] calls [`view`](Self::view) each frame; widgets that were used
+/// produce messages, which go to [`update`](Self::update). `update` returns a
+/// [`Command`] for any side effects (file or network I/O, timers, background
+/// work); their results come back to `update` as more messages. Return
+/// [`Command::none()`] when there is nothing to do.
+///
+/// Frame order: messages from finished effects, timers and subscriptions go
+/// through `update` first; then `view` runs; then the messages its widgets
+/// queued go through `update`, and their commands start. After each batch of
+/// updates, [`subscription`](Self::subscription) is asked again.
 pub trait Program {
     type Model;
     type Msg: Clone;
-    fn update(model: &mut Self::Model, msg: Self::Msg);
+    /// Apply `msg` to the model and return the side effects to run.
+    fn update(model: &mut Self::Model, msg: Self::Msg) -> Command<Self::Msg>;
+    /// Draw the model.
     fn view(model: &mut Self::Model, ui: &mut Ui<'_, Self::Msg>);
+    /// Long-lived message sources, such as a clock tick, that should run
+    /// while the model is in its current state. Called after every `update`;
+    /// see [`Subscription`].
+    fn subscription(_model: &Self::Model) -> Subscription<Self::Msg> {
+        Subscription::none()
+    }
+    /// Called after each frame with the input it handled.
     fn after_frame(_app: &mut App<Self>, _input: &FrameInput)
     where
         Self: Sized,
@@ -965,6 +988,10 @@ struct AppInner {
     prev_viewport: Option<Rect>,
 }
 
+/// Messages handled per frame before the rest wait for the next one, so a
+/// command that keeps sending itself messages cannot freeze the UI.
+const EFFECT_BUDGET: usize = 1024;
+
 pub struct App<P: Program> {
     pub model: P::Model,
     pub viewport: Size,
@@ -972,6 +999,8 @@ pub struct App<P: Program> {
     pub gpu: NullGpu,
     pub stats: Stats,
     inner: AppInner,
+    effects: Runtime<P::Msg>,
+    subscribed: bool,
     _program: std::marker::PhantomData<P>,
 }
 
@@ -994,6 +1023,8 @@ impl<P: Program> App<P> {
             gpu: NullGpu::default(),
             stats: Stats::default(),
             inner,
+            effects: Runtime::default(),
+            subscribed: false,
             _program: std::marker::PhantomData,
         }
     }
@@ -1016,7 +1047,10 @@ impl<P: Program> App<P> {
     fns! {
         pub fn wake_in(&mut self, dur: Duration) { self.inner.wake_at = Some(Instant::now() + dur); }
         pub fn cancel_wake(&mut self) { self.inner.wake_at = None; }
-        pub fn wake_deadline(&self) -> Option<Instant> { self.inner.wake_at.into_iter().chain(self.inner.motion_wake_at).min() }
+        /// When the host should run the next frame even without input: for a
+        /// [`wake_in`](Self::wake_in) timer, an animation, or effects that
+        /// are ready or due. `None` means sleep until input or the waker.
+        pub fn wake_deadline(&self) -> Option<Instant> { self.inner.wake_at.into_iter().chain(self.inner.motion_wake_at).chain(self.effects.deadline()).min() }
         pub fn spawn_task(&mut self, name: impl Into<String>, f: impl FnMut() -> bool + 'static) -> TaskId { self.inner.executor.spawn(name, f) }
         pub fn executor(&self) -> &Executor { &self.inner.executor }
         pub fn set_focus_by_id(&mut self, id: Option<NodeId>) { if id.is_none_or(|id| self.inner.focusables.contains(&id)) { self.inner.focus = id; } }
@@ -1043,8 +1077,87 @@ impl<P: Program> App<P> {
         pub fn accessibility(&self) -> &FastMap<NodeId, AccessInfo> { &self.inner.access_info }
         pub fn retained(&self) -> &Retained { &self.inner.retained }
         pub fn write_ppm(&self, path: &str) -> std::io::Result<()> { self.renderer.write_ppm(path) }
-        pub fn dispatch(&mut self, msg: P::Msg) { P::update(&mut self.model, msg); }
+        /// Run `msg` through [`Program::update`] now and start the command it
+        /// returns. Its messages arrive on later frames.
+        pub fn dispatch(&mut self, msg: P::Msg) { self.update(msg); }
         fn has_active_motion(&self) -> bool { self.inner.motion_states.values().any(|s| s.iter().any(|sp| !sp.is_settled())) }
+    }
+
+    fn update(&mut self, msg: P::Msg) {
+        let cmd = P::update(&mut self.model, msg);
+        self.effects.spawn(cmd);
+        self.subscribed = false;
+    }
+
+    /// Fold effect results into the model: run due timers and subscriptions,
+    /// poll woken futures, and pass their messages to `update`, until nothing
+    /// is ready or the per-frame budget is spent. Returns how many messages
+    /// were handled. [`frame`](Self::frame) calls this before `view`; tests
+    /// and custom hosts can call it directly.
+    pub fn run_effects(&mut self) -> usize {
+        let mut handled = 0;
+        while handled < EFFECT_BUDGET {
+            self.effects.poll(Instant::now());
+            let Some(msg) = self.effects.pop() else { break };
+            self.update(msg);
+            handled += 1;
+        }
+        self.resubscribe();
+        handled
+    }
+
+    fn resubscribe(&mut self) {
+        if !self.subscribed {
+            self.subscribed = true;
+            self.effects.subscribe(P::subscription(&self.model));
+        }
+    }
+
+    /// Futures, timers and queued messages from commands that have not
+    /// delivered their result yet. Zero means only input, subscriptions or a
+    /// [`wake_in`](Self::wake_in) timer can wake the app.
+    pub fn effects_in_flight(&self) -> usize {
+        self.effects.in_flight()
+    }
+
+    /// Subscriptions currently running, from the last
+    /// [`Program::subscription`] call.
+    pub fn subscriptions_running(&self) -> usize {
+        self.effects.subscriptions()
+    }
+
+    /// Run frames until every command has delivered its result, sleeping
+    /// until the next timer or wake-up in between. Returns `false` if effects
+    /// are still in flight after `timeout`. Running subscriptions do not keep
+    /// this waiting. Meant for tests and headless tools.
+    pub fn settle(&mut self, timeout: Duration) -> bool {
+        let end = Instant::now() + timeout;
+        loop {
+            self.frame(&FrameInput::default());
+            if self.effects.in_flight() == 0 {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= end {
+                return false;
+            }
+            // Background work signals through the waker, which a headless
+            // caller has no loop for, so check back at least every millisecond.
+            let next = self
+                .effects
+                .deadline()
+                .unwrap_or(end)
+                .min(now + Duration::from_millis(1));
+            std::thread::sleep(next.min(end).saturating_duration_since(now));
+        }
+    }
+
+    /// Set the callback that wakes the host's event loop when a background
+    /// effect finishes. It may be called from any thread; it should make the
+    /// host run a frame soon (for winit, send an event through an
+    /// `EventLoopProxy`). The built-in runners set this for you.
+    pub fn set_waker(&mut self, waker: impl Fn() + Send + Sync + 'static) {
+        self.effects.set_waker(std::sync::Arc::new(waker));
     }
 
     pub fn resize(&mut self, viewport: Size) {
@@ -1106,6 +1219,7 @@ impl<P: Program> App<P> {
             (Instant::now(), [None; 4], self.inner.perfetto.is_some());
         let ts = || traced.then(|| started.elapsed().as_micros() as u64);
         self.stats.frames += 1;
+        self.run_effects();
         let d = &mut self.inner;
         if d.wake_at.is_some_and(|t| Instant::now() >= t) {
             d.wake_at = None;
@@ -1168,8 +1282,9 @@ impl<P: Program> App<P> {
 
         let had_msgs = !pending.is_empty();
         for m in pending {
-            P::update(&mut self.model, m);
+            self.update(m);
         }
+        self.resubscribe();
 
         let d = &mut self.inner;
         if !d.bindings.is_empty() {
@@ -1701,7 +1816,9 @@ mod tests {
         impl Program for Swatches {
             type Model = [Color; 2];
             type Msg = ();
-            fn update(_: &mut Self::Model, _: ()) {}
+            fn update(_: &mut Self::Model, _: ()) -> Command<Self::Msg> {
+                Command::none()
+            }
             fn view(c: &mut Self::Model, ui: &mut Ui<'_, ()>) {
                 let s = Style::default().size(20.0, 16.0);
                 ui.column(s.clone().bg(c[0]), |_| {});
@@ -1734,7 +1851,9 @@ mod tests {
         impl Program for Empty {
             type Model = ();
             type Msg = ();
-            fn update(_: &mut (), _: ()) {}
+            fn update(_: &mut (), _: ()) -> Command<Self::Msg> {
+                Command::none()
+            }
             fn view(_: &mut (), _: &mut Ui<'_, ()>) {}
         }
         let (mut app, inp) = (
@@ -1761,7 +1880,9 @@ mod tests {
         impl Program for Field {
             type Model = String;
             type Msg = ();
-            fn update(_: &mut String, _: ()) {}
+            fn update(_: &mut String, _: ()) -> Command<Self::Msg> {
+                Command::none()
+            }
             fn view(m: &mut String, ui: &mut Ui<'_, ()>) {
                 ui.text_input(m, "placeholder", Style::default());
             }

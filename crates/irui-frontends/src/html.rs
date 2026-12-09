@@ -872,6 +872,7 @@ fn render_element<'a, M>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effect::Command;
     use crate::ui::{FrameInput, Program, TestHarness};
     use irui_core::core::Size;
     use irui_core::tree::{Kind, NodeSnapshot};
@@ -886,7 +887,9 @@ mod tests {
     impl Program for Page {
         type Model = Model;
         type Msg = ();
-        fn update(_: &mut Model, _: ()) {}
+        fn update(_: &mut Model, _: ()) -> Command<Self::Msg> {
+            Command::none()
+        }
         fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
             m.state.render(ui, &m.nodes);
         }

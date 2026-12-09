@@ -17,8 +17,9 @@ struct CounterApp;
 impl Program for CounterApp {
     type Model = Model;
     type Msg = Msg;
-    fn update(m: &mut Model, msg: Msg) {
+    fn update(m: &mut Model, msg: Msg) -> Command<Msg> {
         match msg { Msg::Inc => m.count += 1, Msg::Dec => m.count -= 1 }
+        Command::none() // no side effects
     }
     fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0).grow(1.0), |ui| {
@@ -41,7 +42,62 @@ app.write_ppm("frame.ppm").unwrap();        // CPU-rendered screenshot
 `ARCHITECTURE.md`). Hit-testing uses last frame's rects — `app.find_rect("+")`
 in tests finds a button's laid-out rect for simulating clicks.
 
-## 2. Immediate responses
+## 2. Side effects and async work — `examples/effects.rs`
+
+`update` returns a `Command`: work to run after the model changed, whose
+result comes back as another message. Return `Command::none()` when there is
+nothing to do.
+
+```rust
+use std::time::Duration;
+
+fn update(m: &mut Model, msg: Msg) -> Command<Msg> {
+    match msg {
+        // Blocking I/O runs on a background thread.
+        Msg::Open => Command::spawn_blocking(
+            || std::fs::read_to_string("notes.txt").map_err(|e| e.to_string()),
+            Msg::Opened,
+        ),
+        Msg::Opened(text) => { m.text = Some(text); Command::none() }
+        // Any future: an HTTP client, a channel, a database driver.
+        Msg::Refresh => Command::perform(fetch_items(), Msg::Items),
+        Msg::Items(items) => { m.items = items; Command::none() }
+        // A message to yourself later; no thread involved.
+        Msg::Saved => Command::after(Duration::from_secs(2), Msg::HideToast),
+        Msg::HideToast => { m.toast = None; Command::none() }
+    }
+}
+
+// Recurring messages, active only while the model asks for them.
+fn subscription(m: &Model) -> Subscription<Msg> {
+    if m.playing {
+        Subscription::every(Duration::from_millis(100), Msg::Tick)
+    } else {
+        Subscription::none()
+    }
+}
+```
+
+| Want | Use |
+|------|-----|
+| several effects at once | `Command::batch([a, b])` |
+| cancel in-flight work | `let (cmd, handle) = cmd.abortable();` then `handle.abort()` |
+| embed a child's commands | `child_cmd.map(Msg::Child)` |
+| a subscription per list item | `Subscription::every(..).with_key(item.id)` |
+
+Futures are polled on the UI thread by a built-in executor with no runtime
+dependency, so they must not block; anything blocking belongs in
+`spawn_blocking`. Futures that need a specific runtime, such as Tokio's I/O
+types, can run inside `spawn_blocking` with that runtime's `block_on`.
+
+`App` folds effect results into the model before the next `view`, so a result
+is on screen in the frame that receives it. The windowed and terminal runners
+wake for finished work and timers on their own; with nothing in flight
+`app.wake_deadline()` is `None` and the app sleeps. Custom hosts call
+`app.set_waker(..)` and run a frame when it fires. In tests,
+`app.settle(timeout)` runs frames until every command has delivered.
+
+## 3. Immediate responses
 
 Skip messages when you want direct mutation:
 
@@ -61,7 +117,7 @@ Or write the app in egui/CPUI *style* directly against IRUI's `Ui` via the
 for IRUI's own widgets — IRUI is not source-compatible with egui/CPUI,
 and no egui/CPUI code runs unmodified.
 
-## 3. Reactive signals
+## 4. Reactive signals
 
 ```rust
 struct Model { tick: Signal<u64>, volume: Signal<f64> }
@@ -79,7 +135,7 @@ Signals are the *wakeup* trigger (registered wakers request a redraw; the
 winit runner sleeps when idle). Whether a frame repaints is decided by the
 structural hash of the view output — never by signal deps alone.
 
-## 4. Widgets & virtual lists — `examples/dashboard.rs`
+## 5. Widgets & virtual lists — `examples/dashboard.rs`
 
 Labels, buttons, checkboxes, sliders (`ui.slider(v, style) -> (changed,
 value)`), text inputs, images (placeholders until a texture backend fills
@@ -109,7 +165,7 @@ focus on the same row after sorting, even if that row moved out of view.
 The index callback is only used when the focused item's old index no longer
 matches. Each row's contents must fit the controller's row height.
 
-## 5. Custom widgets
+## 6. Custom widgets
 
 ```rust
 struct Dial { on: bool }
@@ -131,7 +187,7 @@ if ui.custom(Box::new(Dial { on: m.on }), Style::default()) { m.on = !m.on; }
 Pressing the widget captures the pointer: drag events (`ev.dragging`)
 arrive even outside its rect until `ev.released`.
 
-## 6. Real window + GPU — `examples/windowed.rs`
+## 7. Real window + GPU — `examples/windowed.rs`
 
 The minimal entry point is `irui::run(model, title, size)` (see
 `examples/happy_path.rs`): with `softbuffer` also enabled it probes
@@ -149,7 +205,7 @@ events and presents the wgpu scene. Headless equivalent:
 `--features window --example gpu_smoke` renders offscreen and asserts GPU
 pixels match the CPU renderer.
 
-## 7. Real fonts — `shaped-text` feature
+## 8. Real fonts — `shaped-text` feature
 
 ```rust
 #[cfg(feature = "shaped-text")]
@@ -168,7 +224,7 @@ bidi embeddings or bracket mirroring, Arabic contextual letterforms need
 shaped glyph runs, and colour emoji render as tinted monochrome coverage
 (max-channel synthesis in `shaping.rs`), one codepoint at a time.
 
-## 8. Identity in dynamic layouts
+## 9. Identity in dynamic layouts
 
 Ids exclude dynamic text by design. When siblings insert/remove around a
 widget whose identity must survive (focus, capture):
@@ -178,7 +234,7 @@ ui.scope("form", |ui| { ui.text_input(&mut m.name, "name", Style::default()); })
 ui.key(42); ui.button("target");   // next widget only
 ```
 
-## 9. More features
+## 10. More features
 
 - **Signal-bound widgets**: `label_signal` / `checkbox_signal` /
   `slider_signal` — retained nodes mutated in place from signals without

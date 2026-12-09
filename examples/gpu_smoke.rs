@@ -11,8 +11,9 @@ fn main() {
     impl Program for CounterApp {
         type Model = i32;
         type Msg = Msg;
-        fn update(m: &mut i32, _: Msg) {
+        fn update(m: &mut i32, _: Msg) -> Command<Self::Msg> {
             *m += 1;
+            Command::none()
         }
         fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
             ui.column(

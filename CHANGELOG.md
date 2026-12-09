@@ -6,11 +6,25 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Added
 
+- Side effects in the Elm-style app model: `Program::update` returns a
+  `Command` (`none`, `done`, `after`, `perform` for futures,
+  `spawn_blocking` for blocking work, `batch`, `map`, `abortable`), and the new
+  `Program::subscription` declares recurring messages with
+  `Subscription::every`. Effects need no async runtime dependency; the window
+  and terminal runners wake for finished work and timers, and an app with
+  nothing in flight still sleeps. See `examples/effects.rs`.
+- `App::set_waker`, `App::run_effects`, `App::settle`,
+  `App::effects_in_flight` and `App::subscriptions_running` for custom hosts
+  and tests.
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
 
 ### Changed
 
+- **Breaking:** `Program::update` now returns `Command<Self::Msg>`. Existing
+  apps add `-> Command<Msg>` to the signature and end `update` with
+  `Command::none()`.
+- `App::dispatch` starts the command `update` returns.
 - The framework comparison benchmarks and their patched third-party crates moved to
   [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench). The glyph atlas packing benchmark stays in `bench/glyph-atlas`.
 

@@ -44,7 +44,9 @@ struct Editor;
 impl Program for Editor {
     type Model = Model;
     type Msg = ();
-    fn update(_: &mut Model, _: ()) {}
+    fn update(_: &mut Model, _: ()) -> Command<Self::Msg> {
+        Command::none()
+    }
     fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
         ui.root_style(Style::default().bg(BG));
         let (lbl, pane) = (
@@ -201,7 +203,9 @@ fn text_editor_and_overhang_damage_match_full_redraw() {
     impl Program for ChangingLabel {
         type Model = Option<&'static str>;
         type Msg = ();
-        fn update(_: &mut Self::Model, _: ()) {}
+        fn update(_: &mut Self::Model, _: ()) -> Command<Self::Msg> {
+            Command::none()
+        }
         fn view(t: &mut Self::Model, ui: &mut Ui<'_, ()>) {
             ui.root_style(Style::default().bg(BG).padding_all(40.0));
             if let Some(t) = t {

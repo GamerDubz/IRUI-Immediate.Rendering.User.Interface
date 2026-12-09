@@ -5,7 +5,9 @@ struct AnimApp;
 impl Program for AnimApp {
     type Model = Signal<f64>;
     type Msg = ();
-    fn update(_: &mut Signal<f64>, _: ()) {}
+    fn update(_: &mut Signal<f64>, _: ()) -> Command<Self::Msg> {
+        Command::none()
+    }
     fn view(pos: &mut Signal<f64>, ui: &mut Ui<'_, ()>) {
         let y = pos.get();
         ui.column(Style::default().grow(1.0), |ui| {

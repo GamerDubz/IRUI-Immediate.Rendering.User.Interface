@@ -120,6 +120,7 @@ pub use irui_core::tree::{
 };
 #[cfg(feature = "persistent-arena")]
 pub use irui_core::tree::{build_scene_persistent, PrevScene};
+pub use irui_frontends::effect::{AbortHandle, Command, Subscription};
 #[cfg(feature = "accesskit")]
 pub use irui_frontends::extend::{
     build_accesskit_tree, build_accesskit_tree_update, to_accesskit_node,

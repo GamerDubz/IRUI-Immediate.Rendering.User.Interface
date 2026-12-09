@@ -12,6 +12,7 @@ host. It draws through a common scene on CPU and GPU. The
 | Derive widget identity from its position or explicit key | Editable content and changing labels must preserve focus and pointer capture. [ADR 0002](docs/adr/0002-identity-excludes-dynamic-text.md) |
 | Extend at the app, widget, and backend seams | IRUI shares its own semantics across frontends. [ADR 0003](docs/adr/0003-three-seams-not-semantic-adapters.md) |
 | Cache layout by subtree and diff paint by node and rectangle | A changed label can move siblings without changing their own contents. [ADR 0004](docs/adr/0004-own-hash-diffing.md) |
+| Return side effects from `update` as a `Command` and run them without an async runtime | Apps can do I/O and timers while an idle app still schedules no frames. [`effect.rs`](crates/irui-frontends/src/effect.rs) |
 | Keep native controls, DOM and FFI above the core | Targets can own their platform dependencies while sharing the arena and scene contracts. [ADR 0006](docs/adr/0006-layers-above-core-host-dom-native-and-ffi.md) |
 
 The frame ordering contract is defined on [`Program`](crates/irui-frontends/src/ui.rs).

@@ -11,11 +11,12 @@ fn main() {
     impl Program for Counter {
         type Model = i32;
         type Msg = Msg;
-        fn update(m: &mut i32, msg: Msg) {
+        fn update(m: &mut i32, msg: Msg) -> Command<Self::Msg> {
             match msg {
                 Msg::Inc => *m += 1,
                 Msg::Dec => *m -= 1,
             }
+            Command::none()
         }
         fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
             ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {

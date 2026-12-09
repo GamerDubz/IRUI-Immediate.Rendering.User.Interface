@@ -50,8 +50,9 @@ struct CounterApp;
 impl Program for CounterApp {
     type Model = Counter;
     type Msg = Msg;
-    fn update(m: &mut Counter, msg: Msg) {
+    fn update(m: &mut Counter, msg: Msg) -> Command<Msg> {
         match msg { Msg::Inc => m.count += 1, Msg::Dec => m.count -= 1 }
+        Command::none() // no side effects
     }
     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0).grow(1.0), |ui| {
@@ -135,7 +136,7 @@ a row and press Page Up/Down. **Reset scenario** restores the starting state.
 **Move marker** runs a spring. **Reduce motion** makes it snap to the same
 position. The **Last interaction** panel reports focus, CPU frame time,
 layout cache hits, and repaint area after input or a window resize.
-See the [virtual list guide](GUIDE.md#4-widgets--virtual-lists--examplesdashboardrs).
+See the [virtual list guide](GUIDE.md#5-widgets--virtual-lists--examplesdashboardrs).
 
 ## Read-only data grid
 

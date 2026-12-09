@@ -11,6 +11,7 @@
 /// AccessKit tree builder reports it as the toolkit version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod effect;
 pub mod extend;
 #[cfg(feature = "html")]
 pub mod html;

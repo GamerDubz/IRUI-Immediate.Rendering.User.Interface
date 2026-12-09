@@ -1,5 +1,6 @@
 //! Adapter seams for immediate-mode, declarative view-program, and AccessKit integration.
 
+use crate::effect::Command;
 use crate::ui::{Program, Ui};
 
 #[cfg(feature = "accesskit")]
@@ -124,7 +125,9 @@ pub struct Immediate<T>(pub T);
 impl<T: ImmediateApp> Program for Immediate<T> {
     type Model = T;
     type Msg = NoMsg;
-    fn update(_: &mut T, _: NoMsg) {}
+    fn update(_: &mut T, _: NoMsg) -> Command<Self::Msg> {
+        Command::none()
+    }
     fn view(m: &mut T, ui: &mut Ui<'_, NoMsg>) {
         T::ui(m, ui);
     }
@@ -140,8 +143,9 @@ pub struct ViewProgramApp<T: ViewProgram>(pub std::marker::PhantomData<T>);
 impl<T: ViewProgram> Program for ViewProgramApp<T> {
     type Model = T::State;
     type Msg = T::Msg;
-    fn update(m: &mut T::State, msg: T::Msg) {
+    fn update(m: &mut T::State, msg: T::Msg) -> Command<Self::Msg> {
         T::event(m, msg);
+        Command::none()
     }
     fn view(m: &mut T::State, ui: &mut Ui<'_, T::Msg>) {
         T::view(m, ui);

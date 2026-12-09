@@ -127,7 +127,9 @@ enum Demo {}
 impl Program for Demo {
     type Model = Gallery;
     type Msg = ();
-    fn update(_: &mut Gallery, _: ()) {}
+    fn update(_: &mut Gallery, _: ()) -> Command<Self::Msg> {
+        Command::none()
+    }
     fn view(m: &mut Gallery, ui: &mut Ui<'_, ()>) {
         let avail = (ui.viewport().unwrap_or(SIZE).w - 2.0 * PADDING).max(1.0);
         let shell = Style::default()

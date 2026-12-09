@@ -390,6 +390,12 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                 self.model.take().expect("model set once"),
                 Size::new(phys.width as f32, phys.height as f32),
             );
+            if let Some(p) = self.proxy.clone() {
+                // Effects finishing on other threads wake the loop to run a frame.
+                app.set_waker(move || {
+                    let _ = p.send_event(B::wake_event());
+                });
+            }
             if self.trace_path.is_some() {
                 app.enable_perfetto_trace();
             }
