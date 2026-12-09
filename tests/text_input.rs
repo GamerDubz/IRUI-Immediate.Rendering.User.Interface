@@ -11,8 +11,8 @@ macro_rules! view_app {
         impl Program for $name {
             type Model = $model;
             type Msg = ();
-            fn update(_: &mut $model, _: ()) -> irui::Command<()> {
-                irui::Command::none()
+            fn update(_: &mut $model, _: ()) -> irui::Task<()> {
+                irui::Task::none()
             }
             fn view($m: &mut $model, $ui: &mut Ui<'_, ()>) {
                 $body

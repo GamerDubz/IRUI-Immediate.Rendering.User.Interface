@@ -16,12 +16,12 @@ fn main() {
     impl Program for CounterApp {
         type Model = Model;
         type Msg = Msg;
-        fn update(m: &mut Model, msg: Msg) -> Command<Self::Msg> {
+        fn update(m: &mut Model, msg: Msg) -> Task<Self::Msg> {
             match msg {
                 Msg::Inc => m.count += 1,
                 Msg::Dec => m.count -= 1,
             }
-            Command::none()
+            Task::none()
         }
         fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
             ui.column(

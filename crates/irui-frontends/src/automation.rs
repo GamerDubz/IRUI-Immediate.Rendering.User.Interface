@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn poll_and_wait_skip_requests_cancelled_before_execution() {
-        use crate::effect::Command;
+        use crate::effect::Task;
         use crate::ui::Ui;
         use irui_core::core::Size;
 
@@ -659,8 +659,8 @@ mod tests {
         impl Program for Counter {
             type Model = u32;
             type Msg = ();
-            fn update(_: &mut u32, (): ()) -> Command<()> {
-                Command::none()
+            fn update(_: &mut u32, (): ()) -> Task<()> {
+                Task::none()
             }
             fn view(count: &mut u32, ui: &mut Ui<'_, ()>) {
                 if ui.button("Add") {

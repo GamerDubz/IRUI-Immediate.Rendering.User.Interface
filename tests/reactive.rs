@@ -44,11 +44,11 @@ struct RowsApp;
 impl Program for RowsApp {
     type Model = Rows;
     type Msg = RowMsg;
-    fn update(m: &mut Rows, msg: RowMsg) -> Command<Self::Msg> {
+    fn update(m: &mut Rows, msg: RowMsg) -> Task<Self::Msg> {
         let RowMsg::Clicked(i) = msg;
         m.clicks += 1;
         m.cells[i].update(|v| *v += 100);
-        Command::none()
+        Task::none()
     }
     fn view(m: &mut Rows, ui: &mut Ui<'_, RowMsg>) {
         ui.column(Style::default().gap(2.0), |ui| {
@@ -149,8 +149,8 @@ struct FormApp;
 impl Program for FormApp {
     type Model = Form;
     type Msg = ();
-    fn update(_: &mut Form, _: ()) -> Command<Self::Msg> {
-        Command::none()
+    fn update(_: &mut Form, _: ()) -> Task<Self::Msg> {
+        Task::none()
     }
     fn view(m: &mut Form, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().gap(4.0), |ui| {
@@ -210,8 +210,8 @@ struct NestedApp;
 impl Program for NestedApp {
     type Model = Nested;
     type Msg = ();
-    fn update(_: &mut Nested, _: ()) -> Command<Self::Msg> {
-        Command::none()
+    fn update(_: &mut Nested, _: ()) -> Task<Self::Msg> {
+        Task::none()
     }
     fn view(m: &mut Nested, ui: &mut Ui<'_, ()>) {
         let m = &*m;
@@ -272,8 +272,8 @@ struct ToggleApp;
 impl Program for ToggleApp {
     type Model = Toggle;
     type Msg = ();
-    fn update(_: &mut Toggle, _: ()) -> Command<Self::Msg> {
-        Command::none()
+    fn update(_: &mut Toggle, _: ()) -> Task<Self::Msg> {
+        Task::none()
     }
     fn view(m: &mut Toggle, ui: &mut Ui<'_, ()>) {
         if m.show {

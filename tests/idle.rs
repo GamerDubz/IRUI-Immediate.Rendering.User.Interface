@@ -38,11 +38,11 @@ struct Screen;
 impl Program for Screen {
     type Model = Model;
     type Msg = Msg;
-    fn update(m: &mut Model, msg: Msg) -> irui::Command<Msg> {
+    fn update(m: &mut Model, msg: Msg) -> irui::Task<Msg> {
         match msg {
             Msg::Inc => m.count += 1,
         }
-        irui::Command::none()
+        irui::Task::none()
     }
     fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
         ui.row(Style::default().padding_all(12.0).gap(12.0), |ui| {
@@ -195,8 +195,8 @@ fn finished_animations_stop_waking_the_app() {
     impl Program for Slide {
         type Model = f32;
         type Msg = ();
-        fn update(_: &mut f32, _: ()) -> irui::Command<()> {
-            irui::Command::none()
+        fn update(_: &mut f32, _: ()) -> irui::Task<()> {
+            irui::Task::none()
         }
         fn view(x: &mut f32, ui: &mut Ui<'_, ()>) {
             ui.row(Style::default().padding_all(*x), |ui| {

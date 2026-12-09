@@ -15,7 +15,7 @@
 //! impl Program for Demo {
 //!     type Model = Toasts;
 //!     type Msg = ();
-//!     fn update(_: &mut Toasts, _: ()) -> irui_frontends::effect::Command<()> { irui_frontends::effect::Command::none() }
+//!     fn update(_: &mut Toasts, _: ()) -> irui_frontends::effect::Task<()> { irui_frontends::effect::Task::none() }
 //!     fn view(t: &mut Toasts, ui: &mut Ui<'_, ()>) {
 //!         show_toasts(ui, t);
 //!     }

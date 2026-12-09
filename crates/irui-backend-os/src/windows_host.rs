@@ -890,7 +890,7 @@ mod tests {
     use super::*;
     use crate::{test_snap as s, Projector, MAX_PENDING};
     use irui_core::core::{Size, Style};
-    use irui_frontends::effect::Command;
+    use irui_frontends::effect::Task;
     use irui_frontends::ui::{FrameInput, Program, TestHarness, Ui};
     use windows::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL};
     use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
@@ -905,8 +905,8 @@ mod tests {
         impl Program for BoolForm {
             type Model = bool;
             type Msg = ();
-            fn update(_: &mut bool, _: ()) -> Command<Self::Msg> {
-                Command::none()
+            fn update(_: &mut bool, _: ()) -> Task<Self::Msg> {
+                Task::none()
             }
             fn view(c: &mut bool, ui: &mut Ui<'_, ()>) {
                 ui.checkbox("Remember", c);
@@ -939,9 +939,9 @@ mod tests {
         impl Program for StrForm {
             type Model = String;
             type Msg = String;
-            fn update(m: &mut String, v: String) -> Command<Self::Msg> {
+            fn update(m: &mut String, v: String) -> Task<Self::Msg> {
                 *m = v;
-                Command::none()
+                Task::none()
             }
             fn view(m: &mut String, ui: &mut Ui<'_, String>) {
                 ui.text_input(m, "Placeholder", Style::default());
@@ -1008,9 +1008,9 @@ mod tests {
         impl Program for Vol {
             type Model = f64;
             type Msg = f64;
-            fn update(m: &mut f64, v: f64) -> Command<Self::Msg> {
+            fn update(m: &mut f64, v: f64) -> Task<Self::Msg> {
                 *m = v;
-                Command::none()
+                Task::none()
             }
             fn view(m: &mut f64, ui: &mut Ui<'_, f64>) {
                 let (ch, v) = ui.slider(*m, Style::default().width(200.0).height(20.0));
@@ -1059,8 +1059,8 @@ mod tests {
         impl Program for Form {
             type Model = M;
             type Msg = ();
-            fn update(_: &mut M, _: ()) -> Command<()> {
-                Command::none()
+            fn update(_: &mut M, _: ()) -> Task<()> {
+                Task::none()
             }
             fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
                 ui.label(&format!("Count {}", m.count));

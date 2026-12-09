@@ -86,9 +86,9 @@ struct CounterApp;
 impl Program for CounterApp {
     type Model = i32;
     type Msg = Msg;
-    fn update(count: &mut i32, msg: Msg) -> Command<Msg> {
+    fn update(count: &mut i32, msg: Msg) -> Task<Msg> {
         match msg { Msg::Inc => *count += 1, Msg::Dec => *count -= 1 }
-        Command::none()
+        Task::none()
     }
     fn view(count: &mut i32, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {

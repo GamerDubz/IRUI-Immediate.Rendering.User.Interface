@@ -7,7 +7,7 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 ### Added
 
 - Side effects in the Elm-style app model: `Program::update` returns a
-  `Command` (`none`, `done`, `after`, `perform` for futures,
+  `Task` (`none`, `done`, `after`, `perform` for futures,
   `spawn_blocking` for blocking work, `batch`, `map`, `abortable`), and the new
   `Program::subscription` declares recurring messages with
   `Subscription::every`. Effects need no async runtime dependency; the window
@@ -104,10 +104,10 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Changed
 
-- **Breaking:** `Program::update` now returns `Command<Self::Msg>`. Existing
-  apps add `-> Command<Msg>` to the signature and end `update` with
-  `Command::none()`.
-- `App::dispatch` starts the command `update` returns.
+- **Breaking:** `Program::update` now returns `Task<Self::Msg>`. Existing
+  apps add `-> Task<Msg>` to the signature and end `update` with
+  `Task::none()`.
+- `App::dispatch` starts the task `update` returns.
 - Window sizes passed to `run`, `run_windowed` and `run_windowed_cpu` are
   logical pixels; `WinitBackend::on_resize` receives the physical surface size.
 - `Ui::memo` also reruns when a signal read inside it changes, and it keeps clicks,

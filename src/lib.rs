@@ -28,9 +28,9 @@
 //! impl Program for CounterApp {
 //!     type Model = Counter;
 //!     type Msg = Msg;
-//!     fn update(m: &mut Counter, msg: Msg) -> Command<Msg> {
+//!     fn update(m: &mut Counter, msg: Msg) -> Task<Msg> {
 //!         match msg { Msg::Inc => m.count += 1 }
-//!         Command::none()
+//!         Task::none()
 //!     }
 //!     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
 //!         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
@@ -197,7 +197,7 @@ pub use irui_core::tree::{
     AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,
     NodeSnapshot, Retained, SpatialIndex, TextCaret, WidgetEvent, WidgetRegistry,
 };
-pub use irui_frontends::effect::{AbortHandle, Command, Subscription};
+pub use irui_frontends::effect::{AbortHandle, Subscription, Task};
 #[cfg(feature = "accesskit")]
 pub use irui_frontends::extend::{
     build_accesskit_tree, build_accesskit_tree_update, to_accesskit_node,

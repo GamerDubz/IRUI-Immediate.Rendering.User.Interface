@@ -99,8 +99,8 @@ enum Demo {}
 impl Program for Demo {
     type Model = Grid;
     type Msg = ();
-    fn update(_: &mut Grid, _: ()) -> Command<Self::Msg> {
-        Command::none()
+    fn update(_: &mut Grid, _: ()) -> Task<Self::Msg> {
+        Task::none()
     }
     fn view(m: &mut Grid, ui: &mut Ui<'_, ()>) {
         let page = ROW_H * VISIBLE as f32;

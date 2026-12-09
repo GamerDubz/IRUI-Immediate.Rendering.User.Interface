@@ -93,12 +93,12 @@ impl Program for Demo {
     type Model = Model;
     type Msg = Msg;
 
-    fn update(model: &mut Model, msg: Msg) -> Command<Self::Msg> {
+    fn update(model: &mut Model, msg: Msg) -> Task<Self::Msg> {
         match msg {
             Msg::Toggle => model.paused = !model.paused,
             Msg::Restart => *model = Model::default(),
         }
-        Command::none()
+        Task::none()
     }
 
     fn view(model: &mut Model, ui: &mut Ui<'_, Msg>) {

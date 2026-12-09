@@ -633,8 +633,8 @@ mod tests {
     impl Program for Themed {
         type Model = bool;
         type Msg = ();
-        fn update(_: &mut bool, _: ()) -> Command<()> {
-            Command::none()
+        fn update(_: &mut bool, _: ()) -> Task<()> {
+            Task::none()
         }
         fn view(light: &mut bool, ui: &mut Ui<'_, ()>) {
             ui.set_theme(if *light {
@@ -688,8 +688,8 @@ mod tests {
     impl Program for KitApp {
         type Model = Kit;
         type Msg = ();
-        fn update(_: &mut Kit, _: ()) -> Command<()> {
-            Command::none()
+        fn update(_: &mut Kit, _: ()) -> Task<()> {
+            Task::none()
         }
         fn view(m: &mut Kit, ui: &mut Ui<'_, ()>) {
             ui.combo_box(&mut m.choice, &["Apple", "Banana", "Cherry"]);

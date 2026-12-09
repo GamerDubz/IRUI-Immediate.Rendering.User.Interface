@@ -1,5 +1,5 @@
 use super::{mcp, replay};
-use irui::{App, Command, FrameInput, Program, Size, Style, Ui};
+use irui::{App, FrameInput, Program, Size, Style, Task, Ui};
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,
@@ -37,9 +37,9 @@ pub(super) struct CounterApp;
 impl Program for CounterApp {
     type Model = i32;
     type Msg = Msg;
-    fn update(m: &mut i32, _: Msg) -> Command<Self::Msg> {
+    fn update(m: &mut i32, _: Msg) -> Task<Self::Msg> {
         *m += 1;
-        Command::none()
+        Task::none()
     }
     fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {

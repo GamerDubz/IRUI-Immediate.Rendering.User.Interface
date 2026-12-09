@@ -3,7 +3,7 @@
 //! frame pipeline: view -> hash -> cached layout -> diff -> damage -> pooled
 //! scene -> batched GPU calls + CPU rasterizer.
 
-use crate::effect::{Command, Runtime, Subscription};
+use crate::effect::{Runtime, Subscription, Task};
 use irui_core::anim::Spring;
 use irui_core::core::*;
 use irui_core::executor::{Executor, TaskId};
@@ -172,9 +172,9 @@ impl FrameInput {
 /// on a widget that first appears this frame registers next frame
 /// (one-frame latency for newly-created widgets only).
 ///
-/// `update` returns a [`Command`] for side effects (file or network I/O,
+/// `update` returns a [`Task`] for side effects (file or network I/O,
 /// timers, background work); their results come back to `update` as more
-/// messages. Return [`Command::none()`] when there is nothing to do. Each
+/// messages. Return [`Task::none()`] when there is nothing to do. Each
 /// frame, messages from finished effects, timers and subscriptions go through
 /// `update` first, before the view; after each batch of updates,
 /// [`subscription`](Self::subscription) is asked again.
@@ -184,7 +184,7 @@ pub trait Program {
     /// Messages emitted by `*_msg` widgets and handled in [`update`](Program::update).
     type Msg: Clone;
     /// Applies one message to the model and returns the side effects to run.
-    fn update(model: &mut Self::Model, msg: Self::Msg) -> Command<Self::Msg>;
+    fn update(model: &mut Self::Model, msg: Self::Msg) -> Task<Self::Msg>;
     /// Builds the UI for the current model.
     fn view(model: &mut Self::Model, ui: &mut Ui<'_, Self::Msg>);
     /// Long-lived message sources, such as a clock tick, that should run
@@ -1716,7 +1716,7 @@ impl<P: Program> App<P> {
         pub fn memo_cache(&self) -> &MemoCache { &self.inner.memo }
         /// Writes the CPU framebuffer as a binary PPM image.
         pub fn write_ppm(&self, path: &str) -> std::io::Result<()> { self.renderer.write_ppm(path) }
-        /// Run `msg` through [`Program::update`] now and start the command it
+        /// Run `msg` through [`Program::update`] now and start the task it
         /// returns. Its messages arrive on later frames.
         pub fn dispatch(&mut self, msg: P::Msg) { self.update(msg); }
         /// The current theme.
@@ -1758,7 +1758,7 @@ impl<P: Program> App<P> {
         }
     }
 
-    /// Futures, timers and queued messages from commands that have not
+    /// Futures, timers and queued messages from tasks that have not
     /// delivered their result yet. Zero means only input, subscriptions or a
     /// [`wake_in`](Self::wake_in) timer can wake the app.
     pub fn effects_in_flight(&self) -> usize {
@@ -1771,7 +1771,7 @@ impl<P: Program> App<P> {
         self.effects.subscriptions()
     }
 
-    /// Run frames until every command has delivered its result, sleeping
+    /// Run frames until every task has delivered its result, sleeping
     /// until the next timer or wake-up in between. Returns `false` if effects
     /// are still in flight after `timeout`. Running subscriptions do not keep
     /// this waiting. Meant for tests and headless tools.
@@ -2679,8 +2679,8 @@ mod tests {
         impl Program for Swatches {
             type Model = [Color; 2];
             type Msg = ();
-            fn update(_: &mut Self::Model, _: ()) -> Command<Self::Msg> {
-                Command::none()
+            fn update(_: &mut Self::Model, _: ()) -> Task<Self::Msg> {
+                Task::none()
             }
             fn view(c: &mut Self::Model, ui: &mut Ui<'_, ()>) {
                 let s = Style::default().size(20.0, 16.0);
@@ -2714,8 +2714,8 @@ mod tests {
         impl Program for Empty {
             type Model = ();
             type Msg = ();
-            fn update(_: &mut (), _: ()) -> Command<Self::Msg> {
-                Command::none()
+            fn update(_: &mut (), _: ()) -> Task<Self::Msg> {
+                Task::none()
             }
             fn view(_: &mut (), _: &mut Ui<'_, ()>) {}
         }
@@ -2742,8 +2742,8 @@ mod tests {
         impl Program for Swatch {
             type Model = u32;
             type Msg = ();
-            fn update(_: &mut u32, _: ()) -> Command<()> {
-                Command::none()
+            fn update(_: &mut u32, _: ()) -> Task<()> {
+                Task::none()
             }
             fn view(n: &mut u32, ui: &mut Ui<'_, ()>) {
                 let s = Style::default()
@@ -2812,8 +2812,8 @@ mod tests {
         impl Program for Counter {
             type Model = i32;
             type Msg = ();
-            fn update(_: &mut i32, _: ()) -> Command<()> {
-                Command::none()
+            fn update(_: &mut i32, _: ()) -> Task<()> {
+                Task::none()
             }
             fn view(n: &mut i32, ui: &mut Ui<'_, ()>) {
                 ui.label(&format!("Clicked {n} times"));
@@ -2859,8 +2859,8 @@ mod tests {
         impl Program for Field {
             type Model = String;
             type Msg = ();
-            fn update(_: &mut String, _: ()) -> Command<Self::Msg> {
-                Command::none()
+            fn update(_: &mut String, _: ()) -> Task<Self::Msg> {
+                Task::none()
             }
             fn view(m: &mut String, ui: &mut Ui<'_, ()>) {
                 ui.text_input(m, "placeholder", Style::default());

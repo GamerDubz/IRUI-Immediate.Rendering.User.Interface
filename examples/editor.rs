@@ -5,8 +5,8 @@ struct EditorApp;
 impl Program for EditorApp {
     type Model = TextEditor;
     type Msg = ();
-    fn update(_: &mut TextEditor, _: ()) -> Command<Self::Msg> {
-        Command::none()
+    fn update(_: &mut TextEditor, _: ()) -> Task<Self::Msg> {
+        Task::none()
     }
     fn view(ed: &mut TextEditor, ui: &mut Ui<'_, ()>) {
         ui.column(

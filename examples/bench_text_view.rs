@@ -10,8 +10,8 @@ struct View;
 impl Program for View {
     type Model = TextView<Lines>;
     type Msg = ();
-    fn update(_: &mut Self::Model, _: ()) -> irui::Command<()> {
-        irui::Command::none()
+    fn update(_: &mut Self::Model, _: ()) -> irui::Task<()> {
+        irui::Task::none()
     }
     fn view(tv: &mut Self::Model, ui: &mut Ui<'_, ()>) {
         ui.text_view(tv, Style::default().height(720.0));
