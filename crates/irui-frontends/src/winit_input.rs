@@ -2,6 +2,7 @@
 
 use crate::ui::{App, FrameInput, Program};
 use irui_core::core::{KeyAction, NodeId, Point, Size};
+use irui_core::text_edit::{EditCommand, KeyMods};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -18,14 +19,54 @@ pub enum InputResponse {
 pub struct WinitInput {
     frame: FrameInput,
     modifiers: ModifiersState,
+    synthetic: bool,
+    /// Physical pixels per logical pixel; 0.0 (the default) means 1.0.
+    scale: f64,
 }
 
 impl WinitInput {
+    /// Set the window's HiDPI scale factor. Pointer positions and pixel
+    /// scroll deltas, which winit reports in physical pixels, are divided by
+    /// it so the app sees logical pixels.
+    pub fn set_scale_factor(&mut self, scale: f64) {
+        self.scale = scale;
+    }
+
+    fn logical(&self, v: f64) -> f32 {
+        let s = if self.scale.is_finite() && self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        };
+        (v / s) as f32
+    }
+
+    /// Input holding one prepared frame, e.g. from the automation endpoint.
+    /// Live pointer state from the window does not override it.
+    pub fn synthetic(frame: FrameInput) -> Self {
+        Self {
+            frame,
+            modifiers: ModifiersState::default(),
+            synthetic: true,
+            scale: 1.0,
+        }
+    }
+
     pub fn on_event(
         &mut self,
         event: WindowEvent,
         read_clipboard: impl FnOnce() -> Option<String>,
     ) -> InputResponse {
+        let (lx, ly) = match &event {
+            WindowEvent::CursorMoved { position, .. } => {
+                (self.logical(position.x), self.logical(position.y))
+            }
+            WindowEvent::MouseWheel {
+                delta: MouseScrollDelta::PixelDelta(p),
+                ..
+            } => (self.logical(p.x), self.logical(p.y)),
+            _ => (0.0, 0.0),
+        };
         let f = &mut self.frame;
         match event {
             WindowEvent::CursorLeft { .. } => {
@@ -35,12 +76,10 @@ impl WinitInput {
             WindowEvent::MouseWheel { delta, .. } if f.mouse.is_some() => {
                 f.scroll_y += match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
-                    MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+                    MouseScrollDelta::PixelDelta(_) => -ly,
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                f.mouse = Some(Point::new(position.x as f32, position.y as f32))
-            }
+            WindowEvent::CursorMoved { .. } => f.mouse = Some(Point::new(lx, ly)),
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -57,8 +96,12 @@ impl WinitInput {
                 f.ime_commit = Some(s);
                 f.ime_composition = None;
             }
-            WindowEvent::Ime(Ime::Preedit(s, _)) => {
+            WindowEvent::Ime(Ime::Preedit(s, cursor)) => {
+                f.ime_cursor = cursor.map(|(start, _)| start);
                 f.ime_composition = (!s.is_empty()).then_some(s)
+            }
+            WindowEvent::Ime(Ime::Disabled) => {
+                (f.ime_composition, f.ime_cursor) = (None, None);
             }
             WindowEvent::Ime(_) => {}
             WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
@@ -67,6 +110,7 @@ impl WinitInput {
                 }
                 self.press(
                     key.physical_key,
+                    &key.logical_key,
                     key.repeat,
                     key.text.as_deref(),
                     read_clipboard,
@@ -77,13 +121,34 @@ impl WinitInput {
         InputResponse::Redraw
     }
 
+    /// Shortcut modifier: Cmd on macOS, Ctrl elsewhere. Ctrl+Alt is AltGr
+    /// on Windows layouts, which types characters, so it is not a shortcut.
+    fn command_held(&self) -> bool {
+        let m = self.modifiers;
+        if cfg!(target_os = "macos") {
+            m.super_key()
+        } else {
+            m.control_key() && !m.alt_key()
+        }
+    }
+
     fn press(
         &mut self,
         key: PhysicalKey,
+        logical: &Key,
         repeat: bool,
         text: Option<&str>,
         read_cb: impl FnOnce() -> Option<String>,
     ) {
+        let m = self.modifiers;
+        self.frame.mods = KeyMods {
+            shift: m.shift_key(),
+            word: if cfg!(target_os = "macos") {
+                m.alt_key()
+            } else {
+                m.control_key()
+            },
+        };
         self.frame.backspace |= key == PhysicalKey::Code(KeyCode::Backspace);
         self.frame.key = match key {
             PhysicalKey::Code(KeyCode::Tab) => Some(if self.modifiers.shift_key() {
@@ -93,6 +158,8 @@ impl WinitInput {
             }),
             PhysicalKey::Code(KeyCode::ArrowLeft) => Some(KeyAction::Left),
             PhysicalKey::Code(KeyCode::ArrowRight) => Some(KeyAction::Right),
+            PhysicalKey::Code(KeyCode::ArrowUp) => Some(KeyAction::Up),
+            PhysicalKey::Code(KeyCode::ArrowDown) => Some(KeyAction::Down),
             PhysicalKey::Code(KeyCode::Home) => Some(KeyAction::Home),
             PhysicalKey::Code(KeyCode::End) => Some(KeyAction::End),
             PhysicalKey::Code(KeyCode::PageUp) => Some(KeyAction::PageUp),
@@ -104,10 +171,28 @@ impl WinitInput {
             PhysicalKey::Code(KeyCode::Space) if !repeat => Some(KeyAction::Space),
             _ => None,
         };
-        if key == PhysicalKey::Code(KeyCode::KeyV) && self.modifiers.control_key() {
-            if let Some(t) = read_cb() {
-                self.frame.paste = Some(t);
+        if self.command_held() {
+            // Letters by their logical key, so AZERTY's Ctrl+Z is undo.
+            let letter = match logical {
+                Key::Character(c) => c.to_lowercase(),
+                _ => String::new(),
+            };
+            let shift = m.shift_key();
+            self.frame.command = match letter.as_str() {
+                "a" => Some(EditCommand::SelectAll),
+                "c" => Some(EditCommand::Copy),
+                "x" => Some(EditCommand::Cut),
+                "z" if shift => Some(EditCommand::Redo),
+                "z" => Some(EditCommand::Undo),
+                "y" => Some(EditCommand::Redo),
+                _ => self.frame.command,
+            };
+            if letter == "v" {
+                if let Some(t) = read_cb() {
+                    self.frame.paste = Some(t);
+                }
             }
+            return; // shortcut chords never type text
         }
         if let Some(t) = text {
             self.frame
@@ -121,6 +206,7 @@ impl WinitInput {
         pointer: Option<FrameInput>,
         access_click: Option<NodeId>,
     ) -> FrameInput {
+        let pointer = pointer.filter(|_| !self.synthetic);
         let f = &mut self.frame;
         let mut out = FrameInput {
             mouse: f.mouse,
@@ -131,9 +217,13 @@ impl WinitInput {
             backspace: std::mem::take(&mut f.backspace),
             paste: f.paste.take(),
             ime_composition: f.ime_composition.clone(),
+            ime_cursor: f.ime_cursor,
             ime_commit: f.ime_commit.take(),
             key: f.key.take(),
-            access_click,
+            mods: f.mods,
+            command: f.command.take(),
+            access_click: access_click.or(f.access_click.take()),
+            access_value: f.access_value.take(),
         };
         if let Some(p) = pointer {
             if out.scroll_y == 0.0 {
@@ -162,6 +252,7 @@ pub trait WinitBackend<P: Program, E: 'static> {
     ) -> Result<(), Box<dyn std::error::Error>>;
     fn on_user_event(&mut self, event: E, app: Option<&mut App<P>>) -> bool;
     fn on_window_event(&mut self, _w: &winit::window::Window, _ev: &WindowEvent) {}
+    /// The window surface was resized; `size` is in physical pixels.
     fn on_resize(&mut self, _size: Size) {}
     fn on_redraw(&mut self, app: &mut App<P>, input: &mut WinitInput);
     fn wake_deadline(&self, app: Option<Instant>) -> Option<Instant> {
@@ -170,6 +261,8 @@ pub trait WinitBackend<P: Program, E: 'static> {
     fn paste(&self) -> Option<String> {
         None
     }
+    /// Write text a field copied or cut (Ctrl/Cmd+C, X) to the OS clipboard.
+    fn copy(&self, _text: &str) {}
 }
 
 /// Define `RunnerEvent` and `RunnerExtras` for winit runners (AccessKit, ui-events, clipboard).
@@ -298,11 +391,53 @@ macro_rules! define_winit_runner_extras {
                 #[cfg(not(feature = "clipboard"))]
                 None
             }
+            fn copy(_text: &str) {
+                #[cfg(feature = "clipboard")]
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    let _ = cb.set_text(_text);
+                }
+            }
         }
     };
 }
 
+/// Logical size of a `width` x `height` physical-pixel surface at `scale`.
+pub fn logical_size(width: u32, height: u32, scale: f64) -> Size {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    Size::new((width as f64 / s) as f32, (height as f64 / s) as f32)
+}
+
+/// Allow IME only while a text field has focus (so games and buttons get
+/// raw keys), and keep the candidate window next to the caret.
+fn sync_ime(
+    w: &winit::window::Window,
+    state: &mut (bool, Option<irui_core::core::Rect>),
+    area: Option<irui_core::core::Rect>,
+) {
+    use winit::dpi::{LogicalPosition, LogicalSize};
+    if state.0 != area.is_some() {
+        w.set_ime_allowed(area.is_some());
+        state.0 = area.is_some();
+    }
+    if let Some(r) = area.filter(|&r| Some(r) != state.1) {
+        w.set_ime_cursor_area(
+            LogicalPosition::new(r.x as f64, r.y as f64),
+            LogicalSize::new(r.w.max(1.0) as f64, r.h.max(1.0) as f64),
+        );
+    }
+    state.1 = area;
+}
+
 /// Shared winit event loop used by both GPU and CPU windowed runners.
+///
+/// `size` is the initial inner size in logical pixels. The app lays out in
+/// logical pixels and draws at the window's physical resolution, following
+/// the platform scale factor (HiDPI) as the window moves between monitors.
+/// `WinitBackend::on_resize` receives the physical surface size.
 pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitBackend<P, E>>(
     model: P::Model,
     title: &str,
@@ -321,15 +456,58 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         app: Option<App<P>>,
         window: Option<Arc<Window>>,
         input: WinitInput,
+        /// IME state pushed to the window: allowed, and the caret area.
+        ime: (bool, Option<irui_core::core::Rect>),
         trace_path: Option<std::path::PathBuf>,
         deadline: Option<Instant>,
         waker_registered: bool,
         proxy: Option<EventLoopProxy<E>>,
         backend: B,
         init_error: Option<Box<dyn std::error::Error>>,
+        #[cfg(feature = "automation")]
+        automation: Option<crate::automation::Automation>,
+        /// Wake events sent by the automation thread and not yet received.
+        #[cfg(feature = "automation")]
+        automation_wakes: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[cfg(feature = "automation")]
+    impl<P: Program, E: Send + 'static, B: WinitBackend<P, E>> Loop<P, E, B> {
+        fn poll_automation(&mut self) {
+            let (Some(auto), Some(app)) = (&self.automation, &mut self.app) else {
+                return;
+            };
+            let backend = &mut self.backend;
+            auto.poll_with(app, |app, input| {
+                backend.on_redraw(app, &mut WinitInput::synthetic(input.clone()));
+            });
+        }
     }
     impl<P: Program, E: Send + 'static, B: WinitBackend<P, E>> ApplicationHandler<E> for Loop<P, E, B> {
         fn user_event(&mut self, _: &ActiveEventLoop, ev: E) {
+            // An automation request only renders the frames it asks for, so
+            // reading the tree or stats never repaints an idle window.
+            #[cfg(feature = "automation")]
+            {
+                use std::sync::atomic::Ordering;
+                // Claim one pending automation wake, if any. A plain CAS loop
+                // keeps this warning-free on both the MSRV and newer toolchains.
+                let wakes = &self.automation_wakes;
+                let mut n = wakes.load(Ordering::Acquire);
+                let ours = loop {
+                    if n == 0 {
+                        break false;
+                    }
+                    match wakes.compare_exchange_weak(n, n - 1, Ordering::AcqRel, Ordering::Acquire)
+                    {
+                        Ok(_) => break true,
+                        Err(current) => n = current,
+                    }
+                };
+                self.poll_automation();
+                if ours {
+                    return;
+                }
+            }
             if self.backend.on_user_event(ev, self.app.as_mut()) {
                 if let Some(w) = &self.window {
                     w.request_redraw();
@@ -368,12 +546,29 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                         let _ = p.send_event(B::wake_event());
                     });
                 }
+                #[cfg(feature = "automation")]
+                if let Some(p) = self.proxy.clone() {
+                    let (p, wakes) = (std::sync::Mutex::new(p), self.automation_wakes.clone());
+                    self.automation = match crate::automation::Automation::from_env(move || {
+                        if let Ok(p) = p.lock() {
+                            wakes.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                            let _ = p.send_event(B::wake_event());
+                        }
+                    }) {
+                        Some(Ok(a)) => Some(a),
+                        Some(Err(e)) => {
+                            eprintln!("irui automation: {e}");
+                            None
+                        }
+                        None => None,
+                    };
+                }
             }
             let mut attrs = WindowAttributes::default()
                 .with_title(self.title.clone())
-                .with_inner_size(winit::dpi::PhysicalSize::new(
-                    self.size.w as u32,
-                    self.size.h as u32,
+                .with_inner_size(winit::dpi::LogicalSize::new(
+                    self.size.w as f64,
+                    self.size.h as f64,
                 ));
             if self.deadline.is_some() {
                 attrs = attrs.with_window_level(WindowLevel::AlwaysOnTop);
@@ -389,11 +584,19 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                     return;
                 }
             };
-            let phys = window.inner_size();
+            let (phys, scale) = (window.inner_size(), window.scale_factor());
+            self.input.set_scale_factor(scale);
             let mut app = App::new(
                 self.model.take().expect("model set once"),
-                Size::new(phys.width as f32, phys.height as f32),
+                logical_size(phys.width, phys.height, scale),
             );
+            app.set_scale_factor(scale as f32);
+            if let Some(p) = self.proxy.clone() {
+                // Effects finishing on other threads wake the loop to run a frame.
+                app.set_waker(move || {
+                    let _ = p.send_event(B::wake_event());
+                });
+            }
             if self.trace_path.is_some() {
                 app.enable_perfetto_trace();
             }
@@ -420,12 +623,21 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
             }
             match ev {
                 WindowEvent::CloseRequested => el.exit(),
-                WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
-                    let sz = Size::new(s.width as f32, s.height as f32);
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    // winit follows up with `Resized` carrying the new physical size.
+                    self.input.set_scale_factor(scale_factor);
                     if let Some(a) = &mut self.app {
-                        a.resize(sz);
+                        a.set_scale_factor(scale_factor as f32);
                     }
-                    self.backend.on_resize(sz);
+                }
+                WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
+                    let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+                    if let Some(a) = &mut self.app {
+                        a.set_scale_factor(scale as f32);
+                        a.resize(logical_size(s.width, s.height, scale));
+                    }
+                    self.backend
+                        .on_resize(Size::new(s.width as f32, s.height as f32));
                     if let Some(w) = &self.window {
                         w.request_redraw();
                     }
@@ -434,6 +646,12 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                 WindowEvent::RedrawRequested => {
                     if let Some(a) = &mut self.app {
                         self.backend.on_redraw(a, &mut self.input);
+                        if let Some(t) = a.take_copied_text() {
+                            self.backend.copy(&t);
+                        }
+                        if let Some(w) = &self.window {
+                            sync_ime(w, &mut self.ime, a.ime_cursor_area());
+                        }
                     }
                 }
                 other => match self.input.on_event(other, || self.backend.paste()) {
@@ -456,6 +674,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         app: None,
         window: None,
         input: WinitInput::default(),
+        ime: (false, None),
         trace_path: trace
             .then(|| std::env::var_os("IRUI_TRACE_FILE").map(Into::into))
             .flatten(),
@@ -467,6 +686,10 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         proxy: None,
         backend,
         init_error: None,
+        #[cfg(feature = "automation")]
+        automation: None,
+        #[cfg(feature = "automation")]
+        automation_wakes: Arc::default(),
     };
     let el = EventLoop::<E>::with_user_event().build()?;
     runner.proxy = Some(el.create_proxy());
@@ -545,7 +768,29 @@ mod tests {
         );
         assert!(inp.take_frame(None, None).mouse.is_none());
 
+        // HiDPI: physical cursor positions and pixel deltas become logical.
+        inp.set_scale_factor(2.0);
+        inp.on_event(
+            WindowEvent::CursorMoved {
+                device_id: did,
+                position: PhysicalPosition::new(24.5, 17.0),
+            },
+            no_cb,
+        );
+        inp.on_event(
+            wh(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+                0.0, 8.0,
+            ))),
+            no_cb,
+        );
+        let f = inp.take_frame(None, None);
+        assert_eq!((f.mouse, f.scroll_y), (Some(Point::new(12.25, 8.5)), -4.0));
+        assert_eq!(logical_size(300, 150, 1.5), Size::new(200.0, 100.0));
+        assert_eq!(logical_size(300, 150, 0.0), Size::new(300.0, 150.0));
+        inp.set_scale_factor(1.0);
+
         let code = PhysicalKey::Code;
+        let (none, v) = (Key::Named(NamedKey::Tab), Key::Character("v".into()));
         assert_eq!(
             inp.on_event(
                 WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into()),
@@ -553,22 +798,24 @@ mod tests {
             ),
             InputResponse::NoRedraw
         );
-        inp.press(code(KeyCode::Tab), true, Some("\t"), no_cb);
+        inp.press(code(KeyCode::Tab), &none, true, Some("\t"), no_cb);
         let f = inp.take_frame(None, None);
         assert!(f.key == Some(KeyAction::BackTab) && f.text.is_empty());
         for (rep, act) in [(false, Some(KeyAction::Enter)), (true, None)] {
-            inp.press(code(KeyCode::NumpadEnter), rep, Some("\r"), no_cb);
+            inp.press(code(KeyCode::NumpadEnter), &none, rep, Some("\r"), no_cb);
             assert_eq!(inp.take_frame(None, None).key, act);
         }
-        inp.press(code(KeyCode::Backspace), true, Some("\u{8}"), no_cb);
-        inp.press(code(KeyCode::Space), true, Some(" "), no_cb);
-        inp.press(code(KeyCode::KeyV), false, Some("é\n\r\u{7}"), no_cb);
+        inp.press(code(KeyCode::Backspace), &none, true, Some("\u{8}"), no_cb);
+        inp.press(code(KeyCode::Space), &none, true, Some(" "), no_cb);
+        inp.press(code(KeyCode::KeyV), &v, false, Some("é\n\r\u{7}"), no_cb);
         inp.on_event(
             WindowEvent::ModifiersChanged(ModifiersState::CONTROL.into()),
             no_cb,
         );
-        inp.press(code(KeyCode::KeyV), false, None, || Some("paste".into()));
-        inp.press(code(KeyCode::KeyV), true, None, || None);
+        inp.press(code(KeyCode::KeyV), &v, false, None, || {
+            Some("paste".into())
+        });
+        inp.press(code(KeyCode::KeyV), &v, true, None, || None);
         let f = inp.take_frame(None, None);
         assert_eq!(
             (f.backspace, f.key, f.text.as_str(), f.paste.as_deref()),
@@ -596,5 +843,80 @@ mod tests {
             (None, Some("日本"))
         );
         assert!(inp.take_frame(None, None).ime_commit.is_none());
+    }
+    #[test]
+    fn shortcuts_modifiers_and_arrows() {
+        let (mut inp, no_cb) = (WinitInput::default(), || None);
+        let code = PhysicalKey::Code;
+        let ch = |c: &str| Key::Character(c.into());
+        let mods = |inp: &mut WinitInput, m: ModifiersState| {
+            inp.on_event(WindowEvent::ModifiersChanged(m.into()), || None);
+        };
+        let cmd = if cfg!(target_os = "macos") {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL
+        };
+        mods(&mut inp, cmd);
+        for (k, want) in [
+            ("a", EditCommand::SelectAll),
+            ("C", EditCommand::Copy),
+            ("x", EditCommand::Cut),
+            ("z", EditCommand::Undo),
+            ("y", EditCommand::Redo),
+        ] {
+            inp.press(code(KeyCode::KeyQ), &ch(k), false, Some(k), no_cb);
+            let f = inp.take_frame(None, None);
+            assert_eq!((f.command, f.text.as_str()), (Some(want), ""), "{k}");
+        }
+        mods(&mut inp, cmd | ModifiersState::SHIFT);
+        inp.press(code(KeyCode::KeyZ), &ch("z"), false, Some("Z"), no_cb);
+        assert_eq!(inp.take_frame(None, None).command, Some(EditCommand::Redo));
+        // AltGr (Ctrl+Alt on Windows layouts) types text, not shortcuts.
+        if !cfg!(target_os = "macos") {
+            mods(&mut inp, ModifiersState::CONTROL | ModifiersState::ALT);
+            inp.press(code(KeyCode::KeyQ), &ch("@"), false, Some("@"), no_cb);
+            let f = inp.take_frame(None, None);
+            assert_eq!((f.command, f.text.as_str()), (None, "@"));
+        }
+        let word = if cfg!(target_os = "macos") {
+            ModifiersState::ALT
+        } else {
+            ModifiersState::CONTROL
+        };
+        mods(&mut inp, word | ModifiersState::SHIFT);
+        let named = Key::Named(NamedKey::ArrowLeft);
+        inp.press(code(KeyCode::ArrowLeft), &named, false, None, no_cb);
+        let f = inp.take_frame(None, None);
+        assert_eq!(
+            (f.key, f.mods),
+            (
+                Some(KeyAction::Left),
+                KeyMods {
+                    shift: true,
+                    word: true
+                }
+            )
+        );
+        mods(&mut inp, ModifiersState::empty());
+        for (c, k) in [
+            (KeyCode::ArrowUp, KeyAction::Up),
+            (KeyCode::ArrowDown, KeyAction::Down),
+        ] {
+            inp.press(code(c), &named, false, None, no_cb);
+            let f = inp.take_frame(None, None);
+            assert_eq!((f.key, f.mods), (Some(k), KeyMods::default()));
+        }
+        inp.on_event(
+            WindowEvent::Ime(Ime::Preedit("にほ".into(), Some((3, 3)))),
+            || None,
+        );
+        let f = inp.take_frame(None, None);
+        assert_eq!(
+            (f.ime_composition.as_deref(), f.ime_cursor),
+            (Some("にほ"), Some(3))
+        );
+        inp.on_event(WindowEvent::Ime(Ime::Disabled), || None);
+        assert!(inp.take_frame(None, None).ime_composition.is_none());
     }
 }

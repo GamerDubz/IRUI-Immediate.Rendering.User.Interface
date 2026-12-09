@@ -62,6 +62,9 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
             let _ = app.frame_with(&irui_frontends::ui::FrameInput::default(), &mut r);
             self.extras
                 .install_a11y(_el, window, _proxy, app, "windowed");
+            // That frame ran only to build the accessibility tree while the
+            // window is hidden; forget it so the first visible frame paints.
+            app.resize(app.viewport);
         }
         let _ = app;
         self.renderer = Some(r);
@@ -85,6 +88,9 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
     }
     fn paste(&self) -> Option<String> {
         RunnerExtras::paste()
+    }
+    fn copy(&self, text: &str) {
+        RunnerExtras::copy(text);
     }
 }
 

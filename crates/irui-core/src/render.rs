@@ -317,6 +317,40 @@ pub fn translate_items(items: &[DisplayItem], dx: f32, dy: f32) -> Vec<DisplayIt
         .collect()
 }
 
+/// Multiply every coordinate, radius and font size in `items` by `scale`,
+/// writing the result to `out` (cleared first).
+///
+/// Hosts lay out in logical pixels and call this to draw at the window's
+/// physical resolution on HiDPI displays, so text is rasterized at its real
+/// pixel size instead of being stretched.
+pub fn scale_items_into(items: &[DisplayItem], scale: f32, out: &mut Vec<DisplayItem>) {
+    let sr = |r: &Rect| Rect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
+    out.clear();
+    out.extend(items.iter().map(|it| match it {
+        DisplayItem::Rect {
+            rect,
+            color,
+            radius,
+            border,
+        } => DisplayItem::Rect {
+            rect: sr(rect),
+            color: *color,
+            radius: radius * scale,
+            border: *border,
+        },
+        DisplayItem::Text(t) => DisplayItem::Text(TextItem {
+            origin: Point::new(t.origin.x * scale, t.origin.y * scale),
+            size: t.size * scale,
+            ..*t
+        }),
+        DisplayItem::Image { rect, path, radius } => DisplayItem::Image {
+            rect: sr(rect),
+            path: *path,
+            radius: radius * scale,
+        },
+    }));
+}
+
 /// Anything that can turn the batched scene into pixels: wgpu/metal/gl backend
 /// in production, `NullGpu` in tests, `CpuRenderer` without any GPU at all.
 pub trait GpuDevice {

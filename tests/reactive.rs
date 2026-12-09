@@ -44,10 +44,11 @@ struct RowsApp;
 impl Program for RowsApp {
     type Model = Rows;
     type Msg = RowMsg;
-    fn update(m: &mut Rows, msg: RowMsg) {
+    fn update(m: &mut Rows, msg: RowMsg) -> Task<Self::Msg> {
         let RowMsg::Clicked(i) = msg;
         m.clicks += 1;
         m.cells[i].update(|v| *v += 100);
+        Task::none()
     }
     fn view(m: &mut Rows, ui: &mut Ui<'_, RowMsg>) {
         ui.column(Style::default().gap(2.0), |ui| {
@@ -148,7 +149,9 @@ struct FormApp;
 impl Program for FormApp {
     type Model = Form;
     type Msg = ();
-    fn update(_: &mut Form, _: ()) {}
+    fn update(_: &mut Form, _: ()) -> Task<Self::Msg> {
+        Task::none()
+    }
     fn view(m: &mut Form, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().gap(4.0), |ui| {
             ui.text_editor(&mut m.other, "other", Style::default().width(200.0));
@@ -207,7 +210,9 @@ struct NestedApp;
 impl Program for NestedApp {
     type Model = Nested;
     type Msg = ();
-    fn update(_: &mut Nested, _: ()) {}
+    fn update(_: &mut Nested, _: ()) -> Task<Self::Msg> {
+        Task::none()
+    }
     fn view(m: &mut Nested, ui: &mut Ui<'_, ()>) {
         let m = &*m;
         ui.reactive(10, |ui| {
@@ -267,7 +272,9 @@ struct ToggleApp;
 impl Program for ToggleApp {
     type Model = Toggle;
     type Msg = ();
-    fn update(_: &mut Toggle, _: ()) {}
+    fn update(_: &mut Toggle, _: ()) -> Task<Self::Msg> {
+        Task::none()
+    }
     fn view(m: &mut Toggle, ui: &mut Ui<'_, ()>) {
         if m.show {
             let (b, bound) = (&m.builds, &m.bound);

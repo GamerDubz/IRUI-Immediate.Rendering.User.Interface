@@ -1,0 +1,347 @@
+//! Light and dark themes built from design tokens.
+//!
+//! A [`Theme`] is a flat set of named colors and metrics ("design tokens")
+//! that widgets read instead of hard-coded values. [`Theme::dark`] keeps the
+//! colors IRUI has always drawn with, except two that failed contrast checks
+//! (the accent and the input outline); [`Theme::light`] is its light
+//! counterpart. Both pass WCAG AA contrast for body text, muted text and
+//! text on the accent color (see the tests).
+//!
+//! [`Theme::resolve`] fills in the parts of a [`Style`] the caller left
+//! unset, so a style that sets its own colors always wins over the theme.
+//! The `Ui` in `irui-frontends` calls it for every widget it creates.
+//!
+//! ```
+//! use irui_core::theme::Theme;
+//! use irui_core::tree::Kind;
+//! use irui_core::geom::{Color, Style};
+//!
+//! let light = Theme::light();
+//! // An unstyled label takes the theme's text color...
+//! assert_eq!(light.resolve(Kind::Label, Style::default()).fg, light.text);
+//! // ...but a color the caller chose is kept.
+//! let red = Color::rgb(200, 0, 0);
+//! assert_eq!(light.resolve(Kind::Label, Style::default().fg(red)).fg, red);
+//! ```
+
+use crate::geom::{Color, Style};
+use crate::tree::Kind;
+
+/// Which family a [`Theme`] belongs to. Widgets use it for the few choices
+/// that a color token alone can't express, such as which way to shade hover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeMode {
+    /// Light text on dark surfaces.
+    #[default]
+    Dark,
+    /// Dark text on light surfaces.
+    Light,
+}
+
+/// Design tokens for colors, corner radii, spacing and type sizes.
+///
+/// Every field is public so an app can start from [`Theme::dark`] or
+/// [`Theme::light`] and change only its brand color:
+///
+/// ```
+/// use irui_core::theme::Theme;
+/// use irui_core::geom::Color;
+/// let brand = Theme { accent: Color::rgb(0x7c, 0x3a, 0xed), ..Theme::light() };
+/// assert_eq!(brand.background, Theme::light().background);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Theme {
+    /// Light or dark family.
+    pub mode: ThemeMode,
+    /// Window background, behind everything.
+    pub background: Color,
+    /// Panels, windows and cards that sit on the background.
+    pub surface: Color,
+    /// Popups, menus and tooltips that float above surfaces.
+    pub surface_raised: Color,
+    /// Text fields and other inputs.
+    pub field: Color,
+    /// Unchecked checkbox and radio fill.
+    pub control: Color,
+    /// Hairlines, separators and panel outlines.
+    pub border: Color,
+    /// Input outlines and other borders that must be seen at a glance.
+    pub border_strong: Color,
+    /// Body text.
+    pub text: Color,
+    /// Secondary text: placeholders, hints and captions.
+    pub text_muted: Color,
+    /// Primary action color: buttons, selection, slider fill.
+    pub accent: Color,
+    /// Text and icons drawn on top of `accent`.
+    pub on_accent: Color,
+    /// Unfilled part of sliders, progress bars and switches.
+    pub track: Color,
+    /// Keyboard focus outline.
+    pub focus: Color,
+    /// Color that disabled widgets fade toward.
+    pub disabled: Color,
+    /// Destructive actions and errors. Usable as a button fill: `on_accent`
+    /// text on it passes WCAG AA.
+    pub danger: Color,
+    /// Success states.
+    pub success: Color,
+    /// Warnings.
+    pub warning: Color,
+    /// Dimming layer behind modal dialogs.
+    pub scrim: Color,
+    /// Small corner radius: checkboxes, tags.
+    pub radius_sm: f32,
+    /// Default corner radius: buttons, inputs.
+    pub radius_md: f32,
+    /// Large corner radius: windows, cards, popups.
+    pub radius_lg: f32,
+    /// Tight gap between related items.
+    pub space_sm: f32,
+    /// Default gap and padding.
+    pub space_md: f32,
+    /// Gap between groups.
+    pub space_lg: f32,
+    /// Captions and tooltips.
+    pub font_size_sm: f32,
+    /// Body text.
+    pub font_size: f32,
+    /// Window and section titles.
+    pub font_size_lg: f32,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self::dark()
+    }
+}
+
+const fn hex(h: u32) -> Color {
+    Color::rgb((h >> 16) as u8, (h >> 8) as u8, h as u8)
+}
+
+impl Theme {
+    /// The dark theme, and the default. Its colors match what IRUI drew
+    /// before themes existed, apart from a darker accent and a brighter
+    /// input outline that now pass WCAG AA.
+    pub const fn dark() -> Self {
+        Self {
+            mode: ThemeMode::Dark,
+            background: hex(0x14141a),
+            surface: hex(0x1e1e28),
+            surface_raised: hex(0x2a2a36),
+            field: hex(0x1b1b22),
+            control: hex(0x2a2a33),
+            border: hex(0x3c3c48),
+            // Was 0x55555f, which is only 2.3:1 against the field (WCAG
+            // 1.4.11 asks for 3:1).
+            border_strong: hex(0x6b6b76),
+            text: hex(0xe6e6eb),
+            text_muted: hex(0x8a8a95),
+            // Was 0x2e8bff, which gives white button text only 3.4:1.
+            accent: hex(0x1f6feb),
+            on_accent: Color::WHITE,
+            track: hex(0x3c3c48),
+            focus: hex(0xffe080),
+            disabled: hex(0x4a4a4a),
+            danger: hex(0xdc3545),
+            success: hex(0x4cc38a),
+            warning: hex(0xf5b94a),
+            scrim: Color::rgba(0, 0, 0, 140),
+            radius_sm: 4.0,
+            radius_md: 6.0,
+            radius_lg: 8.0,
+            space_sm: 4.0,
+            space_md: 8.0,
+            space_lg: 16.0,
+            font_size_sm: 12.0,
+            font_size: 14.0,
+            font_size_lg: 16.0,
+        }
+    }
+
+    /// The light theme: the same tokens tuned for dark text on light
+    /// surfaces.
+    pub const fn light() -> Self {
+        Self {
+            mode: ThemeMode::Light,
+            background: hex(0xf4f5f7),
+            surface: hex(0xffffff),
+            surface_raised: hex(0xffffff),
+            field: hex(0xffffff),
+            control: hex(0xffffff),
+            border: hex(0xd9dce1),
+            border_strong: hex(0x868d98),
+            text: hex(0x1d2026),
+            text_muted: hex(0x5c636e),
+            accent: hex(0x1f6feb),
+            on_accent: Color::WHITE,
+            track: hex(0xd0d4da),
+            focus: hex(0xb35f00),
+            disabled: hex(0xc8ccd2),
+            danger: hex(0xc62828),
+            success: hex(0x1b7f4c),
+            warning: hex(0x9a5b00),
+            scrim: Color::rgba(15, 18, 24, 110),
+            ..Self::dark()
+        }
+    }
+
+    /// The theme for `mode`.
+    pub const fn for_mode(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Dark => Self::dark(),
+            ThemeMode::Light => Self::light(),
+        }
+    }
+
+    /// True for [`ThemeMode::Dark`].
+    pub fn is_dark(&self) -> bool {
+        self.mode == ThemeMode::Dark
+    }
+
+    /// The same theme in the other mode, keeping a custom accent.
+    /// Handy for a light/dark toggle.
+    pub fn toggled(&self) -> Self {
+        let mode = match self.mode {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        };
+        let mut next = Self::for_mode(mode);
+        if self.accent != Self::for_mode(self.mode).accent {
+            next.accent = self.accent;
+        }
+        next
+    }
+
+    /// Hover shade of `c`: lighter on dark themes, darker on light ones.
+    pub fn hover(&self, c: Color) -> Color {
+        match self.mode {
+            ThemeMode::Dark => c.lerp(Color::WHITE, 0.18),
+            ThemeMode::Light => c.lerp(Color::BLACK, 0.12),
+        }
+    }
+
+    /// Faded version of `c` for a disabled widget.
+    pub fn disabled_fill(&self, c: Color) -> Color {
+        c.lerp(self.disabled, 0.85)
+    }
+
+    /// Fill in what `style` leaves unset for a widget of `kind`.
+    ///
+    /// Only "unset" values change: `bg`/`border` that are `None`, and an
+    /// `fg` still equal to [`Style::DEFAULT_FG`]. Layout fields are never
+    /// touched. Sliders and progress bars read `border` as their track
+    /// color.
+    pub fn resolve(&self, kind: Kind, mut s: Style) -> Style {
+        let default_fg = s.fg == Style::DEFAULT_FG;
+        match kind {
+            Kind::Button => {
+                s.bg.get_or_insert(self.accent);
+                if default_fg {
+                    s.fg = self.on_accent;
+                }
+            }
+            Kind::TextInput => {
+                s.bg.get_or_insert(self.field);
+                s.border.get_or_insert(self.border_strong);
+            }
+            Kind::Checkbox => {
+                s.bg.get_or_insert(self.control);
+            }
+            Kind::Slider | Kind::Progress => {
+                s.bg.get_or_insert(self.accent);
+                s.border.get_or_insert(self.track);
+            }
+            Kind::Container | Kind::Label | Kind::Image | Kind::Custom => {}
+        }
+        if default_fg && kind != Kind::Button {
+            s.fg = self.text;
+        }
+        s
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    fn luminance(c: Color) -> f32 {
+        let ch = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (la, lb) = (luminance(a), luminance(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn both_themes_meet_wcag_aa_for_text() {
+        for t in [Theme::dark(), Theme::light()] {
+            for (fg, bg, what) in [
+                (t.text, t.background, "text on background"),
+                (t.text, t.surface, "text on surface"),
+                (t.text, t.surface_raised, "text on raised surface"),
+                (t.text, t.field, "text in a field"),
+                (t.text_muted, t.surface, "muted text on surface"),
+                (t.text_muted, t.field, "placeholder in a field"),
+                (t.on_accent, t.accent, "text on accent"),
+                (t.on_accent, t.danger, "text on danger"),
+            ] {
+                let r = contrast(fg, bg);
+                assert!(r >= 4.5, "{:?} {what}: {r:.2}", t.mode);
+            }
+            // Non-text UI parts (WCAG 1.4.11) need 3:1.
+            for (fg, bg, what) in [
+                (t.accent, t.background, "accent on background"),
+                (t.border_strong, t.field, "input outline"),
+                (t.focus, t.background, "focus ring"),
+            ] {
+                let r = contrast(fg, bg);
+                assert!(r >= 3.0, "{:?} {what}: {r:.2}", t.mode);
+            }
+        }
+    }
+
+    #[test]
+    fn dark_matches_legacy_colors() {
+        let t = Theme::dark();
+        assert_eq!(t.text, Style::DEFAULT_FG);
+        assert_eq!(t.background, Color::from_hex(0x14141a));
+    }
+
+    #[test]
+    fn resolve_keeps_caller_choices() {
+        let t = Theme::light();
+        let red = Color::rgb(255, 0, 0);
+        let s = t.resolve(Kind::Button, Style::default().bg(red).fg(red));
+        assert_eq!((s.bg, s.fg), (Some(red), red));
+        let s = t.resolve(Kind::Button, Style::default());
+        assert_eq!((s.bg, s.fg), (Some(t.accent), t.on_accent));
+        let s = t.resolve(Kind::TextInput, Style::default());
+        assert_eq!((s.bg, s.border), (Some(t.field), Some(t.border_strong)));
+        let s = t.resolve(Kind::Slider, Style::default());
+        assert_eq!((s.bg, s.border), (Some(t.accent), Some(t.track)));
+        assert_eq!(t.resolve(Kind::Container, Style::default()).bg, None);
+    }
+
+    #[test]
+    fn toggled_flips_mode_and_keeps_custom_accent() {
+        let purple = Color::rgb(0x7c, 0x3a, 0xed);
+        let t = Theme {
+            accent: purple,
+            ..Theme::dark()
+        }
+        .toggled();
+        assert_eq!((t.mode, t.accent), (ThemeMode::Light, purple));
+        assert_eq!(Theme::light().toggled(), Theme::dark());
+    }
+}

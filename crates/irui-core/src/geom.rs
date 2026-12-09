@@ -369,7 +369,7 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             bg: None,
-            fg: Color::from_hex(0xe6e6eb),
+            fg: Self::DEFAULT_FG,
             border: None,
             padding: Edges::ZERO,
             margin: Edges::ZERO,
@@ -394,6 +394,10 @@ macro_rules! style_set {
 }
 
 impl Style {
+    /// The `fg` of [`Style::default`]. A theme treats this value as "not
+    /// set" and replaces it with its own text color; any other color is kept.
+    pub const DEFAULT_FG: Color = Color::rgb(0xe6, 0xe6, 0xeb);
+
     style_set! {
         /// Sets the background fill.
         bg(v: Color) => bg = Some(v);

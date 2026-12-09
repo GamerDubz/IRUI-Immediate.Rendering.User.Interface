@@ -1,26 +1,60 @@
-//! Win32 native host (feature `windows`, Windows targets only):
-//! maps arena snapshots onto live HWND controls — changed
-//! properties only (the projector diffs; this host just applies).
-//! Offer Tab messages to [`Win32Host::handle_tab`] before normal dispatch.
-//! After dispatch, hosts can drain button and checkbox activations for
-//! `FrameInput::access_click`, send text edits, slider values, and menu
-//! commands to their app model, and mirror [`Win32Host::focused_node`]
-//! into app focus.
+//! Win32 native host (feature `windows`, Windows targets only).
+//!
+//! [`Win32Host`] projects an IRUI tree onto real Win32 controls (BUTTON,
+//! EDIT, trackbar, progress bar, STATIC), so the app gets the platform's
+//! look, keyboard handling and UI Automation accessibility for free.
+//! [`run`] and [`Win32App`] add the message loop: native control events
+//! become [`FrameInput`]s, the window is per-monitor DPI aware (v2), and the
+//! thread sleeps in `MsgWaitForMultipleObjectsEx` until input, a wakeup or
+//! the app's next deadline.
+//!
+//! ```no_run
+//! use irui_backend_os::windows_host;
+//! use irui_core::core::Size;
+//! use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg};
+//! use irui_frontends::ui::Ui;
+//!
+//! struct Counter(i32);
+//! impl ImmediateApp for Counter {
+//!     fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+//!         ui.label(&format!("Clicked {} times", self.0));
+//!         if ui.button("Click me") {
+//!             self.0 += 1;
+//!         }
+//!     }
+//! }
+//! windows_host::run::<Immediate<Counter>>(Counter(0), "Counter", Size::new(320.0, 160.0))
+//!     .unwrap();
+//! ```
 
-use crate::{relative_rect, validate_menu, ControlEvents, HostError, NativeHost};
-use irui_core::core::{FastMap, NodeId};
+use crate::{
+    relative_rect, validate_menu, ControlEvents, HostError, NativeHost, Projector, MAX_PENDING,
+};
+use irui_core::core::{Color, FastMap, NodeId, Size};
 use irui_core::tree::{Kind, NodeSnapshot};
+use irui_frontends::ui::{AccessValue, App, FrameInput, Program, PLACEHOLDER_FG};
 use std::cell::RefCell;
+use std::time::Instant;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{GetLastError, SetLastError, HWND, LPARAM, WIN32_ERROR, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, SetLastError, HWND, LPARAM, LRESULT, RECT, WIN32_ERROR, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject, HFONT, HGDIOBJ};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    SystemParametersInfoForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, GetAncestor, GetMenu, GetWindowTextLengthW, GetWindowTextW, IsChild,
-    IsDialogMessageW, MoveWindow, RegisterClassW, SendMessageW, SetMenu, SetWindowTextW,
-    ShowWindow, BN_CLICKED, EN_CHANGE, GA_ROOT, HMENU, MF_POPUP, MF_STRING, MSG, SW_SHOW,
-    WINDOW_STYLE, WM_COMMAND, WM_KEYDOWN, WNDCLASSW, WS_CHILD, WS_EX_CONTROLPARENT,
-    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    DestroyWindow, DispatchMessageW, GetAncestor, GetClientRect, GetMenu, GetWindowTextLengthW,
+    GetWindowTextW, IsChild, IsDialogMessageW, MoveWindow, MsgWaitForMultipleObjectsEx,
+    PeekMessageW, PostMessageW, RegisterClassW, SendMessageW, SetMenu, SetWindowPos,
+    SetWindowTextW, ShowWindow, TranslateMessage, BN_CLICKED, EN_CHANGE, GA_ROOT, HMENU, MF_POPUP,
+    MF_STRING, MSG, MWMO_INPUTAVAILABLE, NONCLIENTMETRICSW, PM_REMOVE, QS_ALLINPUT,
+    SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WINDOW_STYLE,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_KEYDOWN, WM_QUIT, WM_SETFONT, WM_SIZE,
+    WNDCLASSW, WS_CHILD, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 const CLASS_NAME: &str = "IRUIProjectorWindow";
@@ -33,6 +67,9 @@ const PBM_SETPOS: u32 = 0x0402;
 const BM_SETCHECK: u32 = 0x00F1;
 const WM_HSCROLL: u32 = 0x0114;
 const VK_TAB: usize = 0x09;
+/// Posted to a root window to wake its message loop (see [`Win32App`]).
+const WM_IRUI_WAKE: u32 = WM_APP + 0x1D1;
+const USER_DEFAULT_DPI: u32 = 96;
 
 struct UnattachedMenu(HMENU);
 impl Drop for UnattachedMenu {
@@ -72,6 +109,37 @@ fn read_edit(hwnd: HWND) -> Option<String> {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum ControlInput {
+    Click(NodeId),
+    Edit(NodeId, String),
+    Slider(NodeId, f64),
+}
+
+impl ControlInput {
+    pub(super) fn id(&self) -> NodeId {
+        match self {
+            Self::Click(id) | Self::Edit(id, _) | Self::Slider(id, _) => *id,
+        }
+    }
+
+    fn queue(self, input: &mut ControlEvents) {
+        let queue = &mut input.win32_input;
+        // Coalesce consecutive values only. A click in between can observe either value.
+        if !matches!(self, Self::Click(_))
+            && queue.back().is_some_and(|event| {
+                event.id() == self.id()
+                    && core::mem::discriminant(event) == core::mem::discriminant(&self)
+            })
+        {
+            queue.pop_back();
+        }
+        if queue.len() < MAX_PENDING {
+            queue.push_back(self);
+        }
+    }
+}
+
 fn register_class_once() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     // SAFETY: runs once; `class` is NUL-terminated and outlives RegisterClassW.
@@ -96,29 +164,67 @@ unsafe extern "system" fn def_wndproc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> windows::Win32::Foundation::LRESULT {
+) -> LRESULT {
     let code = (wparam.0 >> 16) as u16 as u32;
     let route = |root: usize, f: &dyn Fn(&mut ControlEvents)| {
-        INPUT.with(|m| {
-            if let Some(i) = m.borrow_mut().get_mut(&root) {
-                f(i);
-            }
-        });
+        INPUT.with(|m| m.borrow_mut().get_mut(&root).map(f).is_some())
     };
+    let me = hwnd.0 as usize;
+    match msg {
+        // Keep the window alive until the host drops; the loop sees the flag.
+        WM_CLOSE if route(me, &|i| i.close_requested = true) => return LRESULT(0),
+        WM_IRUI_WAKE if route(me, &|i| i.woke = true) => return LRESULT(0),
+        WM_SIZE => {
+            route(me, &|i| i.resized = true);
+        }
+        WM_DPICHANGED if lparam.0 != 0 && route(me, &|i| i.resized = true) => {
+            // Move to the rectangle Windows suggests for the new DPI.
+            let r = *(lparam.0 as *const RECT);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            return LRESULT(0);
+        }
+        _ => {}
+    }
     if msg == WM_COMMAND && code == 0 && lparam.0 == 0 {
         route(hwnd.0 as usize, &|i| i.push_menu_id(wparam.0 as u16));
     } else if msg == WM_COMMAND && matches!(code, BN_CLICKED | EN_CHANGE) && lparam.0 != 0 {
         let child = lparam.0 as usize;
-        route(GetAncestor(hwnd, GA_ROOT).0 as usize, &|i| {
-            if code == BN_CLICKED {
-                i.click(child)
-            } else {
-                i.text_edited(child)
+        let root = GetAncestor(hwnd, GA_ROOT).0 as usize;
+        if code == BN_CLICKED {
+            route(root, &|i| {
+                if let Some(&id) = i.buttons.get(&child) {
+                    ControlInput::Click(id).queue(i);
+                }
+            });
+        } else {
+            // GetWindowText sends a message. Read before borrowing INPUT.
+            let text = read_edit(HWND(lparam.0 as *mut core::ffi::c_void));
+            if let Some(text) = text {
+                INPUT.with(|m| {
+                    if let Some(input) = m.borrow_mut().get_mut(&root) {
+                        if let Some(edit) = input.edits.get(&child).filter(|e| e.bound) {
+                            ControlInput::Edit(edit.id, text).queue(input);
+                        }
+                    }
+                });
             }
-        });
+        }
     } else if msg == WM_HSCROLL && lparam.0 != 0 {
+        let child = lparam.0 as usize;
+        let hwnd = HWND(lparam.0 as *mut core::ffi::c_void);
+        let value = send(hwnd, TBM_GETPOS, 0, 0).clamp(0, 100) as f64 / 100.0;
         route(GetAncestor(hwnd, GA_ROOT).0 as usize, &|i| {
-            i.slider_moved(lparam.0 as usize)
+            if let Some(&id) = i.sliders.get(&child) {
+                ControlInput::Slider(id, value).queue(i);
+            }
         });
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -141,6 +247,10 @@ pub struct Win32Host {
     root: HWND,
     map: FastMap<NodeId, HWND>,
     origins: FastMap<NodeId, (f32, f32)>,
+    /// Physical pixels per logical pixel; node rects are scaled by it.
+    scale: f32,
+    /// The system message font at the window's DPI, set on every control.
+    font: Option<HFONT>,
 }
 
 impl Win32Host {
@@ -177,7 +287,117 @@ impl Win32Host {
             root,
             map: FastMap::default(),
             origins: FastMap::default(),
+            scale: 1.0,
+            font: None,
         })
+    }
+
+    /// The top-level window.
+    pub fn root(&self) -> HWND {
+        self.root
+    }
+
+    /// Physical pixels per logical pixel (`dpi / 96`).
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Follow the window's DPI: scale node rects by `dpi / 96` and switch
+    /// every control to the system message font at that DPI. Re-project the
+    /// tree afterwards (for example by resizing the app) to move controls.
+    pub fn set_dpi(&mut self, dpi: u32) {
+        let dpi = if dpi == 0 { USER_DEFAULT_DPI } else { dpi };
+        self.scale = dpi as f32 / USER_DEFAULT_DPI as f32;
+        let mut m = NONCLIENTMETRICSW {
+            cbSize: core::mem::size_of::<NONCLIENTMETRICSW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `m` is a correctly sized NONCLIENTMETRICSW that outlives the call.
+        let font = unsafe {
+            SystemParametersInfoForDpi(
+                SPI_GETNONCLIENTMETRICS.0,
+                m.cbSize,
+                Some(&mut m as *mut _ as *mut core::ffi::c_void),
+                0,
+                dpi,
+            )
+        }
+        .ok()
+        // SAFETY: lfMessageFont was filled in by SystemParametersInfoForDpi.
+        .map(|_| unsafe { CreateFontIndirectW(&m.lfMessageFont) })
+        .filter(|f| !f.is_invalid());
+        let old = core::mem::replace(&mut self.font, font);
+        for &h in self.map.values() {
+            self.apply_font(h);
+        }
+        if let Some(f) = old {
+            // SAFETY: no control uses the old font any more; the host owns it.
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(f.0));
+            }
+        }
+    }
+
+    fn apply_font(&self, hwnd: HWND) {
+        if let Some(f) = self.font {
+            // SAFETY: `hwnd` is a live child; WM_SETFONT takes the HFONT by value.
+            unsafe { send(hwnd, WM_SETFONT, f.0 as usize, 1) };
+        }
+    }
+
+    /// The client area in physical pixels.
+    pub fn client_size(&self) -> (u32, u32) {
+        let mut r = RECT::default();
+        // SAFETY: the host owns `root`; `r` outlives the call.
+        let _ = unsafe { GetClientRect(self.root, &mut r) };
+        (
+            (r.right - r.left).max(0) as u32,
+            (r.bottom - r.top).max(0) as u32,
+        )
+    }
+
+    /// Resize the window so its client area is `size` logical pixels.
+    pub fn set_client_size(&mut self, size: Size) {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: (size.w * self.scale).round() as i32,
+            bottom: (size.h * self.scale).round() as i32,
+        };
+        // SAFETY: the host owns `root`; `r` outlives both calls.
+        unsafe {
+            let menu = !GetMenu(self.root).is_invalid();
+            // Windows sizes the non-client area at the window's actual DPI.
+            let dpi = GetDpiForWindow(self.root);
+            let _ = AdjustWindowRectExForDpi(
+                &mut r,
+                WS_OVERLAPPEDWINDOW,
+                menu,
+                Default::default(),
+                dpi,
+            );
+            let _ = SetWindowPos(
+                self.root,
+                None,
+                0,
+                0,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    fn physical_rect(&self, node: &NodeSnapshot) -> [i32; 4] {
+        let r = relative_rect(&self.origins, node);
+        let s = self.scale;
+        let (x, y) = ((r.x * s).round(), (r.y * s).round());
+        [
+            x as i32,
+            y as i32,
+            ((r.right() * s).round() - x).max(0.0) as i32,
+            ((r.bottom() * s).round() - y).max(0.0) as i32,
+        ]
     }
 
     /// The native control projected for `id`, if any.
@@ -188,7 +408,10 @@ impl Win32Host {
     /// checkbox) after dispatching messages. Feed the ID into `access_click`.
     /// The queue keeps the first 64 pending clicks when full.
     pub fn next_button_click(&mut self) -> Option<NodeId> {
-        self.with_input(|i| i.next_click())
+        match self.take_control_input(|event| matches!(event, ControlInput::Click(_)))? {
+            ControlInput::Click(id) => Some(id),
+            _ => unreachable!("filtered for clicks"),
+        }
     }
     /// Take the oldest menu command after message dispatch. Only this host's
     /// registered native menu IDs are returned. The queue keeps the first 64
@@ -301,30 +524,28 @@ impl Win32Host {
 
     /// Drain the latest native value for one changed bound EDIT control.
     /// Forward the value to the app model by node ID before syncing it back.
-    /// Changes coalesce per control until drained after Win32 dispatch.
-    /// Drain after each message if ordering relative to button clicks matters.
-    /// Win32 owns the caret and selection; this is not an IME event stream.
+    /// Consecutive edits to the same control coalesce. Win32 owns its caret and selection.
     pub fn next_text_edit(&mut self) -> Option<(NodeId, String)> {
-        loop {
-            let id = self.with_input(|i| i.next_edit())?;
-            if let Some(t) = self.hwnd_of(id).and_then(read_edit) {
-                return Some((id, t));
-            }
+        match self.take_control_input(|event| matches!(event, ControlInput::Edit(..)))? {
+            ControlInput::Edit(id, text) => Some((id, text)),
+            _ => unreachable!("filtered for edits"),
         }
     }
 
-    /// Drain the latest native value (0..1) for one changed trackbar.
-    /// Forward the value to the app model by node ID before syncing it back.
-    /// Changes coalesce per control until drained after Win32 dispatch,
-    /// like [`Win32Host::next_text_edit`].
+    /// Drain the next native value (0..1) of a changed trackbar.
+    /// Consecutive changes to the same control coalesce.
     pub fn next_slider_value(&mut self) -> Option<(NodeId, f64)> {
-        let id = self.with_input(|i| i.next_slider())?;
-        let hwnd = self.hwnd_of(id)?;
-        // SAFETY: `hwnd` is owned by this host; TBM_GETPOS takes no pointers.
-        Some((
-            id,
-            unsafe { send(hwnd, TBM_GETPOS, 0, 0) }.clamp(0, 100) as f64 / 100.0,
-        ))
+        match self.take_control_input(|event| matches!(event, ControlInput::Slider(..)))? {
+            ControlInput::Slider(id, value) => Some((id, value)),
+            _ => unreachable!("filtered for sliders"),
+        }
+    }
+
+    fn take_control_input(&self, matches: impl Fn(&ControlInput) -> bool) -> Option<ControlInput> {
+        self.with_input(|input| {
+            let index = input.win32_input.iter().position(&matches)?;
+            input.win32_input.remove(index)
+        })
     }
 
     fn with_input<T>(&self, f: impl FnOnce(&mut ControlEvents) -> Option<T>) -> Option<T> {
@@ -332,25 +553,18 @@ impl Win32Host {
     }
 
     fn apply_state(&self, hwnd: HWND, node: &NodeSnapshot) {
-        let r = relative_rect(&self.origins, node);
+        let [x, y, w, h] = self.physical_rect(node);
         let bound = node.kind == Kind::TextInput
             && self.with_input(|i| Some(i.is_bound_edit(hwnd.0 as usize))) == Some(true);
         // SAFETY: `hwnd` is a projected child; UTF-16 buffers outlive calls; messages pass integers.
         unsafe {
-            let _ = MoveWindow(
-                hwnd,
-                r.x as i32,
-                r.y as i32,
-                r.w.max(0.0) as i32,
-                r.h.max(0.0) as i32,
-                true,
-            );
+            let _ = MoveWindow(hwnd, x, y, w, h, true);
             if matches!(
                 node.kind,
                 Kind::Label | Kind::Button | Kind::Checkbox | Kind::TextInput
             ) && !bound
             {
-                let text = wide(&node.text);
+                let text = wide(text_value(node));
                 let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
             }
             match node.kind {
@@ -392,7 +606,7 @@ impl NativeHost for Win32Host {
             .and_then(|p| self.map.get(&p).copied())
             .unwrap_or(self.root);
         let (class_name, extra) = kind_class(node.kind);
-        let (class, text) = (wide(class_name), wide(&node.text));
+        let (class, text) = (wide(class_name), wide(text_value(node)));
         let mut style = WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | extra);
         if matches!(
             node.kind,
@@ -405,7 +619,7 @@ impl NativeHost for Win32Host {
         } else {
             Default::default()
         };
-        let r = relative_rect(&self.origins, node);
+        let [x, y, w, h] = self.physical_rect(node);
         // SAFETY: NUL-terminated UTF-16 buffers outlive CreateWindowExW; `parent` is live.
         let hwnd = unsafe {
             CreateWindowExW(
@@ -413,10 +627,10 @@ impl NativeHost for Win32Host {
                 PCWSTR(class.as_ptr()),
                 PCWSTR(text.as_ptr()),
                 style,
-                r.x as i32,
-                r.y as i32,
-                r.w.max(0.0) as i32,
-                r.h.max(0.0) as i32,
+                x,
+                y,
+                w,
+                h,
                 Some(parent),
                 None,
                 None,
@@ -426,6 +640,7 @@ impl NativeHost for Win32Host {
         match hwnd {
             Ok(h) => {
                 self.map.insert(node.id, h);
+                self.apply_font(h);
                 self.with_input(|i| {
                     i.register(h.0 as usize, node.kind, node.id);
                     Some(())
@@ -454,11 +669,220 @@ impl NativeHost for Win32Host {
 impl Drop for Win32Host {
     fn drop(&mut self) {
         INPUT.with(|m| m.borrow_mut().remove(&(self.root.0 as usize)));
-        // SAFETY: host owns `root` and removed its input state above.
+        // SAFETY: host owns `root` and removed its input state above; the
+        // font is deleted after the controls using it are destroyed.
         unsafe {
             let _ = DestroyWindow(self.root);
+            if let Some(f) = self.font.take() {
+                let _ = DeleteObject(HGDIOBJ(f.0));
+            }
         }
     }
+}
+
+/// The text a control should show: an empty text field's placeholder (drawn
+/// in [`PLACEHOLDER_FG`]) is not a value, so a native EDIT shows nothing.
+fn text_value(node: &NodeSnapshot) -> &str {
+    if node.kind == Kind::TextInput && node.style.fg == Color::from_hex(PLACEHOLDER_FG) {
+        ""
+    } else {
+        &node.text
+    }
+}
+
+/// Opt the process into per-monitor DPI awareness (v2) once, so windows get
+/// `WM_DPICHANGED` and real pixel sizes instead of bitmap-stretched output.
+/// Has no effect if the process already chose a mode (for example in its
+/// manifest).
+pub fn enable_dpi_awareness() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: takes a constant awareness context and no pointers.
+    ONCE.call_once(|| unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    });
+}
+
+/// An IRUI [`App`] running in a native Win32 window: the [`Projector`]
+/// mirrors each frame onto Win32 controls and the message loop turns control
+/// events back into frames.
+///
+/// Native controls report clicks (buttons, checkboxes), text edits and
+/// slider moves. Custom widgets and drawn-only styling have no native
+/// counterpart and are not shown; use the `window` runner (`irui::run`) for
+/// pixel-exact rendering.
+pub struct Win32App<P: Program> {
+    /// The running app; its model and stats are public.
+    pub app: App<P>,
+    projector: Projector<Win32Host>,
+}
+
+impl<P: Program> Win32App<P> {
+    /// Open a window titled `title` whose client area is `size` logical
+    /// pixels, run the first frame and project it.
+    pub fn new(model: P::Model, title: &str, size: Size) -> Result<Self, HostError> {
+        enable_dpi_awareness();
+        let mut host = Win32Host::new(title, size.w as u32, size.h as u32)?;
+        // SAFETY: the host owns `root`.
+        host.set_dpi(unsafe { GetDpiForWindow(host.root) });
+        host.set_client_size(size);
+        let root = host.root.0 as isize;
+        let wake = move || {
+            // SAFETY: PostMessageW only queues integers; a destroyed window
+            // makes it fail harmlessly.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(root as *mut core::ffi::c_void)),
+                    WM_IRUI_WAKE,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        };
+        irui_core::core::register_wakeup(wake);
+        let mut me = Self {
+            app: App::new(model, size),
+            projector: Projector::new(host, (size.w, size.h)),
+        };
+        me.app.set_waker(wake);
+        me.sync_size();
+        me.app.frame(&FrameInput::default());
+        me.project();
+        me.projector.host().with_input(|i| {
+            i.resized = false;
+            Some(())
+        });
+        Ok(me)
+    }
+
+    /// The projected native host.
+    pub fn host(&mut self) -> &mut Win32Host {
+        self.projector.host()
+    }
+
+    /// Run until the window is closed.
+    pub fn run(mut self) -> Result<(), HostError> {
+        while self.pump(true) {}
+        Ok(())
+    }
+
+    /// Handle pending window messages and run the frames they call for.
+    /// With `wait`, first sleep until a message arrives or the app's next
+    /// deadline ([`App::wake_deadline`]) passes. Returns `false` once the
+    /// window has been closed.
+    pub fn pump(&mut self, wait: bool) -> bool {
+        if wait {
+            let timeout = match self.app.wake_deadline() {
+                None => u32::MAX, // INFINITE
+                Some(t) => t
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(u32::MAX as u128 - 1) as u32,
+            };
+            if timeout > 0 {
+                // SAFETY: waits on the thread's message queue only.
+                unsafe {
+                    MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+            }
+        }
+        let mut msg = MSG::default();
+        // SAFETY: `msg` outlives each call; messages are for this thread.
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_QUIT {
+                return false;
+            }
+            if !self.projector.host().handle_tab(&msg) {
+                // SAFETY: `msg` was filled in by PeekMessageW.
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        let host = self.projector.host();
+        let (closed, resized, woke) = host
+            .with_input(|i| {
+                Some((
+                    i.close_requested,
+                    core::mem::take(&mut i.resized),
+                    core::mem::take(&mut i.woke),
+                ))
+            })
+            .unwrap_or((true, false, false));
+        if closed {
+            return false;
+        }
+        let inputs = host
+            .with_input(|input| Some(core::mem::take(&mut input.win32_input)))
+            .unwrap_or_default();
+        if resized {
+            self.sync_size();
+        }
+        let due = self
+            .app
+            .wake_deadline()
+            .is_some_and(|t| t <= Instant::now());
+        let mut painted = resized;
+        if inputs.is_empty() && (resized || woke || due) {
+            painted |= !self.app.frame(&FrameInput::default()).skipped;
+        }
+        for event in inputs {
+            let mut input = FrameInput::default();
+            match event {
+                ControlInput::Click(id) => input.access_click = Some(id),
+                ControlInput::Edit(id, text) => {
+                    input.access_value = Some((id, AccessValue::Text(text)))
+                }
+                ControlInput::Slider(id, value) => {
+                    input.access_value = Some((id, AccessValue::Number(value)))
+                }
+            }
+            painted |= !self.app.frame(&input).skipped;
+        }
+        if painted {
+            self.project();
+        }
+        true
+    }
+
+    /// Match the app's logical viewport and the host's scale to the window.
+    fn sync_size(&mut self) {
+        let host = self.projector.host();
+        // SAFETY: the host owns `root`.
+        let dpi = unsafe { GetDpiForWindow(host.root) };
+        if (dpi as f32 / USER_DEFAULT_DPI as f32 - host.scale).abs() > f32::EPSILON {
+            host.set_dpi(dpi);
+        }
+        let (s, (w, h)) = (host.scale, host.client_size());
+        if w > 0 && h > 0 {
+            let logical = Size::new(w as f32 / s, h as f32 / s);
+            if logical != self.app.viewport {
+                self.app.resize(logical);
+            }
+        }
+    }
+
+    fn project(&mut self) {
+        let snap = self.app.arena_snapshot();
+        self.projector.apply_snapshot(&snap);
+        // The native value may have changed and then been restored by a later
+        // action in the same pump. Compare against the control itself.
+        for n in snap.iter().filter(|n| n.kind == Kind::TextInput) {
+            if let Err(error) = self
+                .projector
+                .host()
+                .set_text_input_value(n.id, text_value(n))
+            {
+                eprintln!("Win32 could not synchronize text input {}: {error}", n.id);
+            }
+        }
+    }
+}
+
+/// Run `P` in a native Win32 window until it is closed. `size` is the
+/// client area in logical pixels; the window follows the monitor's DPI.
+pub fn run<P: Program>(model: P::Model, title: &str, size: Size) -> Result<(), HostError> {
+    Win32App::<P>::new(model, title, size)?.run()
 }
 
 #[cfg(test)]
@@ -466,12 +890,13 @@ mod tests {
     use super::*;
     use crate::{test_snap as s, Projector, MAX_PENDING};
     use irui_core::core::{Size, Style};
+    use irui_frontends::effect::Task;
     use irui_frontends::ui::{FrameInput, Program, TestHarness, Ui};
-    use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL};
     use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMenuItemCount, GetMenuItemID, GetSubMenu, GetWindowRect, BM_CLICK, BM_GETCHECK, WM_CHAR,
+        GetMenuItemCount, GetMenuItemID, GetSubMenu, GetWindowRect, IsWindow, BM_CLICK,
+        BM_GETCHECK, WM_CHAR, WM_GETFONT,
     };
 
     #[test]
@@ -480,7 +905,9 @@ mod tests {
         impl Program for BoolForm {
             type Model = bool;
             type Msg = ();
-            fn update(_: &mut bool, _: ()) {}
+            fn update(_: &mut bool, _: ()) -> Task<Self::Msg> {
+                Task::none()
+            }
             fn view(c: &mut bool, ui: &mut Ui<'_, ()>) {
                 ui.checkbox("Remember", c);
             }
@@ -512,8 +939,9 @@ mod tests {
         impl Program for StrForm {
             type Model = String;
             type Msg = String;
-            fn update(m: &mut String, v: String) {
+            fn update(m: &mut String, v: String) -> Task<Self::Msg> {
                 *m = v;
+                Task::none()
             }
             fn view(m: &mut String, ui: &mut Ui<'_, String>) {
                 ui.text_input(m, "Placeholder", Style::default());
@@ -530,7 +958,8 @@ mod tests {
         let mut ep = Projector::new(Win32Host::new("ed", 320, 200).unwrap(), (320.0, 200.0));
         ep.apply_snapshot(&etree);
         let ehwnd = ep.host().hwnd_of(eid).unwrap();
-        assert_eq!(read_edit(ehwnd).unwrap_or_default(), "Placeholder");
+        // The placeholder is not a value: the native EDIT starts empty.
+        assert_eq!(read_edit(ehwnd).unwrap_or_default(), "");
         ep.host().set_text_input_value(eid, "AB").unwrap();
         assert!(ep.host().set_text_input_value(eid, "a\0b").is_err());
         let sel = || unsafe { send(ehwnd, EM_GETSEL, 0, 0) };
@@ -579,8 +1008,9 @@ mod tests {
         impl Program for Vol {
             type Model = f64;
             type Msg = f64;
-            fn update(m: &mut f64, v: f64) {
+            fn update(m: &mut f64, v: f64) -> Task<Self::Msg> {
                 *m = v;
+                Task::none()
             }
             fn view(m: &mut f64, ui: &mut Ui<'_, f64>) {
                 let (ch, v) = ui.slider(*m, Style::default().width(200.0).height(20.0));
@@ -615,6 +1045,142 @@ mod tests {
             ),
             (80, None)
         );
+    }
+
+    #[test]
+    fn win32_app_loop_drives_the_program_from_native_controls() {
+        #[derive(Default)]
+        struct M {
+            count: i32,
+            name: String,
+            volume: f64,
+        }
+        struct Form;
+        impl Program for Form {
+            type Model = M;
+            type Msg = ();
+            fn update(_: &mut M, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
+                ui.label(&format!("Count {}", m.count));
+                if ui.button("Add") {
+                    m.count += 1;
+                }
+                ui.text_input(&mut m.name, "Name", Style::default().width(160.0));
+                if ui.button("Clear") {
+                    m.name.clear();
+                }
+                let (ch, v) = ui.slider(m.volume, Style::default().width(160.0).height(20.0));
+                if ch {
+                    m.volume = v;
+                }
+            }
+        }
+        let mut w = Win32App::<Form>::new(M::default(), "loop", Size::new(320.0, 240.0)).unwrap();
+        let snap = w.app.arena_snapshot();
+        let id = |k: Kind, t: &str| {
+            snap.iter()
+                .find(|n| n.kind == k && (t.is_empty() || n.text == t))
+                .unwrap()
+                .id
+        };
+        let (label, add, clear) = (
+            id(Kind::Label, "Count 0"),
+            id(Kind::Button, "Add"),
+            id(Kind::Button, "Clear"),
+        );
+        let (edit, slider) = (id(Kind::TextInput, ""), id(Kind::Slider, ""));
+        let h = |w: &mut Win32App<Form>, id| w.host().hwnd_of(id).unwrap();
+        let (lh, eh, sh) = (h(&mut w, label), h(&mut w, edit), h(&mut w, slider));
+        assert_eq!(read_edit(eh).unwrap_or_default(), "");
+
+        // A native click runs the handler and the settle frame shows it.
+        unsafe { send(h(&mut w, add), BM_CLICK, 0, 0) };
+        assert!(w.pump(false) && w.pump(false));
+        assert_eq!(w.app.model.count, 1);
+        assert_eq!(read_edit(lh).unwrap_or_default(), "Count 1");
+
+        // Typing in the EDIT updates the model, and is not overwritten.
+        let ann = wide("Ann");
+        unsafe {
+            let _ = SetWindowTextW(eh, PCWSTR(ann.as_ptr()));
+        }
+        assert!(w.pump(false) && w.pump(false));
+        assert_eq!(
+            (w.app.model.name.as_str(), read_edit(eh).unwrap_or_default()),
+            ("Ann", "Ann".into())
+        );
+        // A change made by the program reaches the EDIT.
+        unsafe { send(h(&mut w, clear), BM_CLICK, 0, 0) };
+        assert!(w.pump(false) && w.pump(false));
+        assert_eq!(
+            (w.app.model.name.as_str(), read_edit(eh).unwrap_or_default()),
+            ("", String::new())
+        );
+
+        // An edit and Clear delivered before one pump still happen in that order.
+        unsafe {
+            SetWindowTextW(eh, PCWSTR(ann.as_ptr())).unwrap();
+            send(h(&mut w, clear), BM_CLICK, 0, 0);
+        }
+        assert!(w.pump(false));
+        assert_eq!(w.app.model.name, "");
+        assert!(w.pump(false));
+        assert_eq!(read_edit(eh).unwrap(), "");
+
+        // Moving the native trackbar sets the slider value.
+        unsafe {
+            send(sh, TBM_SETPOS, 1, 80);
+            send(w.host().root, WM_HSCROLL, 5, sh.0 as isize);
+        }
+        assert!(w.pump(false));
+        assert_eq!(w.app.model.volume, 0.8);
+
+        // Resizing the window resizes the app's logical viewport.
+        w.host().set_client_size(Size::new(400.0, 300.0));
+        assert!(w.pump(false));
+        let vp = w.app.viewport;
+        assert!(
+            (vp.w - 400.0).abs() < 1.0 && (vp.h - 300.0).abs() < 1.0,
+            "{vp:?}"
+        );
+
+        // A posted wakeup runs a frame without input.
+        let frames = w.app.stats.frames;
+        unsafe {
+            PostMessageW(Some(w.host().root), WM_IRUI_WAKE, WPARAM(0), LPARAM(0)).unwrap();
+        }
+        assert!(w.pump(false));
+        assert_eq!(w.app.stats.frames, frames + 1);
+        // Idle: nothing pending runs no frame.
+        assert!(w.pump(false));
+        assert_eq!(w.app.stats.frames, frames + 1);
+
+        // Closing ends the loop but leaves the window to the host's Drop.
+        unsafe { send(w.host().root, WM_CLOSE, 0, 0) };
+        assert!(!w.pump(false));
+        assert!(unsafe { IsWindow(Some(w.host().root)) }.as_bool());
+    }
+
+    #[test]
+    fn dpi_scales_native_controls_and_fonts() {
+        let mut host = Win32Host::new("dpi", 320, 200).unwrap();
+        host.set_dpi(192);
+        assert_eq!(host.scale(), 2.0);
+        let mut p = Projector::new(host, (320.0, 200.0));
+        p.apply_snapshot(&[s(1, None, Kind::Button, "Wide", [10.0, 10.0, 50.0, 20.0])]);
+        let b = p.host().hwnd_of(1).unwrap();
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(b, &mut r).unwrap() };
+        assert_eq!((r.right - r.left, r.bottom - r.top), (100, 40));
+        // Every control gets the system message font for that DPI.
+        let font = unsafe { send(b, WM_GETFONT, 0, 0) };
+        assert_ne!(font, 0);
+        p.host().set_dpi(96);
+        assert_ne!(unsafe { send(b, WM_GETFONT, 0, 0) }, font);
+        p.host().set_client_size(Size::new(200.0, 100.0));
+        assert_eq!(p.host().client_size(), (200, 100));
     }
 
     #[test]

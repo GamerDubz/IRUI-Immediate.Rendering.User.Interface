@@ -128,6 +128,7 @@ pub fn arrange_taffy(
     }
 
     let (mut tree, mut entries) = (TaffyTree::<()>::new(), Vec::new());
+    tree.disable_rounding();
     let root_tid = build(
         &mut tree,
         &mut entries,
