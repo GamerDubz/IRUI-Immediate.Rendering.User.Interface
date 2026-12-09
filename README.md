@@ -196,6 +196,24 @@ window, run `cargo run --locked --example panels -- --check-layout panels.layout
 `cargo run --locked --example widgets` renders every widget in the light and
 dark themes. See [docs/WIDGETS.md](docs/WIDGETS.md) for each widget's status.
 
+## CPU raster images and RAW previews
+
+For already-decoded images, use `irui::render::CpuRenderer::blit_rgba8` to
+composite tightly packed RGBA8 pixels into a CPU framebuffer. It validates
+the source and clips writes to the image's visible bounds without an extra
+allocation. This is a CPU drawing API, not a change to `ui.image(path, …)`
+or GPU textures.
+
+The [standalone RAW preview example](examples/raw-preview) uses FlashRaw
+outside IRUI's workspace and default dependencies. By default it exports
+the camera's embedded preview to PPM without demosaicing the RAW image.
+Pass `--full` to explicitly decode the sensor image instead:
+
+```sh
+cargo run --locked --release --manifest-path examples/raw-preview/Cargo.toml -- photo.DNG preview.ppm
+cargo run --locked --release --manifest-path examples/raw-preview/Cargo.toml -- photo.DNG full.ppm --full
+```
+
 ## Component workbench
 
 Run `cargo run --locked --features window,clipboard --example gallery` for a
