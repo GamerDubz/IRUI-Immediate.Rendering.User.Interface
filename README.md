@@ -13,7 +13,8 @@ unchanged subtrees, and repaints only the damaged rectangles. The same scene
 renders through a GPU renderer, a software rasterizer or a terminal.
 
 - **Idle is free.** The host sleeps until input, a signal write or a timer
-  wakes it. An unchanged frame does no layout and no drawing.
+  wakes it. An unchanged frame does no layout and no drawing. CI checks this
+  on a real window ([numbers below](#performance)).
 - **Small, dependency-free core.** `irui-core` has no dependencies and no
   `unsafe`, and builds for `wasm32-unknown-unknown` and bare-metal
   `thumbv7em-none-eabi`. Windows, GPUs, text shaping and accessibility are
@@ -24,6 +25,9 @@ renders through a GPU renderer, a software rasterizer or a terminal.
   controls.
 - **Testable without a screen.** Drive clicks and keys headlessly, query
   the accessibility tree and compare rendered pixels in ordinary unit tests.
+- **Drivable by AI agents.** Run any app with `IRUI_AUTOMATION=1` and the
+  `irui mcp --attach` server lets an agent click, type, read the
+  accessibility tree and take screenshots ([how](docs/cli.md#drive-a-running-app)).
 
 ## Quickstart
 
@@ -148,6 +152,41 @@ operate the width buttons, select a cell, or page through the grid.
 The example keeps selection by record ID across sorts and builds only 10 rows
 at a time. For a headless preview, omit the features to write
 `target/data-grid.ppm`.
+
+## Performance
+
+The same 60-row program in IRUI, egui and Iced, measured on a 4-core cloud
+Xeon with Linux and no GPU (Xvfb), Rust 1.97, 2026-12-09. Harnesses, method
+and raw numbers are in
+[IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench).
+
+**CPU use of a real 900 × 700 window** (percent of one core, median of 3 runs):
+
+| | IRUI | egui (eframe) | Iced |
+| --- | ---: | ---: | ---: |
+| Idle, 10 s untouched | 0.00% | 0.00% | 0.00% |
+| Pointer moving over empty space, 60 Hz | 0.5% | 151%¹ | 0.7% |
+
+All three sleep when idle, so IRUI's advantage is not idle CPU itself. It
+shows up when input arrives that changes nothing: IRUI rebuilds the view,
+finds it identical and skips layout and paint.
+¹ egui repaints the window on every input event; with no GPU here, Mesa's
+software OpenGL does that work on the CPU, so egui's figure on a GPU machine
+would be much lower.
+
+**Time per frame when one label changes** (headless, µs, median of 3 runs):
+
+| What one frame does | µs |
+| --- | ---: |
+| IRUI: view, layout, diff, paint of the changed label | 38 |
+| IRUI: same, whole window repainted on the CPU | 437 |
+| IRUI: woken with nothing changed | 13 |
+| egui: layout, shapes and tessellation, no rasterization | 175 |
+| Iced: diff, layout, draw and whole-window tiny-skia paint | 38,120 |
+
+The rows do different work. Compare IRUI's whole-window repaint with Iced,
+and IRUI's damage-tracked frame with egui. We have not profiled why Iced's
+whole-frame time is this high in the harness.
 
 ## Platform and text behavior
 
