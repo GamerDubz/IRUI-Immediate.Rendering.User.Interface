@@ -406,7 +406,7 @@ impl LayoutCtx<'_> {
             0.0
         };
         let (mut fixed, mut grow, mut cur, avail) =
-            (0.0f32, 0.0f32, node.first_child, Size::new(cm, cc));
+            (0.0f32, 0.0f32, node.first_child, Size::new(ct.w, ct.h));
         while let Some(c) = cur {
             let ch = self.arena.get(c);
             cur = ch.next_sibling;
@@ -715,14 +715,6 @@ pub fn diff(
     d
 }
 
-pub struct PrevScene<'a> {
-    pub subtree_hashes: &'a FastMap<NodeId, u64>,
-    pub rects: &'a FastMap<NodeId, Rect>,
-    pub items_flat: &'a [DisplayItem],
-    pub ranges: &'a FastMap<NodeId, (usize, usize)>,
-    pub viewport: Option<Rect>,
-}
-
 struct SceneCtx<'a> {
     arena: &'a Arena<Node>,
     rects: &'a FastMap<NodeId, Rect>,
@@ -731,31 +723,13 @@ struct SceneCtx<'a> {
     hover: Option<Point>,
     items: &'a mut Vec<DisplayItem>,
     customs: Option<&'a WidgetRegistry>,
-    prev: Option<&'a PrevScene<'a>>,
     viewport: Option<Rect>,
 }
 
 impl SceneCtx<'_> {
-    fn walk(&mut self, idx: usize, mut rec: Option<&mut FastMap<NodeId, (usize, usize)>>) {
+    fn walk(&mut self, idx: usize) {
         let node = self.arena.get(idx);
-        let (rect, mark) = (self.rects[&node.id], self.items.len());
-        if let Some(prev) = self.prev {
-            if node.kind != Kind::Custom
-                && !(node.kind == Kind::Button && self.hover.is_some())
-                && prev.viewport == self.viewport
-                && prev.subtree_hashes.get(&node.id) == Some(&node.hash)
-                && prev.rects.get(&node.id) == Some(&rect)
-            {
-                if let Some(&(s, len)) = prev.ranges.get(&node.id) {
-                    self.items
-                        .extend(prev.items_flat[s..s + len].iter().cloned());
-                    if let Some(r) = rec.as_deref_mut() {
-                        r.insert(node.id, (mark, self.items.len() - mark));
-                    }
-                    return;
-                }
-            }
-        }
+        let rect = self.rects[&node.id];
         let vis = !matches!(node.kind, Kind::Container | Kind::Progress | Kind::Image)
             || self
                 .viewport
@@ -766,10 +740,7 @@ impl SceneCtx<'_> {
         let mut cur = node.first_child;
         while let Some(c) = cur {
             cur = self.arena.get(c).next_sibling;
-            self.walk(c, rec.as_deref_mut());
-        }
-        if let Some(r) = rec {
-            r.insert(node.id, (mark, self.items.len() - mark));
+            self.walk(c);
         }
     }
 
@@ -954,8 +925,6 @@ fn run_scene(
     hover: Option<Point>,
     items: &mut Vec<DisplayItem>,
     customs: Option<&WidgetRegistry>,
-    prev: Option<&PrevScene<'_>>,
-    record: Option<&mut FastMap<NodeId, (usize, usize)>>,
     viewport: Option<Rect>,
 ) {
     SceneCtx {
@@ -966,10 +935,9 @@ fn run_scene(
         hover,
         items,
         customs,
-        prev,
         viewport,
     }
-    .walk(idx, record);
+    .walk(idx);
 }
 
 pub fn build_scene(
@@ -981,9 +949,7 @@ pub fn build_scene(
     hover: Option<Point>,
     items: &mut Vec<DisplayItem>,
 ) {
-    run_scene(
-        arena, idx, rects, interner, text, hover, items, None, None, None, None,
-    );
+    run_scene(arena, idx, rects, interner, text, hover, items, None, None);
 }
 #[allow(clippy::too_many_arguments)]
 pub fn build_scene_ex(
@@ -997,7 +963,7 @@ pub fn build_scene_ex(
     customs: Option<&WidgetRegistry>,
 ) {
     run_scene(
-        arena, idx, rects, interner, text, hover, items, customs, None, None, None,
+        arena, idx, rects, interner, text, hover, items, customs, None,
     );
 }
 #[allow(clippy::too_many_arguments)]
@@ -1021,40 +987,9 @@ pub fn build_scene_ex_vp(
         hover,
         items,
         customs,
-        None,
-        None,
         Some(viewport),
     );
 }
-#[allow(clippy::too_many_arguments)]
-pub fn build_scene_persistent(
-    arena: &Arena<Node>,
-    idx: usize,
-    rects: &FastMap<NodeId, Rect>,
-    interner: &mut Interner,
-    text: &mut TextCache,
-    hover: Option<Point>,
-    items: &mut Vec<DisplayItem>,
-    customs: Option<&WidgetRegistry>,
-    prev: Option<&PrevScene<'_>>,
-    record: &mut FastMap<NodeId, (usize, usize)>,
-    viewport: Option<Rect>,
-) {
-    run_scene(
-        arena,
-        idx,
-        rects,
-        interner,
-        text,
-        hover,
-        items,
-        customs,
-        prev,
-        Some(record),
-        viewport,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1208,118 +1143,29 @@ mod tests {
     }
 
     #[test]
-    fn persistent_scene_and_viewport_pruning() {
-        let (mut cx, r) = (Cx::new(), Rect::new);
-        let root = cx.add(
-            1,
+    fn column_measures_children_with_its_width() {
+        // A row nested in a plain column used to be measured with the
+        // column's height as its width, so its text wrapped and the row
+        // grew taller than the column that holds it.
+        let mut cx = Cx::new();
+        let col = cx.add(1, Kind::Container, "", Style::default());
+        let row = cx.add(
+            2,
             Kind::Container,
             "",
-            Style::default()
-                .bg(Color::from_hex(0x111111))
-                .size(200.0, 100.0),
+            Style::default().direction(Direction::Row),
         );
-        let labs: Vec<_> = ["aa", "bb", "cc"]
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                let c = cx.add(2 + i as u64, Kind::Label, t, Style::default());
-                cx.push(root, c);
-                c
-            })
-            .collect();
-        hash_subtree(&mut cx.a, root);
-        let vp1 = r(0.0, 0.0, 200.0, 100.0);
-        let r1 = cx.arr(root, vp1);
-        let h1: FastMap<_, _> = cx.a.iter_alive().map(|(_, n)| (n.id, n.hash)).collect();
-        let (mut rec1, mut it1) = (FastMap::default(), Vec::new());
-        build_scene_persistent(
-            &cx.a,
-            root,
-            &r1,
-            &mut cx.i,
-            &mut cx.t,
-            None,
-            &mut it1,
-            None,
-            None,
-            &mut rec1,
-            Some(vp1),
-        );
-        cx.a.get_mut(labs[1]).text = cx.i.get_or_intern("zz");
-        hash_subtree(&mut cx.a, root);
-        let prev = PrevScene {
-            subtree_hashes: &h1,
-            rects: &r1,
-            items_flat: &it1,
-            ranges: &rec1,
-            viewport: Some(vp1),
-        };
-        let (mut rec2, mut it2, mut fresh) = (FastMap::default(), Vec::new(), Vec::new());
-        build_scene_persistent(
-            &cx.a,
-            root,
-            &r1,
-            &mut cx.i,
-            &mut cx.t,
-            None,
-            &mut it2,
-            None,
-            Some(&prev),
-            &mut rec2,
-            Some(vp1),
-        );
-        build_scene_ex_vp(
-            &cx.a, root, &r1, &mut cx.i, &mut cx.t, None, &mut fresh, None, vp1,
-        );
-        assert_eq!(format!("{it2:?}"), format!("{fresh:?}"));
+        let lab = cx.add(3, Kind::Label, "a fairly long label", Style::default());
+        cx.push(col, row);
+        cx.push(row, lab);
+        let rects = cx.arr(col, Rect::new(0.0, 0.0, 400.0, 20.0));
+        assert_eq!(rects[&2].h, rects[&3].h);
+        assert!(rects[&2].h <= 20.0, "{:?}", rects[&2]);
+    }
 
-        let sent = DisplayItem::Rect {
-            rect: r(1.0, 2.0, 3.0, 4.0),
-            color: Color::from_hex(0xff00ff),
-            radius: 0.0,
-            border: None,
-        };
-        it1[1] = sent.clone();
-        let prev = PrevScene {
-            subtree_hashes: &h1,
-            rects: &r1,
-            items_flat: &it1,
-            ranges: &rec1,
-            viewport: Some(vp1),
-        };
-        let (mut same, mut diff_vp, mut rec3) = (Vec::new(), Vec::new(), FastMap::default());
-        build_scene_persistent(
-            &cx.a,
-            root,
-            &r1,
-            &mut cx.i,
-            &mut cx.t,
-            None,
-            &mut same,
-            None,
-            Some(&prev),
-            &mut rec3,
-            Some(vp1),
-        );
-        build_scene_persistent(
-            &cx.a,
-            root,
-            &r1,
-            &mut cx.i,
-            &mut cx.t,
-            None,
-            &mut diff_vp,
-            None,
-            Some(&prev),
-            &mut rec3,
-            Some(r(0.0, 0.0, 50.0, 50.0)),
-        );
-        assert_eq!(format!("{:?}", same.get(1)), format!("{:?}", Some(&sent)));
-        assert_ne!(
-            format!("{:?}", diff_vp.get(1)),
-            format!("{:?}", Some(&sent))
-        );
-
+    #[test]
+    fn scene_viewport_pruning() {
+        let r = Rect::new;
         let mut c2 = Cx::new();
         let bg = |c| Style::default().bg(Color::from_hex(c));
         let (rt, off, on) = (

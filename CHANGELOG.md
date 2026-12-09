@@ -8,11 +8,36 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
+- `Ui::reactive(key, |ui| ..)` builds a subtree that reruns only when a signal it
+  read with `Signal::get` changed, or when input reaches a widget inside it. Other
+  frames reuse the previous nodes without calling the closure.
+  `examples/bench_reactive.rs` compares it with rebuilding every row.
+- `report_deps` adds recorded signal reads to the enclosing `track` scope.
+- `App::memo_cache` and the `MemoCache` type expose the cached regions.
 
 ### Changed
 
+- `Ui::memo` also reruns when a signal read inside it changes, and it keeps clicks,
+  keyboard input, focus, accessibility labels, signal bindings and motions working
+  inside reused subtrees. Before, a reused subtree dropped them. Cached subtrees that
+  no frame uses are dropped at the end of the frame.
+- `Ui::new` takes one `&mut MemoCache` in place of the template map and the two
+  hit and miss counters.
 - The framework comparison benchmarks and their patched third-party crates moved to
   [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench). The glyph atlas packing benchmark stays in `bench/glyph-atlas`.
+
+### Removed
+
+- The experimental `persistent-arena` feature, with `build_scene_persistent` and
+  `PrevScene`. It saved 5 to 8% of scene building at best, and it reused stale
+  items for containers holding a hovered button, so hover highlights never
+  appeared. `Ui::reactive` and `Ui::memo` skip the view work instead.
+
+### Fixed
+
+- A column measured its children with its height as their width. A row inside a
+  plain column (for example inside `ui.scope` or `ui.memo`) wrapped its text and
+  overlapped the rows below it.
 
 ## [0.1.1] — 2026-12-09
 
