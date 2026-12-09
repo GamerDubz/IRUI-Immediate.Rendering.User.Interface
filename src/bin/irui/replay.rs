@@ -141,6 +141,7 @@ pub(super) fn inspect_file(input: &OsStr) -> Result<Value, (u8, String)> {
     Ok(report(&replay(&events, false)?, events.len()))
 }
 
+/// Inspect inline events from a request already bounded by MCP's byte limit.
 pub(super) fn inspect_events(events: &Value) -> Result<Value, (u8, String)> {
     let events = events
         .as_array()

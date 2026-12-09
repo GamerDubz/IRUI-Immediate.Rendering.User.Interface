@@ -1,18 +1,29 @@
-//! vello_cpu software backend (feature `vello-cpu`).
+//! vello_cpu software backend (feature `vello-cpu`): renders the same
+//! `DisplayItem` scene through vello_cpu's `RenderContext` into a `Pixmap`
+//! (rects via `fill_rect` with premultiplied paints; text via the built-in
+//! bitmap glyphs composited onto the pixmap afterwards — vello_cpu's own
+//! glyph pipeline needs a font to shape against, which is the
+//! `shaped-text`/parley backends' job).
 
 use irui_core::core::*;
 use irui_core::render::*;
 use vello_cpu::{Pixmap, RenderContext, Resources};
 
+/// CPU device that renders the scene with vello_cpu.
 pub struct VelloCpuDevice {
+    /// Width in pixels.
     pub width: u16,
+    /// Height in pixels.
     pub height: u16,
+    /// The rendered image.
     pub pixmap: Pixmap,
     resources: Resources,
+    /// Frames drawn so far.
     pub frames: u64,
 }
 
 impl VelloCpuDevice {
+    /// A device with a `width` × `height` pixmap.
     pub fn new(width: u16, height: u16) -> Self {
         Self {
             pixmap: Pixmap::new(width, height),
@@ -23,6 +34,7 @@ impl VelloCpuDevice {
         }
     }
 
+    /// Current pixmap as packed ARGB (matching `CpuRenderer`'s framebuffer).
     pub fn framebuffer_argb(&self) -> Vec<u32> {
         self.pixmap
             .data()

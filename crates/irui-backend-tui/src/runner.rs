@@ -1,5 +1,9 @@
-//! Crossterm runner: terminal event loop feeding `FrameInput` into `App`,
-//! waking for app timers and finished effects.
+//! Crossterm runner (feature `crossterm`): terminal event loop feeding
+//! `FrameInput` into `App`, rendering through `TerminalDevice`. Keyboard
+//! navigation (Tab/arrows/editing) is core `KeyAction` handling in `App`.
+//! The loop sleeps until a terminal event, the app's next timer, or a
+//! finished effect; the layout tree, damage and cell-diff present are the
+//! same as every backend.
 
 use crate::terminal::TerminalDevice;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
@@ -8,6 +12,9 @@ use irui_frontends::ui::{App, FrameInput, Program};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Instant;
 
+/// Map one crossterm event to a frame input. `Resize` maps to `None`
+/// (the runner resizes `App` + device itself); Ctrl-modified chars
+/// map to `None` (the runner intercepts Ctrl-C as quit).
 pub fn event_to_frame(ev: &Event, cell_w: f32, cell_h: f32) -> Option<FrameInput> {
     match ev {
         Event::Key(k) if k.kind != KeyEventKind::Release => {
@@ -100,6 +107,9 @@ impl Drop for RawModeGuard {
     }
 }
 
+/// Run the Elm loop in the terminal until Esc or Ctrl-C (matching
+/// the windowed runner's Esc handling). Errors when stdin/stdout
+/// is not a terminal (raw mode setup).
 pub fn run_tui<P: Program>(model: P::Model) -> Result<(), Box<dyn std::error::Error>> {
     crossterm::terminal::enable_raw_mode()?;
     let _guard = RawModeGuard;
