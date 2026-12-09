@@ -1599,6 +1599,14 @@ impl<P: Program> App<P> {
     }
 }
 
+impl<M> Ui<'_, M> {
+    /// This frame's raw input (pointer, keys, text). Lets widgets built
+    /// outside this module, such as [`crate::kit`], react to keys.
+    pub fn input(&self) -> &FrameInput {
+        self.input
+    }
+}
+
 pub struct TestHarness<P: Program> {
     pub app: App<P>,
 }
