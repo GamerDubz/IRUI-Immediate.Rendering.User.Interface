@@ -17,6 +17,14 @@
 //!
 //! The `embedded/` directory of the repository has a complete STM32F411 +
 //! ST7789 demo, a desktop simulator and a QEMU Cortex-M4 run.
+//!
+//! Every pixel buffer is caller-owned: the framebuffer and the strip scratch
+//! are slices handed in at construction, and the input queue is a
+//! const-generic ring array. [`FixedSurface::ram_bytes`],
+//! [`stream::StreamSurface::ram_bytes`] and [`InputQueue::bytes`] report the
+//! exact footprint, so a target's RAM budget is checkable arithmetic. The
+//! surfaces never allocate; [`screen::Screen`] keeps its node tree and
+//! layout cache on the heap (`alloc`).
 #![warn(missing_docs)]
 #![no_std]
 extern crate alloc;
