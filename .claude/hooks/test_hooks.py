@@ -32,8 +32,8 @@ def main() -> None:
     manifest = MANIFEST.read_text(encoding="utf-8")
     anchor = "[dependencies]"
 
-    assert edit_manifest(anchor, anchor + '\nserde = { version = "1", optional = true }') == 0
-    assert edit_manifest(anchor, anchor + '\nserde = "1"') == 2, "non-optional dep must be blocked"
+    assert edit_manifest(anchor, anchor + '\nitoa = { version = "1", optional = true }') == 0
+    assert edit_manifest(anchor, anchor + '\nitoa = "1"') == 2, "non-optional dep must be blocked"
     assert edit_manifest(anchor, anchor + '\negui = { version = "0.38", optional = true }') == 2
     assert edit_manifest("[profile.release]", '[dev-dependencies]\niced = "0.14"\n\n[profile.release]') == 2
     assert edit_manifest("[profile.release]", '[dev-dependencies]\nproptest = "1"\n\n[profile.release]') == 0, (

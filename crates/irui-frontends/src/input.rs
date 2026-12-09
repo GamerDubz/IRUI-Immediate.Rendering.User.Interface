@@ -24,21 +24,25 @@ impl UiEventsInput {
 
     /// Updates the pointer state from one event.
     pub fn on_pointer_event(&mut self, ev: &PointerEvent) {
-        let pt = |x: f64, y: f64| Some(Point::new(x as f32, y as f32));
+        // Positions arrive in physical pixels; the app lays out in logical ones.
+        let pt = |s: &ui_events::pointer::PointerState| {
+            let p = s.logical_position();
+            Some(Point::new(p.x as f32, p.y as f32))
+        };
         match ev {
             PointerEvent::Down(e) if e.pointer.is_primary_pointer() => {
-                self.mouse = pt(e.state.position.x, e.state.position.y);
+                self.mouse = pt(&e.state);
                 self.click_edge |= e.button == Some(PointerButton::Primary);
                 self.mouse_down = e.state.buttons.contains(PointerButton::Primary);
             }
             PointerEvent::Up(e) if e.pointer.is_primary_pointer() => {
-                self.mouse = pt(e.state.position.x, e.state.position.y);
+                self.mouse = pt(&e.state);
                 if e.button == Some(PointerButton::Primary) {
                     self.mouse_down = false;
                 }
             }
             PointerEvent::Move(u) if u.pointer.is_primary_pointer() => {
-                self.mouse = pt(u.current.position.x, u.current.position.y);
+                self.mouse = pt(&u.current);
                 self.mouse_down = u.current.buttons.contains(PointerButton::Primary);
             }
             _ => {}

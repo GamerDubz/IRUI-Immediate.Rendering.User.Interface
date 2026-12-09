@@ -10,7 +10,9 @@ struct BenchApp;
 impl Program for BenchApp {
     type Model = Model;
     type Msg = ();
-    fn update(_: &mut Model, _: ()) {}
+    fn update(_: &mut Model, _: ()) -> Task<Self::Msg> {
+        Task::none()
+    }
     fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
         let t = m.tick.get();
         ui.column(

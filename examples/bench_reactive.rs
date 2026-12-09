@@ -39,7 +39,9 @@ struct Plain;
 impl Program for Plain {
     type Model = Model;
     type Msg = ();
-    fn update(_: &mut Model, _: ()) {}
+    fn update(_: &mut Model, _: ()) -> Task<Self::Msg> {
+        Task::none()
+    }
     fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default(), |ui| {
             for (i, c) in m.cells.iter().enumerate() {
@@ -53,7 +55,9 @@ struct Reactive;
 impl Program for Reactive {
     type Model = Model;
     type Msg = ();
-    fn update(_: &mut Model, _: ()) {}
+    fn update(_: &mut Model, _: ()) -> Task<Self::Msg> {
+        Task::none()
+    }
     fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default(), |ui| {
             for (i, c) in m.cells.iter().enumerate() {

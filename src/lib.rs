@@ -28,7 +28,10 @@
 //! impl Program for CounterApp {
 //!     type Model = Counter;
 //!     type Msg = Msg;
-//!     fn update(m: &mut Counter, msg: Msg) { match msg { Msg::Inc => m.count += 1 } }
+//!     fn update(m: &mut Counter, msg: Msg) -> Task<Msg> {
+//!         match msg { Msg::Inc => m.count += 1 }
+//!         Task::none()
+//!     }
 //!     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
 //!         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
 //!             ui.label(&format!("count: {}", m.count));
@@ -54,6 +57,7 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("window", cfg!(feature = "window")),
     ("shaped-text", cfg!(feature = "shaped-text")),
     ("mcp", cfg!(feature = "mcp")),
+    ("automation", cfg!(feature = "automation")),
     ("png-output", cfg!(feature = "png-output")),
     ("svg-icons", cfg!(feature = "svg-icons")),
     ("clipboard", cfg!(feature = "clipboard")),
@@ -69,6 +73,8 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("taffy-layout", cfg!(feature = "taffy-layout")),
     ("softbuffer", cfg!(feature = "softbuffer")),
     ("file-dialog", cfg!(feature = "file-dialog")),
+    ("win32", cfg!(feature = "win32")),
+    ("persist", cfg!(feature = "persist")),
 ];
 
 /// Optional features compiled into this build (for tooling/diagnostics).
@@ -80,10 +86,20 @@ pub fn compiled_features() -> Vec<&'static str> {
         .collect()
 }
 
+/// The native Win32 host (feature `win32`, Windows only).
+#[cfg(all(feature = "win32", target_os = "windows"))]
+pub use irui_backend_os::windows_host;
+/// Run `P` with real Win32 controls in a native window until it is closed
+/// (feature `win32`, Windows only). `size` is in logical pixels.
+#[cfg(all(feature = "win32", target_os = "windows"))]
+pub use irui_backend_os::windows_host::run as run_native;
+
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
 #[cfg(feature = "file-dialog")]
 pub mod file_dialog;
+#[cfg(feature = "persist")]
+pub mod persist;
 #[cfg(feature = "svg-icons")]
 pub mod svg;
 #[cfg(feature = "tiny-skia")]
@@ -103,8 +119,10 @@ pub use irui_layout::shaping;
 
 pub mod prelude;
 
-pub use irui_core::{anim, core, executor, geom};
-pub use irui_frontends::{extend, ui, widget};
+pub use irui_core::{anim, core, executor, fuzzy, geom, history, i18n, text_doc, text_edit, theme};
+#[cfg(feature = "automation")]
+pub use irui_frontends::automation;
+pub use irui_frontends::{effect, extend, kit, snapshot, ui, widget};
 
 pub mod application;
 pub use application::application;
@@ -168,14 +186,21 @@ pub use irui_core::core::{
     ShapedText, Signal, Size, Style, TextCache, TextEditor, TextSystem,
 };
 pub use irui_core::executor::{Executor, TaskId};
+pub use irui_core::fuzzy::{fuzzy_filter, fuzzy_match, FuzzyMatch};
+pub use irui_core::history::History;
+pub use irui_core::i18n::{Arg, Catalog, Localizer};
 pub use irui_core::render::{
     batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem,
 };
+pub use irui_core::text_doc::{DocEdit, Document, Lines, Pos};
+pub use irui_core::text_edit::{EditCommand, EditState, KeyMods, TextBuffer};
+pub use irui_core::theme::{Theme, ThemeMode};
 pub use irui_core::tree::{
     arrange_ex, build_scene_ex, capture_subtree, diff, hash_subtree, measure, measure_ex,
     AccessInfo, AccessNode, AccessRole, CustomWidget, Damage, Kind, LayoutCache, Node,
-    NodeSnapshot, Retained, SpatialIndex, WidgetEvent, WidgetRegistry,
+    NodeSnapshot, Retained, SpatialIndex, TextCaret, WidgetEvent, WidgetRegistry,
 };
+pub use irui_frontends::effect::{AbortHandle, Subscription, Task};
 #[cfg(feature = "accesskit")]
 pub use irui_frontends::extend::{
     build_accesskit_tree, build_accesskit_tree_update, to_accesskit_node,
@@ -184,8 +209,8 @@ pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, Vi
 #[cfg(feature = "ui-events")]
 pub use irui_frontends::input::UiEventsInput;
 pub use irui_frontends::ui::{
-    App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program, ScrollController,
-    Stats, TestHarness, Ui, ROOT_ID,
+    AccessValue, App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program,
+    ScrollController, Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES, ROOT_ID,
 };
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text::ParleyTextSystem;

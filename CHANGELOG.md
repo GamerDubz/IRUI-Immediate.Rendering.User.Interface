@@ -24,6 +24,56 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - The prelude now also exports `ImmediateApp`, `Immediate`, `NoMsg` and the widget
   builder types.
 
+- Side effects in the Elm-style app model: `Program::update` returns a
+  `Task` (`none`, `done`, `after`, `perform` for futures,
+  `spawn_blocking` for blocking work, `batch`, `map`, `abortable`), and the new
+  `Program::subscription` declares recurring messages with
+  `Subscription::every`. Effects need no async runtime dependency; the window
+  and terminal runners wake for finished work and timers, and an app with
+  nothing in flight still sleeps. See `examples/effects.rs`.
+- `App::set_waker`, `App::run_effects`, `App::settle`,
+  `App::effects_in_flight` and `App::subscriptions_running` for custom hosts
+  and tests.
+- `automation` feature: run an app with `IRUI_AUTOMATION=1` and it serves a
+  loopback JSON-lines endpoint to click, type, press keys, scroll, focus, read
+  the accessibility tree and frame counters, and take screenshots. The winit
+  runners start it automatically; other hosts call `Automation::poll_with`.
+- The MCP server attaches to such an app (`irui mcp --attach ADDR` or the
+  `irui_attach` tool) with new `irui_tree`, `irui_click`, `irui_type`,
+  `irui_key`, `irui_scroll`, `irui_focus`, `irui_screenshot` (PNG) and
+  `irui_stats` tools. Unattached, the same tools drive the built-in counter.
+- Idle-cost tests (`tests/idle.rs`) and a real-window check
+  (`scripts/idle_e2e.py`, run in CI under Xvfb): untouched windows render 0
+  frames and use no measurable CPU; pointer motion that changes nothing paints nothing.
+- `cargo add irui` now opens a real window: the `window` and `accesskit-winit`
+  features are on by default, and the README quickstart runs a clickable
+  counter with `irui::run` (`examples/quickstart.rs`). Use
+  `default-features = false` for headless, terminal or embedded builds.
+- HiDPI: windows follow the platform scale factor. Layout, input and the
+  accessibility tree stay in logical pixels while drawing happens at physical
+  resolution. `App::set_scale_factor`, `App::scale_factor` and
+  `irui_core::render::scale_items_into` expose this to custom hosts.
+- The Win32 host is complete: `irui::run_native` (feature `win32`) and
+  `irui_backend_os::windows_host::{run, Win32App}` run a message loop that
+  turns native button, checkbox, text field and slider events into frames,
+  follows per-monitor DPI (v2) with the system message font, resizes with the
+  window, and wakes on signals and timers. See `examples/win32_native.rs`.
+- `FrameInput::access_value` sets a text field's or slider's value from a
+  native control or an assistive technology.
+- App kit ([docs/APP_KIT.md](docs/APP_KIT.md), `examples/app_kit.rs`):
+  - `irui::snapshot`: golden-file snapshot tests for text, layout,
+    accessibility and pixels (dependency-free PNG with a diff image),
+    accepted with `IRUI_UPDATE_SNAPSHOTS=1`.
+  - `History<T>`: undo/redo for any model, with grouped edits and a step limit.
+  - `irui::fuzzy` and `kit::CommandPalette`: smart-case fuzzy ranking and a
+    palette widget.
+  - `kit::Toasts`: notifications that wake the app only when one expires.
+  - `kit::tree_view` / `TreeState`: expandable tree with keyboard navigation.
+  - `irui::i18n`: message catalogs with `{name}` arguments, CLDR plural
+    rules, locale fallback, RTL detection and missing-key reports.
+  - `irui::persist` (feature `persist`): atomic JSON state files in the
+    platform config folder that skip unchanged writes.
+- `Ui::input()` exposes the frame's raw input to widgets outside `ui.rs`.
 - Bare-metal frame loop (`irui_backend_baremetal::screen`): a `no_std`
   immediate-mode builder with touch and button-focus input, layout and
   damage tracking, and framebuffer-free strip streaming
@@ -32,9 +82,26 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - Embedded demo in `embedded/`: STM32F411 + ST7789 firmware, a desktop
   simulator, and a QEMU Cortex-M4 run that CI checks against the simulator.
 - `CpuRenderer::render_strips_in` renders strips for one pixel rectangle.
-
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
+- Text fields are now full editors: a drawn caret, selection (Shift+arrows,
+  click, drag, Shift+click), word movement and deletion, select all, copy, cut,
+  paste, and undo/redo with typing merged per word. `text_area` and
+  `text_editor` take Enter and Up/Down. Long single-line text scrolls to keep
+  the caret visible. The engine is `irui::text_edit::EditState`, usable on its own.
+- `Ui::text_view`: a virtualized editor and log viewer over any
+  `text_doc::Document` (the built-in `Lines`, optionally capped as a log
+  that drops its oldest lines, or `RopeEditor` with the `rope` feature). Only
+  visible rows become nodes, so a 1,000,000-line document costs the same per
+  frame as a short one (`examples/bench_text_view.rs`). Line numbers,
+  follow-tail, wheel/Page/arrow navigation, multi-line selection, copy, and for
+  editors typing with auto-indent and undo/redo. Long lines are windowed
+  around the caret.
+- `App` rebuilds its string interner after 32 MiB of interned text
+  (`Stats::interner_compactions`); before, every distinct string ever shown
+  stayed in memory.
+- `TestHarness` can drive text fields: `press_with`, `backspace`, `command`,
+  `paste`, `ime_preedit`, `ime_commit`.
 - docs.rs builds every crate with all features and labels each feature-gated
   item with the feature it needs. CI builds the docs the same way.
 - `irui::prelude`: one curated import for apps (`use irui::prelude::*`) with the
@@ -55,6 +122,12 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Changed
 
+- **Breaking:** `Program::update` now returns `Task<Self::Msg>`. Existing
+  apps add `-> Task<Msg>` to the signature and end `update` with
+  `Task::none()`.
+- `App::dispatch` starts the task `update` returns.
+- Window sizes passed to `run`, `run_windowed` and `run_windowed_cpu` are
+  logical pixels; `WinitBackend::on_resize` receives the physical surface size.
 - `Ui::memo` also reruns when a signal read inside it changes, and it keeps clicks,
   keyboard input, focus, accessibility labels, signal bindings and motions working
   inside reused subtrees. Before, a reused subtree dropped them. Cached subtrees that
@@ -64,12 +137,29 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - The framework comparison benchmarks and their patched third-party crates moved to
   [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench). The glyph atlas packing benchmark stays in `bench/glyph-atlas`.
 
+### Fixed
+
+- A click in a windowed app now shows its result immediately. The view could
+  read state before the click handler changed it, and the window kept showing
+  the old value until the next input.
+- The Win32 host no longer shows a text field's placeholder as its text.
+- With `accesskit-winit`, the first frame was painted while the window was
+  hidden and the visible window stayed blank until the first input.
+
 ### Removed
 
 - The experimental `persistent-arena` feature, with `build_scene_persistent` and
   `PrevScene`. It saved 5 to 8% of scene building at best, and it reused stale
   items for containers holding a hovered button, so hover highlights never
   appeared. `Ui::reactive` and `Ui::memo` skip the view work instead.
+
+### Fixed
+
+- IME input works in winit windows: IME was never enabled, so composition
+  events never arrived. It is now on while a text field has focus, and the
+  candidate window follows the caret. A composition replaces the selection and
+  keys go to the IME while it is open.
+- Copy and cut reach the OS clipboard (`clipboard` feature); before only paste did.
 
 ## [0.1.1] — 2026-12-09
 

@@ -20,6 +20,28 @@ painting against an independent full redraw. Use `--features shaped-text`
 to include installed fonts. The ignored timing test measures scene
 preparation and CPU rasterization.
 
+## Snapshot tests
+
+`irui::snapshot` compares UI output with golden files in `tests/snapshots`:
+
+```rust
+use irui::snapshot::{SnapshotExt, Tolerance};
+
+let h = TestHarness::<Immediate<MyApp>>::new(MyApp::default(), Size::new(400.0, 300.0));
+h.assert_a11y_snapshot("settings_a11y");     // roles, labels, focus
+h.assert_layout_snapshot("settings_layout"); // node kinds, rects, text
+h.assert_text_snapshot("settings_texts");    // visible strings
+h.assert_pixel_snapshot("settings", Tolerance::default()); // PNG
+```
+
+A missing or changed snapshot fails the test and writes the new output
+next to the old one (`.snap.new`, or `.new.png` plus a `.diff.png` with
+changed pixels in red). Review it, then accept with
+`IRUI_UPDATE_SNAPSHOTS=1 cargo test`. Text snapshots ignore CRLF, and pixel
+snapshots of the default bitmap text are identical on every OS; with system
+fonts, snapshot the accessibility tree and layout instead of pixels.
+[tests/snapshots.rs](tests/snapshots.rs) runs on every CI platform.
+
 ## GPU and window smoke runs
 
 Run `cargo run --locked --release --features window,shaped-text --example gpu_smoke`

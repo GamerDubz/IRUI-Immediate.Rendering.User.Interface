@@ -218,7 +218,9 @@ enum Viewport {}
 impl Program for Viewport {
     type Model = Model;
     type Msg = ();
-    fn update(_: &mut Model, _: ()) {}
+    fn update(_: &mut Model, _: ()) -> Task<Self::Msg> {
+        Task::none()
+    }
     fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().padding_all(16.0).gap(10.0), |ui| {
             ui.label(m.mode);
