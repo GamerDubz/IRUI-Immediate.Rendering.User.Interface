@@ -1,0 +1,12 @@
+[package]
+name = "irui-embedded-demo"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "no_std thermostat UI shared by the IRUI simulator, QEMU and STM32 builds."
+
+[dependencies]
+irui-core = { path = "../../crates/irui-core", default-features = false }
+irui-backend-baremetal = { path = "../../crates/irui-backend-baremetal" }

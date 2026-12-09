@@ -1,0 +1,30 @@
+[package]
+name = "irui-embedded-qemu"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Runs the IRUI embedded demo script on an emulated Cortex-M4 (QEMU netduinoplus2, STM32F405)."
+
+[dependencies]
+irui-embedded-demo = { path = "../demo" }
+irui-backend-baremetal = { path = "../../crates/irui-backend-baremetal" }
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+cortex-m-semihosting = "0.5"
+embedded-alloc = "0.6"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = 2
+panic = "abort"
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+# Standalone: cross-compiled, so it stays out of the embedded/ workspace.
+[workspace]
