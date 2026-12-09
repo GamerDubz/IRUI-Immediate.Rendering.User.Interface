@@ -29,6 +29,8 @@ For all-feature checks on Linux, install the GTK4 development library
 (`libgtk-4-dev` on Debian and Ubuntu).
 [Testing](TESTING.md) covers headless tests and native smoke runs.
 List in-tree path dependencies in the root manifest's `workspace.members`.
+New workspace crates inherit the workspace license and include copies of
+both root license files so Cargo ships both texts.
 
 For a bug report, include a small reproduction, expected and actual
 behavior, and enabled Cargo features. A headless screenshot from
@@ -50,8 +52,10 @@ vulnerabilities using [the security policy](SECURITY.md).
    [crates.io workflow](.github/workflows/publish.yml) automatically.
    The workflow verifies the published tag and uses
    [Trusted Publishing](https://crates.io/docs/trusted-publishing) to upload
-   the workspace crates through the `crates-io` environment. To retry a
-   failed upload, run `gh workflow run publish.yml --ref vMAJOR.MINOR.PATCH`.
+   the workspace crates through the tag-restricted `crates-io` environment.
+   To retry a failed upload, run
+   `gh workflow run publish.yml --ref vMAJOR.MINOR.PATCH`. The retry skips
+   crate versions that are already on crates.io.
 
 For a brand-new workspace crate, a registry owner uploads its first version
 with a local crates.io token, then registers this repository's `publish.yml`

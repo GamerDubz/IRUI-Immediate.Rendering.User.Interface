@@ -3,7 +3,7 @@ name = "irui"
 version = "0.1.0"
 edition = "2021"
 description = "Immediate-mode Rust UI that sleeps when nothing changes and renders on CPU or GPU from one scene, with damage-tracked repaint and a dependency-free core."
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
 keywords = ["gui", "ui", "immediate-mode", "gpu", "reactive"]
 categories = ["gui"]
@@ -24,7 +24,7 @@ members = [
 exclude = ["compare-bench", "compare-bench/fastframe-list"]
 
 [workspace.package]
-license-file = "LICENSE"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface"
 
 [lib]

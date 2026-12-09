@@ -3,7 +3,7 @@ name = "irui-layout"
 version = "0.1.0"
 edition = "2021"
 description = "IRUI Layer 3: swappable layout/text solver plugins (taffy whole-tree solver, cosmic-text shaping, parley measurement, ropey editor buffer) over irui-core types."
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
 
 [features]

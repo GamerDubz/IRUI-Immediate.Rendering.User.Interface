@@ -3,7 +3,7 @@ name = "irui-backend-baremetal"
 version = "0.1.0"
 edition = "2021"
 description = "IRUI Layer 4 bare-metal backend: caller-owned fixed buffers, strip rendering, bounded input queue, exact RAM budget. `no_std`, depends only on irui-core."
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
 
 [features]

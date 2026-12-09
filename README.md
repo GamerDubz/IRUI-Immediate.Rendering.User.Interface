@@ -8,26 +8,18 @@ See the [architecture](ARCHITECTURE.md) for design decisions and the
 
 See [Contributing](CONTRIBUTING.md) for development and review, and
 [Discussions](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/discussions) for questions.
-IRUI is available under either the MIT License or Apache License 2.0.
-See [LICENSE](LICENSE) for both texts.
+IRUI is available under either the [MIT License](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE).
 
 ## Quickstart
 
-Install stable Rust, then clone IRUI and run the headless counter demo.
+Install stable Rust, then add [IRUI on crates.io](https://crates.io/crates/irui)
+to a Cargo project.
 
 ```sh
-git clone https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface.git irui
-cd irui
-cargo run --locked --example counter
-```
-
-The demo writes `target/counter.ppm`. To use the library from a separate
-Cargo project, add the checkout as a path dependency and adjust the path
-to match your directory layout:
-
-```toml
-[dependencies]
-irui = { path = "../irui" }
+cargo new irui-counter
+cd irui-counter
+cargo add irui
 ```
 
 Save the following as `src/main.rs` in your project, then run `cargo run`
@@ -75,11 +67,17 @@ Optional `svg-icons` supports small bundled SVG icons via
 
 ## CLI and agent tooling
 
-Build the optional CLI with `cargo build --release --features mcp --bin irui`.
-Run `./target/release/irui --help` from the checkout (on Windows,
-`.\target\release\irui.exe --help`). The `inspect --json` command returns
-the built-in counter's viewport, text, and frame counters without writing
-a file. Use `render preview.ppm` to export an image locally.
+Install the CLI and MCP server from crates.io.
+
+```sh
+cargo install irui --features mcp
+irui --help
+```
+
+`irui inspect --json` returns the built-in counter's viewport, text, and
+frame counters without writing a file. Use `irui render preview.ppm` to
+export an image locally. To build from source, run
+`cargo build --locked --release --features mcp --bin irui` in a checkout.
 
 Run `irui replay trace.json new.ppm` to replay input on the built-in counter
 and write a PPM image to a new path. The command prints a stable accessibility
@@ -88,17 +86,17 @@ such as `[{"key":"Tab"},{"key":"Enter"}]`. Supported keys are `Tab`,
 `BackTab`, `Enter`, and `Space`. A pointer event uses `{"click":[x,y]}`
 with coordinates inside the 400 × 300 viewport.
 
-Build with `--features png-output` instead of `mcp` to also enable PNG.
+Use `cargo install irui --features png-output` to enable PNG.
 Pass a `.png` output path to either `render` or `replay`; PPM remains the default.
 
 For MCP, point your client's stdio command at the built `irui` executable
 and pass `["mcp"]` as its arguments. Run a read-only inspection using the tools listed by the server.
 
-To verify the MCP connection without a client, replay a read-only session
-from the repository root (Bash or another POSIX shell):
+To verify the MCP connection without a client, run this read-only session
+with the installed CLI in Bash or another POSIX shell.
 
 ```sh
-./target/release/irui mcp <<'JSONL'
+irui mcp <<'JSONL'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"irui-smoke","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
@@ -144,6 +142,15 @@ at a time. For a headless preview, omit the features to write
 with no database or GPUI dependency.
 
 ## Examples and extensions
+
+Clone the repository to run the bundled headless counter. It writes
+`target/counter.ppm`.
+
+```sh
+git clone https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface.git irui
+cd irui
+cargo run --locked --example counter
+```
 
 - [Guide](GUIDE.md) for state, signals, virtual lists and custom widgets.
 - [Examples](examples) for headless, windowed, terminal and editor demos.

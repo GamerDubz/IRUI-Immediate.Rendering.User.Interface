@@ -3,7 +3,7 @@ name = "irui-backend-web"
 version = "0.1.0"
 edition = "2021"
 description = "IRUI Layer 4 web target: binary arena-patch protocol plus LiveView DOM projection (consumer session projecting patches to HTML), no_std+alloc."
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
 
 [dependencies]
