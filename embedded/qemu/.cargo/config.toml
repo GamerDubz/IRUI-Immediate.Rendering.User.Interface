@@ -1,0 +1,8 @@
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+# QEMU's netduinoplus2 board is an STM32F405 (Cortex-M4F, 1 MiB flash,
+# 128 KiB SRAM). `cargo run --release` boots the firmware there.
+runner = "qemu-system-arm -machine netduinoplus2 -nographic -semihosting-config enable=on,target=native -kernel"
+rustflags = ["-C", "link-arg=-Tlink.x"]

@@ -17,13 +17,41 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - Idle-cost tests (`tests/idle.rs`) and a real-window check
   (`scripts/idle_e2e.py`, run in CI under Xvfb): untouched windows render 0
   frames and use no measurable CPU; pointer motion that changes nothing paints nothing.
+- Bare-metal frame loop (`irui_backend_baremetal::screen`): a `no_std`
+  immediate-mode builder with touch and button-focus input, layout and
+  damage tracking, and framebuffer-free strip streaming
+  (`irui_backend_baremetal::stream`) to any display, including
+  `embedded-graphics` drivers.
+- Embedded demo in `embedded/`: STM32F411 + ST7789 firmware, a desktop
+  simulator, and a QEMU Cortex-M4 run that CI checks against the simulator.
+- `CpuRenderer::render_strips_in` renders strips for one pixel rectangle.
+
 - Declared a minimum supported Rust version of 1.96 (`rust-version` in every
   workspace crate), with a CI job that checks the workspace on that toolchain.
+- `Ui::reactive(key, |ui| ..)` builds a subtree that reruns only when a signal it
+  read with `Signal::get` changed, or when input reaches a widget inside it. Other
+  frames reuse the previous nodes without calling the closure.
+  `examples/bench_reactive.rs` compares it with rebuilding every row.
+- `report_deps` adds recorded signal reads to the enclosing `track` scope.
+- `App::memo_cache` and the `MemoCache` type expose the cached regions.
 
 ### Changed
 
+- `Ui::memo` also reruns when a signal read inside it changes, and it keeps clicks,
+  keyboard input, focus, accessibility labels, signal bindings and motions working
+  inside reused subtrees. Before, a reused subtree dropped them. Cached subtrees that
+  no frame uses are dropped at the end of the frame.
+- `Ui::new` takes one `&mut MemoCache` in place of the template map and the two
+  hit and miss counters.
 - The framework comparison benchmarks and their patched third-party crates moved to
   [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench). The glyph atlas packing benchmark stays in `bench/glyph-atlas`.
+
+### Removed
+
+- The experimental `persistent-arena` feature, with `build_scene_persistent` and
+  `PrevScene`. It saved 5 to 8% of scene building at best, and it reused stale
+  items for containers holding a hovered button, so hover highlights never
+  appeared. `Ui::reactive` and `Ui::memo` skip the view work instead.
 
 ## [0.1.1] — 2026-12-09
 
