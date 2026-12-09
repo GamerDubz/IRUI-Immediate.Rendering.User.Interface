@@ -62,7 +62,21 @@ mod tests {
         let sys = ParleyTextSystem::new();
         let (wide, narrow) = (sys.measure("WWWW", 16.0), sys.measure("iiii", 16.0));
         assert!(wide.w > narrow.w * 1.8 && wide.h >= 16.0);
-        let wrapped = sys.measure_wrapped("alpha beta gamma delta", 16.0, 60.0);
-        assert!(wrapped.w <= 60.5 && wrapped.h > 20.0);
+        let text = "alpha beta gamma delta";
+        let wrapped = sys.measure_wrapped(text, 16.0, 60.0);
+        // A word wider than the wrap width can't be broken, so the limit is
+        // the wider of the two. Which one wins depends on the system font.
+        let widest_word = text
+            .split(' ')
+            .map(|w| sys.measure(w, 16.0).w)
+            .fold(0.0, f32::max);
+        assert!(
+            wrapped.w <= 60.5f32.max(widest_word + 0.5),
+            "{wrapped:?} widest word {widest_word}"
+        );
+        assert!(
+            wrapped.h > 20.0,
+            "text should wrap onto several lines: {wrapped:?}"
+        );
     }
 }

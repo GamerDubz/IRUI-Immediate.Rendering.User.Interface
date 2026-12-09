@@ -7,6 +7,11 @@ description = "IRUI Layer 4 web target: binary arena-patch protocol plus LiveVie
 license.workspace = true
 repository.workspace = true
 
+[package.metadata.docs.rs]
+# Document every feature-gated API; rustdoc labels each with the features it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [dependencies]
 # Pure no_std+alloc: the protocol layer must compile for
 # wasm32-unknown-unknown with no std surface.
