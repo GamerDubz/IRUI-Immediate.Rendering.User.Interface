@@ -206,8 +206,8 @@ pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, Vi
 #[cfg(feature = "ui-events")]
 pub use irui_frontends::input::UiEventsInput;
 pub use irui_frontends::ui::{
-    AccessValue, App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program, ScrollController,
-    Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES, ROOT_ID,
+    AccessValue, App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program,
+    ScrollController, Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES, ROOT_ID,
 };
 #[cfg(feature = "parley-text")]
 pub use irui_layout::parley_text::ParleyTextSystem;

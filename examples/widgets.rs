@@ -129,7 +129,9 @@ fn bucket(ui: &mut Ui<'_, ()>, title: &str, items: &[&'static str], base: u64) -
 impl Program for Demo {
     type Model = Gallery;
     type Msg = ();
-    fn update(_: &mut Gallery, _: ()) {}
+    fn update(_: &mut Gallery, _: ()) -> irui::Command<()> {
+        irui::Command::none()
+    }
     fn view(m: &mut Gallery, ui: &mut Ui<'_, ()>) {
         ui.set_theme(if m.light {
             Theme::light()
