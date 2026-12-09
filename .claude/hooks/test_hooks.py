@@ -70,7 +70,7 @@ def main() -> None:
     })
     assert implicit_member.returncode == 2 and "workspace.members" in implicit_member.stderr
     assert guard("Edit", {"file_path": str(ROOT / "Cargo.lock"), "old_string": "a", "new_string": "b"}) == 2
-    assert guard("Edit", {"file_path": str(ROOT / "compare-bench" / "Cargo.toml"), "old_string": "a", "new_string": "egui = \"1\""}) == 0
+    assert guard("Edit", {"file_path": str(ROOT / "bench" / "glyph-atlas" / "Cargo.toml"), "old_string": "a", "new_string": "egui = \"1\""}) == 0
     assert guard("Write", {"file_path": str(ROOT / "README.md"), "content": "egui = \"1\""}) == 0
 
     sample = ROOT / ".claude" / "hooks" / "_format_probe.rs"

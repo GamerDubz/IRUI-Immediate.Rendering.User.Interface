@@ -2,8 +2,7 @@
 /PLAN.md
 /ROADMAP.md
 /PERF.md
-/compare-bench/target
-/compare-bench/fastframe-list/target
+/bench/glyph-atlas/target
 *.ppm
 *.png
 __pycache__/

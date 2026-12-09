@@ -20,8 +20,8 @@ members = [
     "crates/irui-backend-os",
     "crates/irui-backend-baremetal",
 ]
-# compare-bench is a standalone crate with its own lockfile and target dir.
-exclude = ["compare-bench", "compare-bench/fastframe-list"]
+# bench/glyph-atlas is a standalone crate with its own lockfile and target dir.
+exclude = ["bench/glyph-atlas"]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
