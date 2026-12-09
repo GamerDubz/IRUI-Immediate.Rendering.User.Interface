@@ -21,10 +21,22 @@ target/debug/irui inspect --trace "$trace"
 rm -f "$trace"
 ```
 
+In PowerShell, run the same replay with a temporary file:
+
+```powershell
+.\target\debug\irui.exe inspect --json
+$trace = New-TemporaryFile
+try {
+    '[{"key":"Tab"},{"key":"Enter"}]' | Set-Content -LiteralPath $trace.FullName -Encoding ascii
+    .\target\debug\irui.exe inspect --trace $trace.FullName
+} finally {
+    Remove-Item -LiteralPath $trace.FullName
+}
+```
+
 Look for `count: 0` before replay and `count: 1` afterward.
-Use `target/debug/irui.exe` on Windows. The [CLI and MCP guide](docs/cli.md)
-shows how to verify the MCP connection and attach to a running app; the
-commands above only exercise the built-in demos.
+The [CLI and MCP guide](docs/cli.md) shows how to verify the MCP connection
+and attach to a running app. The commands above exercise the built-in demos.
 
 ## Before submitting
 
