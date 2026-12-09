@@ -1,8 +1,9 @@
 //! Widget gallery: every built-in widget, live, in the light or dark theme,
 //! next to a table of how finished each one is.
 //!
-//! `cargo run --example widgets` writes `target/widgets-dark.ppm` and
-//! `target/widgets-light.ppm`. Add `--features window` to click around.
+//! `cargo run --example widgets` opens a window. With
+//! `--no-default-features` it writes `target/widgets-dark.ppm` and
+//! `target/widgets-light.ppm` instead.
 use irui::*;
 
 const SIZE: Size = Size {
@@ -27,11 +28,11 @@ const STATUS: &[(&str, &str, &str)] = &[
     ("Collapsing", "New", "Remembers state"),
     ("Modal dialog", "New", "Blocks behind"),
     ("Drag and drop", "New", "Ghost + targets"),
-    ("Tree view", "Planned", ""),
+    ("Tree view", "New", "kit::tree_view"),
     ("Table sorting", "Planned", ""),
     ("Date picker", "Planned", ""),
     ("Color picker", "Planned", ""),
-    ("Toasts", "Planned", ""),
+    ("Toasts", "New", "kit::Toasts"),
 ];
 
 struct Gallery {

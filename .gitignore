@@ -18,3 +18,6 @@ __pycache__/
 /embedded/qemu/target
 /embedded/stm32f4/target
 !/embedded/screenshots/*.png
+
+# README and docs images.
+!/docs/images/*.png
