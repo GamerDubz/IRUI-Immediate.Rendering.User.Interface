@@ -70,10 +70,11 @@ impl WinitInput {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                f.mouse = Some(Point::new(
-                    (position.x / scale) as f32,
-                    (position.y / scale) as f32,
-                ));
+                let next = Point::new((position.x / scale) as f32, (position.y / scale) as f32);
+                if f.mouse == Some(next) {
+                    return InputResponse::NoRedraw;
+                }
+                f.mouse = Some(next);
             }
             WindowEvent::MouseInput {
                 state,
@@ -286,6 +287,8 @@ macro_rules! define_winit_runner_extras {
             reducer: ui_events_winit::WindowEventReducer,
             #[cfg(feature = "ui-events-winit")]
             ui_input: $crate::input::UiEventsInput,
+            #[cfg(feature = "clipboard")]
+            clipboard: std::cell::RefCell<Option<arboard::Clipboard>>,
         }
 
         impl RunnerExtras {
@@ -296,13 +299,12 @@ macro_rules! define_winit_runner_extras {
                 window: &winit::window::Window,
                 proxy: &winit::event_loop::EventLoopProxy<RunnerEvent>,
                 app: &$crate::ui::App<P>,
-                tag: &str,
+                _tag: &str,
             ) {
                 let mut ad =
                     accesskit_winit::Adapter::with_event_loop_proxy(el, window, proxy.clone());
                 ad.update_if_active(|| $crate::extend::build_accesskit_tree_update(app));
                 self.adapter = Some(ad);
-                println!("irui {tag}: accesskit adapter installed");
             }
             fn on_user_event<P: $crate::ui::Program>(
                 &mut self,
@@ -374,16 +376,28 @@ macro_rules! define_winit_runner_extras {
                     ad.update_if_active(|| $crate::extend::build_accesskit_tree_update(_app));
                 }
             }
-            fn paste() -> Option<String> {
+            fn paste(&self) -> Option<String> {
                 #[cfg(feature = "clipboard")]
-                return arboard::Clipboard::new().ok()?.get_text().ok();
+                {
+                    let mut guard = self.clipboard.borrow_mut();
+                    if guard.is_none() {
+                        *guard = arboard::Clipboard::new().ok();
+                    }
+                    return guard.as_mut()?.get_text().ok();
+                }
                 #[cfg(not(feature = "clipboard"))]
                 None
             }
-            fn copy(_text: &str) {
+            fn copy(&self, _text: &str) {
                 #[cfg(feature = "clipboard")]
-                if let Ok(mut cb) = arboard::Clipboard::new() {
-                    let _ = cb.set_text(_text);
+                {
+                    let mut guard = self.clipboard.borrow_mut();
+                    if guard.is_none() {
+                        *guard = arboard::Clipboard::new().ok();
+                    }
+                    if let Some(cb) = guard.as_mut() {
+                        let _ = cb.set_text(_text);
+                    }
                 }
             }
         }
@@ -449,6 +463,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         proxy: Option<EventLoopProxy<E>>,
         backend: B,
         init_error: Option<Box<dyn std::error::Error>>,
+        redraw_pending: bool,
         #[cfg(feature = "automation")]
         automation: Option<crate::automation::Automation>,
         /// Wake events sent by the automation thread and not yet received.
@@ -468,9 +483,12 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         }
     }
     impl<P: Program, E: Send + 'static, B: WinitBackend<P, E>> Loop<P, E, B> {
-        fn request_redraw(&self) {
-            if let Some(w) = &self.window {
-                w.request_redraw();
+        fn request_redraw(&mut self) {
+            if !self.redraw_pending {
+                if let Some(w) = &self.window {
+                    self.redraw_pending = true;
+                    w.request_redraw();
+                }
             }
         }
     }
@@ -604,6 +622,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                 window.set_visible(true);
             }
             window.request_redraw();
+            self.redraw_pending = true;
             (self.app, self.window) = (Some(app), Some(window));
         }
         fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
@@ -631,6 +650,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                 }
                 WindowEvent::Resized(_) => {}
                 WindowEvent::RedrawRequested => {
+                    self.redraw_pending = false;
                     if let Some(a) = &mut self.app {
                         self.backend.on_redraw(a, &mut self.input);
                         if let Some(t) = a.take_copied_text() {
@@ -669,6 +689,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         proxy: None,
         backend,
         init_error: None,
+        redraw_pending: false,
         #[cfg(feature = "automation")]
         automation: None,
         #[cfg(feature = "automation")]

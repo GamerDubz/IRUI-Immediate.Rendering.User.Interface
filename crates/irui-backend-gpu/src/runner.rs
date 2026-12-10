@@ -46,17 +46,14 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
             .create_surface(window.clone())
             .map_err(GpuError::CreateSurface)?;
         let mut r = WgpuRenderer::for_surface(&inst, surf, phys.width, phys.height)?;
-        r.resize(Size::new(phys.width as f32, phys.height as f32));
-        println!(
-            "irui windowed: adapter={:?} surface={}x{} deadline={smoke}",
-            r.adapter_name, phys.width, phys.height
-        );
+        _app.set_cpu_render(false);
         #[cfg(feature = "shaped-text")]
         {
             let sys = std::rc::Rc::new(irui_layout::shaping::CosmicTextSystem::new());
             _app.set_text_system(sys.clone());
             r.set_dynamic_text_system(sys);
         }
+        let _ = smoke;
         #[cfg(feature = "accesskit-winit")]
         {
             let _ = _app.frame_with(&irui_frontends::ui::FrameInput::default(), &mut r);
@@ -82,14 +79,16 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
     }
     fn on_redraw(&mut self, app: &mut App<P>, input: &mut WinitInput) {
         let Some(r) = &mut self.renderer else { return };
-        app.frame_with(&self.extras.take_frame(input), r);
-        self.extras.after_frame(app);
+        let stats = app.frame_with(&self.extras.take_frame(input), r);
+        if !stats.skipped {
+            self.extras.after_frame(app);
+        }
     }
     fn paste(&self) -> Option<String> {
-        RunnerExtras::paste()
+        self.extras.paste()
     }
     fn copy(&self, text: &str) {
-        RunnerExtras::copy(text);
+        self.extras.copy(text);
     }
 }
 

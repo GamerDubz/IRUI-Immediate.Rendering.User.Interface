@@ -63,6 +63,7 @@ pub(crate) fn request_device(
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some(label),
         required_features: features,
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
         ..Default::default()
     }))
     .map_err(|error| GpuError::RequestDevice(Box::new(error)))
@@ -82,13 +83,26 @@ pub(crate) fn open_device(
     Ok((dev, q, adapter.get_info().name))
 }
 
+pub(crate) fn has_adapter() -> bool {
+    pollster::block_on(
+        offscreen_instance().request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            ..Default::default()
+        }),
+    )
+    .is_ok()
+}
+
 pub(crate) fn request_offscreen(
     label: &str,
     ts: bool,
 ) -> Result<(Device, Queue, String), GpuError> {
-    let adapter = pollster::block_on(
-        offscreen_instance().request_adapter(&wgpu::RequestAdapterOptions::default()),
-    )
+    let adapter = pollster::block_on(offscreen_instance().request_adapter(
+        &wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            ..Default::default()
+        },
+    ))
     .map_err(|error| GpuError::RequestAdapter(Box::new(error)))?;
     open_device(&adapter, label, ts)
 }
@@ -104,6 +118,7 @@ pub(crate) fn map_read<T>(
         let _ = tx.send(r);
     });
     let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut spins = 0u32;
     loop {
         match rx.try_recv() {
             Ok(Ok(())) => break,
@@ -113,7 +128,12 @@ pub(crate) fn map_read<T>(
                     return Err(GpuError::ReadbackTimedOut);
                 }
                 let _ = dev.poll(wgpu::PollType::Poll);
-                std::thread::yield_now();
+                if spins < 4 {
+                    spins += 1;
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(Duration::from_micros(250));
+                }
             }
             Err(TryRecvError::Disconnected) => return Err(GpuError::ReadbackCancelled),
         }
@@ -178,15 +198,22 @@ pub(crate) fn surface_config(
     width: u32,
     height: u32,
 ) -> SurfaceConfiguration {
+    // Prefer VSync (`Fifo`) for lowest GPU/power strain and swapchain VRAM
+    // (avoids uncapped `Immediate` tearing and triple-buffered `Mailbox`).
+    let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
+        wgpu::PresentMode::Fifo
+    } else {
+        *caps
+            .present_modes
+            .first()
+            .unwrap_or(&wgpu::PresentMode::Fifo)
+    };
     SurfaceConfiguration {
         usage: TextureUsages::RENDER_ATTACHMENT,
         format,
         width: width.max(1),
         height: height.max(1),
-        present_mode: *caps
-            .present_modes
-            .first()
-            .unwrap_or(&wgpu::PresentMode::Fifo),
+        present_mode,
         alpha_mode: *caps
             .alpha_modes
             .first()
@@ -207,6 +234,7 @@ pub(crate) fn request_surface(
     pick: impl FnOnce(&[TextureFormat]) -> Option<TextureFormat>,
 ) -> Result<(Device, Queue, SurfaceConfiguration, String), GpuError> {
     let adapter = pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
         compatible_surface: Some(surface),
         ..Default::default()
     }))

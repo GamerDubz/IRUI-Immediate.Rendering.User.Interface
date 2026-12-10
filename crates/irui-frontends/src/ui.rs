@@ -641,6 +641,7 @@ impl<'a, M> Ui<'a, M> {
             focusables,
             memo,
             root,
+            Vec::new(),
         )
     }
 
@@ -660,6 +661,7 @@ impl<'a, M> Ui<'a, M> {
         focusables: &'a mut Vec<NodeId>,
         memo: &'a mut MemoCache,
         root: usize,
+        mut stack: Vec<UiFrame>,
     ) -> Self {
         let clicked = input.mouse.filter(|_| input.click_edge).and_then(|pt| {
             focusables
@@ -687,9 +689,12 @@ impl<'a, M> Ui<'a, M> {
         };
         focusables.clear();
         let root_id = arena.get(root).id;
+        stack.clear();
+        stack.push(UiFrame::new(root, root_id));
+        static DEFAULT_STYLE_HASH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
         let label_style = Style::default();
         let label_theme_text = label_style.fg;
-        let label_style_hash = label_style.hash();
+        let label_style_hash = *DEFAULT_STYLE_HASH.get_or_init(|| label_style.hash());
         Self {
             arena,
             interner,
@@ -719,7 +724,7 @@ impl<'a, M> Ui<'a, M> {
             label_style_hash,
             loc_counts: FastMap::default(),
             fmt_buf: String::new(),
-            stack: vec![UiFrame::new(root, root_id)],
+            stack,
             region_stack: Vec::new(),
             next_key: None,
             next_motion: None,
@@ -2211,8 +2216,9 @@ struct AppInner {
     scene: Vec<DisplayItem>,
     customs: WidgetRegistry,
     access_info: FastMap<NodeId, AccessInfo>,
-    hit_index: SpatialIndex,
+    hit_index: FlatSpatialIndex,
     hit_index_valid: bool,
+    cpu_render: bool,
     clipboard: Option<Box<dyn Clipboard>>,
     edit_states: FastMap<NodeId, EditState>,
     copied: Option<String>,
@@ -2392,6 +2398,7 @@ impl<P: Program> App<P> {
             fmt_buf: String::with_capacity(64),
             ui_stack: Vec::with_capacity(32),
             scale: 1.0,
+            cpu_render: true,
             ..Default::default()
         };
         Self {
@@ -2624,15 +2631,54 @@ impl<P: Program> App<P> {
         self.inner.scale
     }
 
+    /// Enable or disable the built-in CPU software framebuffer (`self.renderer`).
+    ///
+    /// Hosts that render exclusively through an external [`GpuDevice`] or native
+    /// OS/terminal backend (such as `run_windowed`, `run_native`, or `run_tui`)
+    /// call `set_cpu_render(false)` to free the CPU framebuffer memory and skip
+    /// redundant CPU software rasterization on every frame.
+    pub fn set_cpu_render(&mut self, enabled: bool) {
+        if self.inner.cpu_render == enabled {
+            return;
+        }
+        self.inner.cpu_render = enabled;
+        if enabled {
+            let s = self.inner.scale;
+            let (pw, ph) = (
+                (self.viewport.w * s).round() as u32,
+                (self.viewport.h * s).round() as u32,
+            );
+            (self.renderer.w, self.renderer.h) = (pw, ph);
+            self.renderer.fb.clear();
+            self.renderer
+                .fb
+                .resize((pw * ph) as usize, self.renderer.clear.to_argb());
+            self.inner.invalidate_layout();
+        } else {
+            self.renderer.fb = Vec::new();
+            self.inner.ink_damage = InkDamage::default();
+        }
+    }
+
+    /// Whether the built-in CPU software framebuffer is active (true by default).
+    pub fn cpu_render(&self) -> bool {
+        self.inner.cpu_render
+    }
+
     /// Resize the logical viewport. The CPU framebuffer becomes
-    /// `viewport * scale_factor()` physical pixels.
+    /// `viewport * scale_factor()` physical pixels (when CPU rendering is enabled).
     pub fn resize(&mut self, viewport: Size) {
         self.viewport = viewport;
         let s = self.inner.scale;
-        self.renderer.resize(
+        let (pw, ph) = (
             (viewport.w * s).round() as u32,
             (viewport.h * s).round() as u32,
         );
+        if self.inner.cpu_render {
+            self.renderer.resize(pw, ph);
+        } else {
+            (self.renderer.w, self.renderer.h) = (pw, ph);
+        }
         self.inner.invalidate_layout();
     }
 
@@ -2791,6 +2837,7 @@ impl<P: Program> App<P> {
                 &mut d.focusables,
                 &mut d.memo,
                 root,
+                std::mem::take(&mut d.ui_stack),
             );
             ui.lazy_pairs = std::mem::take(&mut d.lazy_pairs);
             ui.lazy_pairs.clear();
@@ -2804,10 +2851,6 @@ impl<P: Program> App<P> {
             ui.loc_counts = std::mem::take(&mut d.loc_counts);
             ui.loc_counts.clear();
             ui.fmt_buf = std::mem::take(&mut d.fmt_buf);
-            let mut st = std::mem::take(&mut d.ui_stack);
-            st.clear();
-            st.push(UiFrame::new(root, ROOT_ID));
-            ui.stack = st;
             ui.viewport = Some(self.viewport);
             ui.ext = std::mem::take(&mut d.ext);
             ui.ext.floating.clear();
@@ -2826,8 +2869,10 @@ impl<P: Program> App<P> {
             if ui.focus.is_some_and(|id| !ui.focusables.contains(&id)) {
                 *ui.focus = None;
             }
-            let live = &ui.focusables;
-            ui.edit_states.retain(|id, _| live.contains(id));
+            if !ui.edit_states.is_empty() {
+                let live = &ui.focusables;
+                ui.edit_states.retain(|id, _| live.contains(id));
+            }
             if let Some(range) = ui.ext.modal_focus.take() {
                 ui.focusables.truncate(range.end);
                 ui.focusables.drain(..range.start);
@@ -3061,7 +3106,8 @@ impl<P: Program> App<P> {
             layout_misses: d.layout_cache.misses - m0,
             ..Default::default()
         };
-        let track_ink = !self.renderer.fb.is_empty() && d.text_cache.system().is_some();
+        let track_ink =
+            d.cpu_render && !self.renderer.fb.is_empty() && d.text_cache.system().is_some();
         if damage.is_empty() && (!track_ink || identical) && !has_unused_regions {
             if !d.built_regions.is_empty() {
                 materialize_built_regions(d, true);
@@ -3214,9 +3260,9 @@ impl<P: Program> App<P> {
         }
         (stats.damage_rects, stats.damage_area) = (damage.rects.len(), damage.bounds().area());
 
-        batch_into(&d.scene, &mut d.batches);
         let sys = d.text_cache.system();
         let (batches, items) = if d.scale == 1.0 {
+            batch_into(&d.scene, &mut d.batches);
             (&d.batches[..], &d.scene[..])
         } else {
             let phys = Rect::new(0.0, 0.0, self.renderer.w as f32, self.renderer.h as f32);
@@ -3226,18 +3272,21 @@ impl<P: Program> App<P> {
             batch_into(&d.scaled_scene, &mut d.scaled_batches);
             (&d.scaled_batches[..], &d.scaled_scene[..])
         };
+        let batch_count = batches.len();
         d.last_damage.extend_from_slice(&damage.rects);
         marks[2] = ts();
         device.draw(batches, items, &d.interner);
         marks[3] = ts();
-        if d.scale == 1.0 && track_ink {
-            if let Some(sys) = sys {
+        if d.cpu_render {
+            if d.scale == 1.0 && track_ink {
+                if let Some(sys) = sys {
+                    self.renderer
+                        .render_with_ink(items, &d.interner, &damage, sys, &d.ink_damage);
+                }
+            } else {
                 self.renderer
-                    .render_with_ink(items, &d.interner, &damage, sys, &d.ink_damage);
+                    .render_with_sys(items, &d.interner, &damage, sys);
             }
-        } else {
-            self.renderer
-                .render_with_sys(items, &d.interner, &damage, sys);
         }
 
         // Commit deferred capture ranges for newly built memo regions before
@@ -3278,18 +3327,17 @@ impl<P: Program> App<P> {
         d.hit_index_valid =
             input.mouse.is_some() && d.prev_order.len() > 256 && d.prev_lazy.is_empty();
         if d.hit_index_valid {
-            d.hit_index =
-                SpatialIndex::build_flat(d.arena.as_slice(), &d.prev_rects, &d.prev_order);
+            d.hit_index.rebuild(&d.prev_rects, &d.prev_order);
         }
 
         self.stats.nodes_total += stats.nodes as u64;
         self.stats.items_total += d.scene.len() as u64;
-        self.stats.batches_total += d.batches.len() as u64;
+        self.stats.batches_total += batch_count as u64;
         self.stats.damage_rects_total += damage.rects.len() as u64;
 
         let out = FrameStats {
             items: d.scene.len(),
-            batches: d.batches.len(),
+            batches: batch_count,
             ..stats
         };
         self.record_flight(&out, started, marks);
@@ -3300,12 +3348,9 @@ impl<P: Program> App<P> {
         let m = mouse?;
         let d = &self.inner;
         if d.hit_index_valid && d.prev_order.len() > 256 {
-            let ret = d.retained_map();
             return d
                 .hit_index
-                .query(m, &ret.rects)
-                .into_iter()
-                .find(|id| ret.info.get(id).map(|(k, _)| *k) == Some(Kind::Button));
+                .topmost_matching(m, d.prev_nodes(), &d.prev_rects, |n| n.kind == Kind::Button);
         }
         Self::hover_in_flat(
             Some(m),
@@ -3365,7 +3410,7 @@ impl<P: Program> App<P> {
     pub fn hit_test(&self, p: Point) -> Vec<NodeId> {
         let d = &self.inner;
         if d.hit_index_valid {
-            return d.hit_index.query(p, &d.retained_map().rects);
+            return d.hit_index.query(p, d.prev_nodes(), &d.prev_rects);
         }
         let nodes = d.prev_nodes();
         let mut out = Vec::new();
@@ -3518,8 +3563,10 @@ impl<P: Program> App<P> {
                 return;
             }
             let np = emit_node(d, node, d.rect_of_id(node.id), parent, out);
-            for c in children(&d.arena, idx) {
-                walk(d, c, np, out);
+            let mut c = node.first_child;
+            while let Some(ci) = c {
+                walk(d, ci, np, out);
+                c = d.arena.get(ci).next_sibling;
             }
         }
         let mut out = Vec::new();
@@ -4157,5 +4204,54 @@ mod tests {
             h.frame(&bs);
             assert_eq!(h.app.model.0, exp);
         }
+    }
+
+    #[test]
+    fn disabling_cpu_render_frees_framebuffer_and_skips_cpu_raster() {
+        struct ManyButtons(usize);
+        impl ImmediateApp for ManyButtons {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.column(Style::default(), |ui| {
+                    for i in 0..300 {
+                        if ui.button(&format!("btn-{i}")) {
+                            self.0 = i;
+                        }
+                    }
+                });
+            }
+        }
+        let mut app = App::<Immediate<ManyButtons>>::new(ManyButtons(0), Size::new(400.0, 9000.0));
+        assert!(app.cpu_render());
+        assert!(!app.renderer.fb.is_empty());
+
+        app.set_cpu_render(false);
+        assert!(!app.cpu_render());
+        assert!(app.renderer.fb.is_empty());
+        app.resize(Size::new(320.0, 9000.0));
+        assert!(app.renderer.fb.is_empty());
+        assert_eq!((app.renderer.w, app.renderer.h), (320, 9000));
+
+        let mut gpu = NullGpu::default();
+        let stats = app.frame_with(
+            &FrameInput {
+                mouse: Some(Point::new(10.0, 10.0)),
+                ..Default::default()
+            },
+            &mut gpu,
+        );
+        assert!(!stats.skipped);
+        assert_eq!(gpu.draw_calls, 1);
+        assert_eq!(app.renderer.pixels_written, 0);
+        assert_eq!(app.renderer.items_painted, 0);
+        // FlatSpatialIndex handles >256-node hit_test and hover without retained_map().
+        let hits = app.hit_test(Point::new(10.0, 10.0));
+        assert!(!hits.is_empty());
+        assert!(app.hover_at(Some(Point::new(10.0, 10.0))).is_some());
+
+        // Re-enabling reallocates the CPU framebuffer and paints normally.
+        app.set_cpu_render(true);
+        assert_eq!(app.renderer.fb.len(), 320 * 9000);
+        app.frame(&FrameInput::default());
+        assert!(app.renderer.pixels_written > 0);
     }
 }

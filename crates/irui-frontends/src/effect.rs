@@ -81,6 +81,7 @@ use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
@@ -373,6 +374,7 @@ type HostWaker = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct Shared {
+    has_woken: AtomicBool,
     woken: Mutex<Vec<usize>>,
     host: Mutex<Option<HostWaker>>,
 }
@@ -380,6 +382,7 @@ struct Shared {
 impl Shared {
     fn wake(&self, id: usize) {
         lock(&self.woken).push(id);
+        self.has_woken.store(true, Ordering::Release);
         let host = lock(&self.host).clone();
         if let Some(h) = host {
             h();
@@ -473,6 +476,7 @@ impl<M: Clone> Runtime<M> {
                         }
                     };
                     lock(&self.shared.woken).push(id);
+                    self.shared.has_woken.store(true, Ordering::Release);
                 }
             }
         }
@@ -503,13 +507,21 @@ impl<M: Clone> Runtime<M> {
     /// Move everything that is due into the message queue: expired timers and
     /// subscriptions, and the output of futures whose wakers fired.
     pub(crate) fn poll(&mut self, now: Instant) {
-        let (mut due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timers)
-            .into_iter()
-            .filter(|t| !is_aborted(&t.abort))
-            .partition(|t| t.at <= now);
-        self.timers = keep;
-        due.sort_by_key(|t| t.at);
-        self.queue.extend(due.into_iter().map(|t| t.msg));
+        if !self.timers.is_empty() {
+            let needs_work = self
+                .timers
+                .iter()
+                .any(|t| is_aborted(&t.abort) || t.at <= now);
+            if needs_work {
+                let (mut due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timers)
+                    .into_iter()
+                    .filter(|t| !is_aborted(&t.abort))
+                    .partition(|t| t.at <= now);
+                self.timers = keep;
+                due.sort_by_key(|t| t.at);
+                self.queue.extend(due.into_iter().map(|t| t.msg));
+            }
+        }
         for s in &mut self.subs {
             if s.next <= now {
                 self.queue.push_back(s.msg.clone());
@@ -518,6 +530,9 @@ impl<M: Clone> Runtime<M> {
                     s.next = now + s.period;
                 }
             }
+        }
+        if !self.shared.has_woken.swap(false, Ordering::AcqRel) {
+            return;
         }
         let woken = std::mem::take(&mut *lock(&self.shared.woken));
         for id in woken {
