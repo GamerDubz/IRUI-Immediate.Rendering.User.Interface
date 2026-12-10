@@ -200,9 +200,7 @@ pub fn run_windowed_cpu<P: Program>(
         }
         fn on_redraw(&mut self, app: &mut App<P>, input: &mut WinitInput) {
             let stats = app.frame(&self.extras.take_frame(input));
-            if !stats.skipped {
-                self.extras.after_frame(app);
-            }
+            self.extras.after_frame(app);
             if !stats.skipped || self.force_full {
                 let ok = self.present(app);
                 self.force_full = !ok;

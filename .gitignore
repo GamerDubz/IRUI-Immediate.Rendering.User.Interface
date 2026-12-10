@@ -2,6 +2,9 @@
 /PLAN.md
 /ROADMAP.md
 /PERF.md
+/.claude/
+/.remember/
+/compare-bench/
 *.ppm
 *.png
 __pycache__/

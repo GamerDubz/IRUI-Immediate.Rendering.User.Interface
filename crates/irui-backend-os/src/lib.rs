@@ -1,10 +1,10 @@
-//! # irui-backend-os — IRUI Layer 4, native OS projector
+//! # irui-backend-os — **Experimental** IRUI Layer 4 native OS projector
 //!
 //! Platform-neutral [`Projector`] diffs arena snapshots onto a [`NativeHost`]
-//! (Win32, AppKit, GTK4, or UIKit).
-//! AppKit host (feature `appkit`), the GTK4 host (feature `gtk`), and the
-//! UIKit host (feature `uikit`) project controls and expose native events
-//! for the application to consume.
+//! (Win32, AppKit, GTK4, or UIKit). Only the Win32 host currently ships a
+//! complete message loop (`windows_host::run`); the AppKit (`appkit`), GTK4
+//! (`gtk`), and UIKit (`uikit`) hosts are experimental projection prototypes
+//! without platform event loops yet.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 #![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]

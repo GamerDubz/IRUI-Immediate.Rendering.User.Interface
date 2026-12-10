@@ -1,41 +1,28 @@
-# IRUI project index
+# Prior art and dependencies
 
-This index credits projects evaluated for IRUI and describes their role.
-See [Architecture](ARCHITECTURE.md) for design decisions.
+IRUI builds on proven ideas across the Rust UI ecosystem. See
+[Architecture](ARCHITECTURE.md) and the [ADRs](docs/adr) for design rationale.
 
-## Projects and what IRUI uses
+## Design influences
 
-**Idea** means an IRUI implementation inspired by a reference, not an imported toolkit. **Dependency** means code IRUI calls behind an optional feature. **Benchmark** means it runs outside the library. **Survey** means no implementation or compatibility claim.
+| Project | What informed IRUI |
+| --- | --- |
+| [GPUI](https://github.com/zed-industries/gpui) | Retained scene, instanced GPU quad batching, and high-throughput element trees. |
+| [egui](https://github.com/emilk/egui) | Direct immediate-mode ergonomics and inline widget responses. |
+| [Iced](https://github.com/iced-rs/iced) | Elm-style `Program` (`Model`, `Msg`, `update`, `view`), `Task`, and `Subscription`. |
+| [Slint](https://github.com/slint-ui/slint) | Reactive signals with no-op equal writes and low-RAM strip rendering for microcontrollers. |
+| [Xilem](https://github.com/linebender/xilem) / Masonry | Headless widget testing, accessibility-first architecture, and declarative reconciliation patterns. |
+| [Floem](https://github.com/lapce/floem) | Fine-grained signals and spring/easing animations. |
+| [CPUI](https://cpui.io/guides/performance/) | Damage-scoped software rasterization sharing the same scene as the GPU backend. |
 
-| Project | Status | What we took or tested | Where to look |
-| --- | --- | --- | --- |
-| [GPUI (Zed)](https://github.com/zed-industries/gpui) | Idea; benchmark engine | Retained scene and batched GPU drawing as design references. Bare GPUI Pre runs the matched standalone list comparison; it is not an IRUI runtime dependency. | [Architecture](ARCHITECTURE.md), [GPUI benchmark](https://github.com/QromaDigital/IRUI-compare-bench/blob/main/gpui-list/README.md) |
-| CPUI (DEEIX) | Idea; published reference | CPU rendering from the same scene, no idle draw, damage-scoped paint, fixed-row virtualization and an immediate API. Its published timings are not our benchmark results. | [Architecture](ARCHITECTURE.md), [published numbers](https://cpui.io/guides/performance/) |
-| egui | Idea; benchmark | Inline widget responses and immediate UI style. The matched list comparison uses bare egui for the same visible rows, with no egui in the default IRUI library. | [Guide](GUIDE.md), [matched list](https://github.com/QromaDigital/IRUI-compare-bench/blob/main/gpui-list/README.md) |
-| Iced / libcosmic / iced_aw | Idea; Iced benchmark | Elm-style `Program`, model, messages, update and view. Cancelling a pending app wake is in [PR #32](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/pull/32). libcosmic and iced_aw are design references, not bundled widgets. | [Guide](GUIDE.md) |
-| Slint | Idea; benchmark | Tracked signals and no-op equal writes; standalone software-renderer comparison. Caller-owned buffers and low-memory strips are in [PR #30](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/pull/30) and [PR #34](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/pull/34). No Slint runtime or syntax compatibility. | [Architecture](ARCHITECTURE.md) |
-| Xilem / Masonry | Idea | Declarative views, reconciliation and headless widget-test patterns; no foreign runtime. | [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) |
-| Floem / Rosin | Idea | Signals and styling as design references; spring/easing animation. IRUI still rebuilds its view and uses a hash to skip unchanged work. | [Architecture](ARCHITECTURE.md), [skip-gate ADR](docs/adr/0001-structural-hash-skip-gate.md) |
-| Kas / Vizia / kittest | Idea | Accessibility-first widgets and role-based headless checks. IRUI uses its own harness, not kittest. | [Testing](TESTING.md), [Architecture](ARCHITECTURE.md) |
-| Blit | Blueprint | Layout validation, motion, ambient context and damage/presentation ideas. The ADR separates verified code from notes; not a dependency. | [Blit ADR](docs/adr/0005-blit-blueprint-study.md) |
-| Glacex / microui / Ratatui | Idea | Shared unit quad with per-instance data; simple immediate UI; terminal presentation over a shared scene. | [Architecture](ARCHITECTURE.md) |
-| slotmap / rustc-hash / lasso / rstar | Idea | In-house generational handles, fast hashing, interning and spatial lookup instead of adding core dependencies. | [Architecture](ARCHITECTURE.md) |
-| [Fastframe](https://fastframe.dev/components/) | Idea; benchmark | Native component gallery and a fixed-viewport list comparison. The final harness excludes raster and presentation; it does not measure actual scrolling. | [Gallery PR #12](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/pull/12), [current harness](https://github.com/QromaDigital/IRUI-compare-bench/blob/main/fastframe-list/README.md) |
-| [GPUI Kit](https://github.com/longbridge/gpui-kit) | Idea; benchmark | Accessible gallery buttons and fixed-row navigation; historical same-visible-row preparation comparison. The current harness uses bare GPUI and egui; old GPUI Kit results are not standalone framework results. | [Gallery PR #13](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/pull/13), [current harness](https://github.com/QromaDigital/IRUI-compare-bench/blob/main/gpui-list/README.md) |
-| [Rust GPUI Cookbook](https://github.com/BriteSnow/rust-gpui-cookbook) | Reference | GPUI examples worth consulting; no separately attributable landed change verified in this snapshot. | [Upstream examples](https://github.com/BriteSnow/rust-gpui-cookbook) |
-| [Rune](https://github.com/unstablebuild/rune) | Idea; shipped | Editor/log redraw fixtures at 1080p/4K and a bounded, on-demand Unicode GPU atlas. No Rune code or dependency; not full text-run shaping or color emoji. | [PR #15](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/pull/15), [pixel parity test](tests/text_damage.rs) |
-| [Native Shell](https://nsh.dev/docs/platforms/) | Idea; shipped | Referenced platform-owned input and menus. Win32 EDIT value delivery and menu commands are separate slices; real IME and assistive technology remain unverified. | [PR #31](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/pull/31), [PR #35](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/pull/35) |
-| [Rune UI](https://github.com/anomalyco/rune/) | Idea; shipped | Deterministic input replay with a stable accessibility snapshot and PPM for IRUI's test counter. No writable MCP tools, arbitrary app recording or Rune dependency. | [PR #33](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/pull/33) |
-| [zgui](https://zgui.zortax.de/docs/getting-started/what-zgui-is) | Idea; shipped | A built-in leaf with both dimensions fixed no longer enters intrinsic measurement. No CSS engine or retained-pipeline replacement. | [PR #36](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/pull/36) |
-| [Tauri](https://v2.tauri.app/concept/process-model/) | Survey | System WebView app-shell reference. Only compare matched startup, packaging and process-tree memory, not native UI rendering. No implementation or benchmark run. | [Process model](https://v2.tauri.app/concept/process-model/) |
-| [Rustls](https://github.com/rustls/rustls/tree/v/0.23.48/ci-bench) | Idea; benchmark | Separate CPU instruction counts from elapsed time; no TLS dependency or runtime changes. | [Optional Callgrind replay](https://github.com/QromaDigital/IRUI-compare-bench/blob/main/fastframe-list/README.md#instruction-counts-optional-linux) |
-| [Woxi](https://woxi.ad-si.com/) | Survey | Its interpreter serves several frontends. IRUI already shares a core across frontends; no Wolfram interpreter integration planned. | [Architecture](ARCHITECTURE.md) |
-| [Lampiao](https://github.com/cassiomc1/lampiao) | Idea; tooling | Reproducible headless inputs inspired a pasteable JSONL smoke test. No 3D engine, asset pipeline or code imported. | [CLI and MCP server](docs/cli.md) |
-| [Sculta](https://github.com/wrong-nebula/sculta) | Reference | Small agent-facing surface and headless inspection reinforce keeping IRUI's current four read-only tools. No GPL code or CAD kernel imported. | [CLI and MCP server](docs/cli.md) |
-| [Truck](https://github.com/ricosjp/truck) | Survey | Apache-2.0 CAD kernel evaluated as a possible source of STEP import and tessellation for an external host. | [Extension seams](docs/adr/0003-three-seams-not-semantic-adapters.md) |
-| [wgpu](https://github.com/gfx-rs/wgpu) / winit | Dependencies | Native/offscreen GPU renderer, event loop and window integration. | [GPU manifest](crates/irui-backend-gpu/Cargo.toml), [lockfile](Cargo.lock) |
-| vello_cpu / tiny-skia / softbuffer | Dependencies | Optional vector CPU rendering, damage-scoped CPU paint and CPU framebuffer presentation. | [Architecture](ARCHITECTURE.md), [features](Cargo.toml) |
-| cosmic-text / swash / ropey | Dependencies | Optional shaping/rasterization and rope-backed editor storage. | [Layout manifest](crates/irui-layout/Cargo.toml), [features](Cargo.toml) |
-| Taffy / ui-events / ui-events-winit | Dependencies | Optional flex/grid/block layout and normalized input. IRUI's built-in layout remains the default. | [Architecture](ARCHITECTURE.md), [features](Cargo.toml) |
-| AccessKit / accesskit-winit / arboard / crossterm / rfd / Serde JSON | Dependencies | Optional accessibility, clipboard, terminal, native file dialogs and CLI/MCP JSON. | [Features](Cargo.toml) |
-| Freya / Dioxus / Blitz / Snow UI / GPUI-CE / gpui-component / Cushy / Tessera / zgx / rui / Rosace / Teksilo / egui_dock / egui_plot / embedded-graphics / Bevy UI / Fyrox / macroquad | Survey | Tracked as possible frontend, widget, layout, rendering or tooling references. | [Extension seams](docs/adr/0003-three-seams-not-semantic-adapters.md) |
+## Core optional dependencies
+
+| Crate | Purpose |
+| --- | --- |
+| `wgpu` / `winit` | Cross-platform GPU rendering, windowing, HiDPI, and IME. |
+| `cosmic-text` / `swash` | Text shaping, system font fallback, and glyph rasterization. |
+| `softbuffer` | Zero-GPU CPU framebuffer presentation. |
+| `accesskit` / `accesskit_winit` | Native platform accessibility trees (UI Automation, NSAccessibility, AT-SPI). |
+| `taffy` | Optional CSS Flexbox/Grid layout engine behind IRUI's `Style`. |
+| `ropey` / `unicode-segmentation` | Rope-backed large text documents and grapheme-cluster editing. |
+| `arboard` / `rfd` | OS clipboard and native file dialogs. |

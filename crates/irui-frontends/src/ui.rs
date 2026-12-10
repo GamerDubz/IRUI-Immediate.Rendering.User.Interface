@@ -2538,8 +2538,6 @@ impl<P: Program> App<P> {
         pub fn retained(&self) -> &Retained { self.inner.retained_map() }
         /// Subtrees cached by `Ui::memo` and `Ui::reactive`.
         pub fn memo_cache(&self) -> &MemoCache { &self.inner.memo }
-        /// Writes the CPU framebuffer as a binary PPM image.
-        pub fn write_ppm(&self, path: &str) -> std::io::Result<()> { self.renderer.write_ppm(path) }
         /// Run `msg` through [`Program::update`] now and start the task it
         /// returns. Its messages arrive on later frames.
         pub fn dispatch(&mut self, msg: P::Msg) { self.update(msg); }
@@ -2688,6 +2686,41 @@ impl<P: Program> App<P> {
     /// Whether the built-in CPU software framebuffer is active (true by default).
     pub fn cpu_render(&self) -> bool {
         self.inner.cpu_render
+    }
+
+    /// Writes the current scene as a binary PPM image. With CPU rendering
+    /// disabled, rasterizes a snapshot on demand at the physical viewport size.
+    pub fn write_ppm(&self, path: &str) -> std::io::Result<()> {
+        if self.inner.cpu_render {
+            return self.renderer.write_ppm(path);
+        }
+        let (width, height) = (self.renderer.w, self.renderer.h);
+        if width.checked_mul(height).is_none() {
+            return Err(std::io::Error::other(
+                "viewport is too large to write a PPM",
+            ));
+        }
+        let items = if self.inner.scale == 1.0 {
+            &self.inner.scene
+        } else {
+            &self.inner.scaled_scene
+        };
+        self.rasterize_snapshot(width, height, items)
+            .write_ppm(path)
+    }
+
+    pub(crate) fn rasterize_snapshot(
+        &self,
+        width: u32,
+        height: u32,
+        items: &[DisplayItem],
+    ) -> CpuRenderer {
+        let mut renderer = CpuRenderer::new(width, height, self.renderer.clear);
+        let damage = Damage {
+            rects: vec![Rect::new(0.0, 0.0, width as f32, height as f32)],
+        };
+        renderer.render_with_sys(items, self.interner(), &damage, self.text_cache().system());
+        renderer
     }
 
     /// Resize the logical viewport. The CPU framebuffer becomes
@@ -3131,9 +3164,12 @@ impl<P: Program> App<P> {
             layout_misses: d.layout_cache.misses - m0,
             ..Default::default()
         };
-        let track_ink =
-            d.cpu_render && !self.renderer.fb.is_empty() && d.text_cache.system().is_some();
-        if damage.is_empty() && (!track_ink || identical) && !has_unused_regions {
+        let has_shaped_text = d.text_cache.system().is_some();
+        let track_ink = d.cpu_render && !self.renderer.fb.is_empty() && has_shaped_text;
+        // Shaped ink can extend outside an empty layout rectangle. An external
+        // renderer still needs the changed scene even when CPU ink tracking is off.
+        let refresh_shaped_scene = !identical && (track_ink || (!d.cpu_render && has_shaped_text));
+        if damage.is_empty() && !refresh_shaped_scene && !has_unused_regions {
             if !d.built_regions.is_empty() {
                 materialize_built_regions(d, true);
             }
@@ -4250,6 +4286,57 @@ mod tests {
             h.frame(&bs);
             assert_eq!(h.app.model.0, exp);
         }
+    }
+
+    #[test]
+    fn shaped_scene_updates_without_cpu_framebuffer() {
+        struct OverhangingLabel(bool);
+        impl ImmediateApp for OverhangingLabel {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                let label = if self.0 { "second" } else { "first" };
+                ui.label_styled(label, Style::default().height(0.0));
+            }
+        }
+
+        let mut app = App::<Immediate<OverhangingLabel>>::new(
+            OverhangingLabel(false),
+            Size::new(200.0, 60.0),
+        );
+        app.set_cpu_render(false);
+        app.set_text_system(Rc::new(DefaultTextSystem));
+        let mut gpu = NullGpu::default();
+        app.frame_with(&FrameInput::default(), &mut gpu);
+        assert_eq!(app.scene_texts(), ["first"]);
+
+        app.model.0 = true;
+        app.frame_with(&FrameInput::default(), &mut gpu);
+        assert_eq!(app.scene_texts(), ["second"]);
+        assert_eq!(gpu.draw_calls, 2);
+        assert!(app.renderer.fb.is_empty());
+    }
+
+    #[test]
+    fn skipped_paint_can_change_the_accessibility_tree() {
+        struct AccessibleLabel(bool);
+        impl ImmediateApp for AccessibleLabel {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.label("static appearance");
+                ui.set_access(
+                    ui.last_node_id().unwrap(),
+                    AccessRole::Text,
+                    if self.0 { "updated" } else { "initial" },
+                );
+            }
+        }
+
+        let mut app =
+            App::<Immediate<AccessibleLabel>>::new(AccessibleLabel(false), Size::new(200.0, 60.0));
+        app.frame(&FrameInput::default());
+        assert_eq!(app.accessibility_tree()[0].label, "initial");
+
+        app.model.0 = true;
+        assert!(app.frame(&FrameInput::default()).skipped);
+        assert_eq!(app.accessibility_tree()[0].label, "updated");
     }
 
     #[test]

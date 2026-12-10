@@ -83,16 +83,6 @@ pub(crate) fn open_device(
     Ok((dev, q, adapter.get_info().name))
 }
 
-pub(crate) fn has_adapter() -> bool {
-    pollster::block_on(
-        offscreen_instance().request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            ..Default::default()
-        }),
-    )
-    .is_ok()
-}
-
 pub(crate) fn request_offscreen(
     label: &str,
     ts: bool,

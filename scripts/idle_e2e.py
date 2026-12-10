@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end idle check on a real window (Linux/X11).
 
-Starts an IRUI example with the automation endpoint on, then checks that:
+Runs a relocated IRUI counter with the automation endpoint on, then checks that:
   1. while nobody touches it, the window renders 0 frames and uses ~0 CPU;
   2. pointer motion over empty space renders no pixels (every frame skipped);
   3. a click repaints once, then the window goes back to 0 frames.
@@ -59,9 +59,10 @@ def main():
             failures.append(what)
 
     with tempfile.TemporaryDirectory() as tmp:
+        relocated = shutil.copy2(exe, os.path.join(tmp, "windowed_cpu"))
         addr_file = os.path.join(tmp, "addr")
         env = dict(os.environ, IRUI_AUTOMATION="1", IRUI_AUTOMATION_ADDR_FILE=addr_file)
-        app = subprocess.Popen([exe], env=env)
+        app = subprocess.Popen([relocated], cwd=tmp, env=env)
         try:
             for _ in range(200):
                 if os.path.exists(addr_file) and os.path.getsize(addr_file):
@@ -74,8 +75,17 @@ def main():
             with open(addr_file) as f:
                 ep = Endpoint(f.read().strip())
 
-            # Let the first frame, window mapping and compositor settle.
-            time.sleep(1.0)
+            # AccessKit can build the scene while the window is hidden. The
+            # runner clears that layout before the first visible frame.
+            for _ in range(200):
+                if "count: 0" in ep(cmd="texts")["texts"] and any(
+                    node["label"] == "count: 0" for node in ep(cmd="tree")["nodes"]
+                ):
+                    break
+                time.sleep(0.05)
+            else:
+                sys.exit("the relocated app never rendered its initial counter")
+            print("PASS relocated app rendered its initial counter")
 
             # 1. Untouched window.
             s0, c0 = ep(cmd="stats"), cpu_seconds(app.pid)
@@ -116,10 +126,9 @@ def main():
                 print("SKIP pointer motion (xdotool not installed)")
 
             # 3. A click repaints, then the window sleeps again.
-            before = ep(cmd="texts")["texts"]
             ep(cmd="click", label="+")
             after = ep(cmd="texts")["texts"]
-            check(before != after, f"click changed the window: {after}")
+            check("count: 1" in after, f"click incremented the counter: {after}")
             s0 = ep(cmd="stats")
             time.sleep(2)
             s1 = ep(cmd="stats")
