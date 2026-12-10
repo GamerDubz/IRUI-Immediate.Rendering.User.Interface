@@ -19,7 +19,7 @@ use irui_core::Size;
 use {
     irui_backend_cpu::tiny_skia_backend::TinySkiaDevice,
     irui_core::backend::{Frame, IRUIBackend},
-    irui_core::render::{Batch, DisplayItem, GpuDevice},
+    irui_core::render::{Batch, DisplayItem, GpuDevice, ImageStore},
     irui_frontends::ui::FrameInput,
 };
 
@@ -55,6 +55,18 @@ impl FallbackDevice {
 
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 impl GpuDevice for FallbackDevice {
+    fn set_clear(&mut self, color: irui_core::Color) {
+        if let Self::Gpu(device) = self {
+            GpuDevice::set_clear(&mut **device, color);
+        }
+    }
+
+    fn sync_images(&mut self, images: &ImageStore) {
+        if let Self::Gpu(device) = self {
+            GpuDevice::sync_images(&mut **device, images);
+        }
+    }
+
     fn draw(
         &mut self,
         batches: &[Batch],

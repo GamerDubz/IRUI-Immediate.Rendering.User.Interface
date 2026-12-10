@@ -2233,6 +2233,8 @@ struct AppInner {
     pending_force: Vec<NodeId>,
     last_damage: Vec<Rect>,
     ink_damage: InkDamage,
+    previous_shadows: Vec<DisplayItem>,
+    next_shadows: Vec<DisplayItem>,
     context: Option<Box<dyn Any + Send>>,
     focus: Option<NodeId>,
     focusables: Vec<NodeId>,
@@ -2719,7 +2721,13 @@ impl<P: Program> App<P> {
         let damage = Damage {
             rects: vec![Rect::new(0.0, 0.0, width as f32, height as f32)],
         };
-        renderer.render_with_sys(items, self.interner(), &damage, self.text_cache().system());
+        renderer.render_with_assets(
+            items,
+            self.interner(),
+            &damage,
+            self.text_cache().system(),
+            Some(&self.inner.images),
+        );
         renderer
     }
 
@@ -3169,7 +3177,21 @@ impl<P: Program> App<P> {
         // Shaped ink can extend outside an empty layout rectangle. An external
         // renderer still needs the changed scene even when CPU ink tracking is off.
         let refresh_shaped_scene = !identical && (track_ink || (!d.cpu_render && has_shaped_text));
-        if damage.is_empty() && !refresh_shaped_scene && !has_unused_regions {
+        let refresh_effects_scene = !identical
+            && damage.is_empty()
+            && (!d.previous_shadows.is_empty()
+                || d.scene
+                    .iter()
+                    .any(|item| matches!(item, DisplayItem::PushClip { .. }))
+                || d.arena
+                    .as_slice()
+                    .iter()
+                    .any(|node| node.style.clip || node.style.shadow.is_some()));
+        if damage.is_empty()
+            && !refresh_shaped_scene
+            && !refresh_effects_scene
+            && !has_unused_regions
+        {
             if !d.built_regions.is_empty() {
                 materialize_built_regions(d, true);
             }
@@ -3184,6 +3206,11 @@ impl<P: Program> App<P> {
 
         marks[1] = ts();
         let dmg_bounds = damage.bounds();
+        let had_clip = d.cpu_render
+            && !identical
+            && d.scene
+                .iter()
+                .any(|item| matches!(item, DisplayItem::PushClip { .. }));
         d.scene.clear();
         let scene_gen = d.scene_gen;
         let hover = input.mouse;
@@ -3313,6 +3340,36 @@ impl<P: Program> App<P> {
                 }
             },
         );
+        if d.cpu_render {
+            // shortcut: clipped content can overflow its layout bounds. Repaint on tree
+            // changes until the retained tree tracks clipped subtree paint bounds.
+            if !identical
+                && (had_clip
+                    || d.scene
+                        .iter()
+                        .any(|item| matches!(item, DisplayItem::PushClip { .. })))
+            {
+                damage.add(vp_rect);
+            }
+            d.next_shadows.extend(
+                d.scene
+                    .iter()
+                    .filter(|item| matches!(item, DisplayItem::Shadow { .. }))
+                    .cloned(),
+            );
+            for (index, item) in d.previous_shadows.iter().enumerate() {
+                if Some(item) != d.next_shadows.get(index) {
+                    damage.add(item.bounds());
+                }
+            }
+            for (index, item) in d.next_shadows.iter().enumerate() {
+                if Some(item) != d.previous_shadows.get(index) {
+                    damage.add(item.bounds());
+                }
+            }
+            std::mem::swap(&mut d.previous_shadows, &mut d.next_shadows);
+            d.next_shadows.clear();
+        }
         let snap = |rects: &mut [Rect], s: f32, bounds: Rect| {
             for r in rects {
                 let (x, y) = ((r.x * s).floor(), (r.y * s).floor());
@@ -4286,6 +4343,55 @@ mod tests {
             h.frame(&bs);
             assert_eq!(h.app.model.0, exp);
         }
+    }
+
+    #[test]
+    fn removing_shadow_repaints_outside_its_layout() {
+        struct ShadowedBox(bool);
+        impl ImmediateApp for ShadowedBox {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                let mut style = Style::default()
+                    .width(20.0)
+                    .height(20.0)
+                    .margin(Edges::all(20.0))
+                    .bg(Color::WHITE);
+                if self.0 {
+                    style =
+                        style.shadow(Shadow::new(Point::new(12.0, 0.0), 6.0, 0.0, Color::WHITE));
+                }
+                ui.column(style, |_| {});
+            }
+        }
+
+        let mut app = App::<Immediate<ShadowedBox>>::new(ShadowedBox(true), Size::new(100.0, 75.0));
+        app.frame(&FrameInput::default());
+        let with_shadow = app.renderer.fb.clone();
+        app.model.0 = false;
+        app.frame(&FrameInput::default());
+        let expected = app.rasterize_snapshot(100, 75, app.scene());
+        assert_ne!(with_shadow, expected.fb);
+        assert_eq!(app.renderer.fb, expected.fb);
+    }
+
+    #[test]
+    fn on_demand_snapshot_renders_registered_images() {
+        struct Badge;
+        impl ImmediateApp for Badge {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.image("badge", Style::default().width(10.0).height(10.0));
+            }
+        }
+
+        let mut app = App::<Immediate<Badge>>::new(Badge, Size::new(40.0, 40.0));
+        app.set_cpu_render(false);
+        let green = Color::rgb(20, 200, 90);
+        app.register_image(
+            "badge",
+            ImageData::new(1, 1, vec![green.r, green.g, green.b, 255]).unwrap(),
+        );
+        app.frame(&FrameInput::default());
+        let image = app.rasterize_snapshot(40, 40, app.scene());
+        assert_eq!(image.pixel(5, 5), green);
     }
 
     #[test]

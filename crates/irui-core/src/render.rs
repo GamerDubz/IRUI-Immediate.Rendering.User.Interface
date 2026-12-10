@@ -5,7 +5,7 @@
 use crate::core::*;
 use crate::geom::{ceilf, floorf, sqrtf};
 use crate::tree::Damage;
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 #[cfg(feature = "std")]
 use std::io::Write;
 
@@ -13,11 +13,11 @@ use std::io::Write;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageData {
     /// Width in pixels.
-    pub width: u32,
+    width: u32,
     /// Height in pixels.
-    pub height: u32,
+    height: u32,
     /// Tightly packed RGBA8 pixel bytes (`width * height * 4`).
-    pub rgba: Vec<u8>,
+    rgba: Arc<[u8]>,
 }
 
 impl ImageData {
@@ -33,8 +33,29 @@ impl ImageData {
         Some(Self {
             width,
             height,
-            rgba,
+            rgba: rgba.into(),
         })
+    }
+
+    /// Width in pixels.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Height in pixels.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Tightly packed, straight-alpha RGBA8 bytes.
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+
+    /// Whether both handles share the same immutable pixel data.
+    #[doc(hidden)]
+    pub fn shares_pixels(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.rgba, &other.rgba)
     }
 }
 
@@ -61,7 +82,7 @@ pub struct TextItem {
 }
 
 /// One paint operation in the backend-neutral scene, in paint order.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DisplayItem {
     /// A filled, optionally rounded and bordered rectangle.
     Rect {
@@ -118,12 +139,10 @@ pub enum DisplayItem {
         /// Stroke colour.
         color: Color,
     },
-    /// Push a clipping rectangle onto the render clip stack.
+    /// Push an axis-aligned clipping rectangle onto the render clip stack.
     PushClip {
         /// Clip rectangle.
         rect: Rect,
-        /// Corner radius of the clip region.
-        radius: f32,
     },
     /// Pop the most recently pushed clipping rectangle.
     PopClip,
@@ -136,7 +155,7 @@ impl DisplayItem {
             | Self::Image { rect, .. }
             | Self::Border { rect, .. }
             | Self::PushClip { rect, .. } => *rect,
-            Self::Shadow { rect, blur, .. } => rect.inflate((*blur).max(0.0)),
+            Self::Shadow { rect, blur, .. } => rect.inflate((*blur).max(1.0)),
             Self::Line { a, b, width, .. } => {
                 let pad = (*width * 0.5 + 1.0).max(1.0);
                 let x0 = a.x.min(b.x) - pad;
@@ -478,10 +497,7 @@ fn transform_item(it: &DisplayItem, scale: f32, dx: f32, dy: f32) -> DisplayItem
             width: width * scale,
             color: *color,
         },
-        DisplayItem::PushClip { rect, radius } => DisplayItem::PushClip {
-            rect: tr(rect),
-            radius: radius * scale,
-        },
+        DisplayItem::PushClip { rect } => DisplayItem::PushClip { rect: tr(rect) },
         DisplayItem::PopClip => DisplayItem::PopClip,
     }
 }
@@ -2730,7 +2746,6 @@ mod tests {
             },
             DisplayItem::PushClip {
                 rect: Rect::new(35.0, 10.0, 8.0, 10.0),
-                radius: 0.0,
             },
             DisplayItem::Rect {
                 rect: Rect::new(35.0, 10.0, 20.0, 10.0),

@@ -507,7 +507,7 @@ pub struct Style {
     pub border_width: f32,
     /// Optional drop shadow drawn behind this node.
     pub shadow: Option<Shadow>,
-    /// Clip descendant painting to this container's bounds.
+    /// Clip descendant painting to this container's rectangular bounds.
     pub clip: bool,
     /// Space between the border and the children.
     pub padding: Edges,
@@ -607,7 +607,7 @@ impl Style {
         border_width(v: f32) => border_width = v.max(0.0);
         /// Draws a soft drop shadow behind this node.
         shadow(v: Shadow) => shadow = Some(v);
-        /// Clips descendant painting to this container's bounds.
+        /// Clips descendant painting to this container's rectangular bounds.
         clip() => clip = true;
         /// Lays children out in this many equal columns (at least 1).
         grid_cols(v: usize) => grid_cols = Some(v.max(1));

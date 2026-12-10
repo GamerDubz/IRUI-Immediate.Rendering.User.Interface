@@ -4,7 +4,17 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+### Added
+
+- The built-in CPU renderer and wgpu renderer draw registered RGBA8 images,
+  rounded borders, vector lines, and drop shadows. `Style::clip()` clips
+  descendant painting to the container's rectangular bounds.
+
 ### Changed
+
+- Desktop defaults enable shaped system fonts, clipboard support, and
+  grapheme-aware editing. Headless apps can still use the built-in bitmap
+  font.
 
 - When the number of GPU draw instances stays the same, the wgpu renderer
   uploads only the range of instances that changed.

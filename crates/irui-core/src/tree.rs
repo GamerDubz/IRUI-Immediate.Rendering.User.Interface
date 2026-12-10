@@ -1389,6 +1389,22 @@ pub fn diff_flat(
     d
 }
 
+fn shadow_item(rect: Rect, style: &Style) -> Option<DisplayItem> {
+    let shadow = style.shadow?;
+    let caster = Rect::new(
+        rect.x + shadow.offset.x - shadow.spread,
+        rect.y + shadow.offset.y - shadow.spread,
+        rect.w + 2.0 * shadow.spread,
+        rect.h + 2.0 * shadow.spread,
+    );
+    (!caster.is_empty() && shadow.color.a != 0).then_some(DisplayItem::Shadow {
+        rect: caster,
+        radius: (style.radius + shadow.spread).max(0.0),
+        blur: shadow.blur,
+        color: shadow.color,
+    })
+}
+
 /// Zero-HashMap flat scene builder using arena-indexed rects, safe viewport
 /// culling, and lazy region emission.
 #[doc(hidden)]
@@ -1429,6 +1445,11 @@ pub fn build_scene_flat<F>(
     {
         #[inline]
         fn visible_in(&self, node: &Node, rect: Rect, vp: Rect) -> bool {
+            if shadow_item(rect, &node.style)
+                .is_some_and(|item| !item.bounds().intersect(vp).is_empty())
+            {
+                return true;
+            }
             match node.kind {
                 Kind::Container | Kind::Progress | Kind::Image => !rect.intersect(vp).is_empty(),
                 Kind::Custom => true,
@@ -1490,10 +1511,7 @@ pub fn build_scene_flat<F>(
             }
             let pushed_clip = node.style.clip && node.first_child.is_some();
             if pushed_clip {
-                self.items.push(DisplayItem::PushClip {
-                    rect,
-                    radius: node.style.radius,
-                });
+                self.items.push(DisplayItem::PushClip { rect });
             }
             let mut cur = node.first_child;
             while let Some(c) = cur {
@@ -1966,10 +1984,7 @@ impl SceneCtx<'_> {
         }
         let pushed_clip = node.style.clip && node.first_child.is_some();
         if pushed_clip {
-            self.items.push(DisplayItem::PushClip {
-                rect,
-                radius: node.style.radius,
-            });
+            self.items.push(DisplayItem::PushClip { rect });
         }
         for c in child_iter(self.arena, idx) {
             self.walk(c);
@@ -2069,28 +2084,11 @@ impl SceneCtx<'_> {
         }
     }
 
-    fn emit_shadow(&mut self, rect: Rect, st: &Style) {
-        if let Some(sh) = st.shadow {
-            let sr = Rect::new(
-                rect.x + sh.offset.x - sh.spread,
-                rect.y + sh.offset.y - sh.spread,
-                (rect.w + 2.0 * sh.spread).max(0.0),
-                (rect.h + 2.0 * sh.spread).max(0.0),
-            );
-            self.items.push(DisplayItem::Shadow {
-                rect: sr,
-                radius: (st.radius + sh.spread).max(0.0),
-                blur: sh.blur,
-                color: sh.color,
-            });
-        }
-    }
-
     fn emit_node(&mut self, node: &Node, rect: Rect) {
         let (st, r, hex) = (&node.style, Rect::new, Color::from_hex);
         match node.kind {
             Kind::Container => {
-                self.emit_shadow(rect, st);
+                self.items.extend(shadow_item(rect, st));
                 if let Some(bg) = st.bg {
                     let inline_border = (st.border_width == 1.0).then_some(st.border).flatten();
                     self.push_rect(rect, bg, st.radius, inline_border);
@@ -2171,7 +2169,7 @@ impl SceneCtx<'_> {
                 }
             }
             Kind::Button => {
-                self.emit_shadow(rect, st);
+                self.items.extend(shadow_item(rect, st));
                 let mut bg = st.bg.unwrap_or(hex(0x2e8bff));
                 if !node.disabled && self.hover.is_some_and(|p| rect.contains(p)) {
                     let luma = (bg.r as u32 * 299 + bg.g as u32 * 587 + bg.b as u32 * 114) / 1000;
@@ -2205,7 +2203,7 @@ impl SceneCtx<'_> {
                 );
             }
             Kind::TextInput => {
-                self.emit_shadow(rect, st);
+                self.items.extend(shadow_item(rect, st));
                 let border = if node.caret.is_some() {
                     hex(0x2e8bff)
                 } else {
