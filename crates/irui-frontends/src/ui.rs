@@ -906,11 +906,7 @@ impl<'a, M> Ui<'a, M> {
     }
     #[inline]
     pub(crate) fn set_scroll_offset(&mut self, id: NodeId, offset: Point) {
-        if offset.x != 0.0 || offset.y != 0.0 {
-            self.scroll_offsets.insert(id, offset);
-        } else {
-            self.scroll_offsets.remove(&id);
-        }
+        self.scroll_offsets.insert(id, offset);
     }
     #[inline]
     fn scroll_y_over(&self, id: NodeId) -> f32 {
@@ -1225,6 +1221,17 @@ impl<'a, M> Ui<'a, M> {
         if self.blocked_by_modal() {
             self.focusables.push(id);
             return false;
+        }
+        if self.input.click_edge
+            && self.focus_target == Some(id)
+            && self
+                .input
+                .mouse
+                .is_some_and(|point| !self.inside_clip(point))
+        {
+            self.focus_target = *self.focus;
+            self.focusables.push(id);
+            return *self.focus == Some(id);
         }
         let focused = *self.focus_target.get_or_insert(id) == id;
         if focused {
@@ -1986,7 +1993,7 @@ impl<'a, M> Ui<'a, M> {
 
     pub(crate) fn pointer_drag(&mut self, id: NodeId, prev: Option<Rect>) -> Option<(Point, bool)> {
         let inp = self.input;
-        let pressed = inp.click_edge && prev.zip(inp.mouse).is_some_and(|(r, m)| r.contains(m));
+        let pressed = inp.click_edge && prev.is_some_and(|r| self.hovered_rect(r));
         let dragging = !inp.click_edge && inp.mouse_down && *self.capture == Some(id);
         if pressed {
             *self.capture = Some(id);
@@ -2559,6 +2566,8 @@ struct AppInner {
     pending_force: Vec<NodeId>,
     last_damage: Vec<Rect>,
     ink_damage: InkDamage,
+    previous_shadows: Vec<DisplayItem>,
+    next_shadows: Vec<DisplayItem>,
     context: Option<Box<dyn Any + Send>>,
     focus: Option<NodeId>,
     focusables: Vec<NodeId>,
@@ -3021,10 +3030,6 @@ impl<P: Program> App<P> {
     pub fn memo_cache(&self) -> &MemoCache {
         &self.inner.memo
     }
-    /// Writes the CPU framebuffer as a binary PPM image.
-    pub fn write_ppm(&self, path: &str) -> std::io::Result<()> {
-        self.renderer.write_ppm(path)
-    }
     /// Run `msg` through [`Program::update`] now and start the task it
     /// returns. Its messages arrive on later frames.
     pub fn dispatch(&mut self, msg: P::Msg) {
@@ -3185,6 +3190,47 @@ impl<P: Program> App<P> {
     /// Whether the built-in CPU software framebuffer is active (true by default).
     pub fn cpu_render(&self) -> bool {
         self.inner.cpu_render
+    }
+
+    /// Writes the current scene as a binary PPM image. With CPU rendering
+    /// disabled, rasterizes a snapshot on demand at the physical viewport size.
+    pub fn write_ppm(&self, path: &str) -> std::io::Result<()> {
+        if self.inner.cpu_render {
+            return self.renderer.write_ppm(path);
+        }
+        let (width, height) = (self.renderer.w, self.renderer.h);
+        if width.checked_mul(height).is_none() {
+            return Err(std::io::Error::other(
+                "viewport is too large to write a PPM",
+            ));
+        }
+        let items = if self.inner.scale == 1.0 {
+            &self.inner.scene
+        } else {
+            &self.inner.scaled_scene
+        };
+        self.rasterize_snapshot(width, height, items)
+            .write_ppm(path)
+    }
+
+    pub(crate) fn rasterize_snapshot(
+        &self,
+        width: u32,
+        height: u32,
+        items: &[DisplayItem],
+    ) -> CpuRenderer {
+        let mut renderer = CpuRenderer::new(width, height, self.renderer.clear);
+        let damage = Damage {
+            rects: vec![Rect::new(0.0, 0.0, width as f32, height as f32)],
+        };
+        renderer.render_with_assets(
+            items,
+            self.interner(),
+            &damage,
+            self.text_cache().system(),
+            Some(&self.inner.images),
+        );
+        renderer
     }
 
     /// Resize the logical viewport. The CPU framebuffer becomes
@@ -3652,9 +3698,26 @@ impl<P: Program> App<P> {
             layout_misses: d.layout_cache.misses - m0,
             ..Default::default()
         };
-        let track_ink =
-            d.cpu_render && !self.renderer.fb.is_empty() && d.text_cache.system().is_some();
-        if damage.is_empty() && (!track_ink || identical) && !has_unused_regions {
+        let has_shaped_text = d.text_cache.system().is_some();
+        let track_ink = d.cpu_render && !self.renderer.fb.is_empty() && has_shaped_text;
+        // Shaped ink can extend outside an empty layout rectangle. An external
+        // renderer still needs the changed scene even when CPU ink tracking is off.
+        let refresh_shaped_scene = !identical && (track_ink || (!d.cpu_render && has_shaped_text));
+        let refresh_effects_scene = !identical
+            && damage.is_empty()
+            && (!d.previous_shadows.is_empty()
+                || d.scene
+                    .iter()
+                    .any(|item| matches!(item, DisplayItem::PushClip { .. }))
+                || d.arena.as_slice().iter().any(|node| {
+                    let style = d.styles.get(node.style);
+                    style.clip || style.shadow.is_some()
+                }));
+        if damage.is_empty()
+            && !refresh_shaped_scene
+            && !refresh_effects_scene
+            && !has_unused_regions
+        {
             if !d.built_regions.is_empty() {
                 materialize_built_regions(d, true);
             }
@@ -3669,6 +3732,11 @@ impl<P: Program> App<P> {
 
         marks[1] = ts();
         let dmg_bounds = damage.bounds();
+        let had_clip = d.cpu_render
+            && !identical
+            && d.scene
+                .iter()
+                .any(|item| matches!(item, DisplayItem::PushClip { .. }));
         d.scene.clear();
         let scene_gen = d.scene_gen;
         let hover = input.mouse;
@@ -3808,6 +3876,36 @@ impl<P: Program> App<P> {
                 }
             },
         );
+        if d.cpu_render {
+            // shortcut: clipped content can overflow its layout bounds. Repaint on tree
+            // changes until the retained tree tracks clipped subtree paint bounds.
+            if !identical
+                && (had_clip
+                    || d.scene
+                        .iter()
+                        .any(|item| matches!(item, DisplayItem::PushClip { .. })))
+            {
+                damage.add(vp_rect);
+            }
+            d.next_shadows.extend(
+                d.scene
+                    .iter()
+                    .filter(|item| matches!(item, DisplayItem::Shadow { .. }))
+                    .cloned(),
+            );
+            for (index, item) in d.previous_shadows.iter().enumerate() {
+                if Some(item) != d.next_shadows.get(index) {
+                    damage.add(item.bounds());
+                }
+            }
+            for (index, item) in d.next_shadows.iter().enumerate() {
+                if Some(item) != d.previous_shadows.get(index) {
+                    damage.add(item.bounds());
+                }
+            }
+            std::mem::swap(&mut d.previous_shadows, &mut d.next_shadows);
+            d.next_shadows.clear();
+        }
         let snap = |rects: &mut [Rect], s: f32, bounds: Rect| {
             for r in rects {
                 let (x, y) = ((r.x * s).floor(), (r.y * s).floor());
@@ -4622,54 +4720,57 @@ fn arrange_with_floating_flat(
             None => d.arena.get_mut(root).set_first_child(None),
         }
     }
+    let arrange_builtin = |d: &mut AppInner, idx, rect, allow_skip| {
+        let styles = &d.styles;
+        let cur_lazy = &d.cur_lazy;
+        let memo_entries = &d.memo.entries;
+        let region_arena = &mut d.region_arena;
+        let scroll_offsets = (!d.scroll_offsets.is_empty()).then_some(&d.scroll_offsets);
+        arrange_flat(
+            &d.arena,
+            styles,
+            &d.interner,
+            &mut d.text_cache,
+            &mut d.layout_cache,
+            idx,
+            rect,
+            &mut d.cur_rects,
+            &mut d.cur_order,
+            &mut d.arrange_scratch,
+            Some(&d.customs),
+            scroll_offsets,
+            &d.prev_measured,
+            &mut d.cur_measured,
+            d.prev_arena.as_slice(),
+            &d.prev_rects,
+            &d.prev_contiguous,
+            &d.cur_contiguous,
+            allow_skip,
+            |node_idx, avail, interner, text, cache| {
+                let slot = cur_lazy.get(node_idx).copied().unwrap_or(u32::MAX);
+                if slot == u32::MAX {
+                    return None;
+                }
+                let e = &memo_entries[slot as usize];
+                region_arena.reset();
+                for n in &e.nodes {
+                    region_arena.alloc(n.clone());
+                }
+                Some(irui_core::tree::measure(
+                    region_arena,
+                    styles,
+                    interner,
+                    text,
+                    cache,
+                    0,
+                    avail,
+                ))
+            },
+        );
+    };
     let arrange_sub = |d: &mut AppInner, idx, rect, allow_skip| {
         if irui_layout::USES_BUILT_IN_LAYOUT {
-            let styles = &d.styles;
-            let cur_lazy = &d.cur_lazy;
-            let memo_entries = &d.memo.entries;
-            let region_arena = &mut d.region_arena;
-            let scroll_offsets = (!d.scroll_offsets.is_empty()).then_some(&d.scroll_offsets);
-            arrange_flat(
-                &d.arena,
-                styles,
-                &d.interner,
-                &mut d.text_cache,
-                &mut d.layout_cache,
-                idx,
-                rect,
-                &mut d.cur_rects,
-                &mut d.cur_order,
-                &mut d.arrange_scratch,
-                Some(&d.customs),
-                scroll_offsets,
-                &d.prev_measured,
-                &mut d.cur_measured,
-                d.prev_arena.as_slice(),
-                &d.prev_rects,
-                &d.prev_contiguous,
-                &d.cur_contiguous,
-                allow_skip,
-                |node_idx, avail, interner, text, cache| {
-                    let slot = cur_lazy.get(node_idx).copied().unwrap_or(u32::MAX);
-                    if slot == u32::MAX {
-                        return None;
-                    }
-                    let e = &memo_entries[slot as usize];
-                    region_arena.reset();
-                    for n in &e.nodes {
-                        region_arena.alloc(n.clone());
-                    }
-                    Some(irui_core::tree::measure(
-                        region_arena,
-                        styles,
-                        interner,
-                        text,
-                        cache,
-                        0,
-                        avail,
-                    ))
-                },
-            );
+            arrange_builtin(d, idx, rect, allow_skip);
         } else {
             let mut rects = FastMap::default();
             let mut order = Vec::new();
@@ -4693,8 +4794,19 @@ fn arrange_with_floating_flat(
                     d.cur_rects[i] = r;
                 }
             }
-            for id in order {
-                if let Some(&i) = by_id.get(&id) {
+            let mut order = order.into_iter();
+            while let Some(id) = order.next() {
+                let Some(&i) = by_id.get(&id) else { continue };
+                if d.scroll_offsets.contains_key(&id) {
+                    // Keep the viewport size from Taffy and lay out its
+                    // scrollable content at its intrinsic width.
+                    let subtree_size = d.arena.get(i).subtree_size;
+                    let viewport = d.cur_rects[i];
+                    arrange_builtin(d, i, viewport, false);
+                    for _ in 1..subtree_size {
+                        order.next();
+                    }
+                } else {
                     d.cur_order.push(i as u32);
                 }
             }
@@ -4924,6 +5036,138 @@ mod tests {
             h.frame(&bs);
             assert_eq!(h.app.model.0, exp);
         }
+    }
+
+    #[test]
+    fn removing_shadow_repaints_outside_its_layout() {
+        struct ShadowedBox(bool);
+        impl ImmediateApp for ShadowedBox {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                let mut style = Style::default()
+                    .width(20.0)
+                    .height(20.0)
+                    .margin(Edges::all(20.0))
+                    .bg(Color::WHITE);
+                if self.0 {
+                    style =
+                        style.shadow(Shadow::new(Point::new(12.0, 0.0), 6.0, 0.0, Color::WHITE));
+                }
+                ui.column(style, |_| {});
+            }
+        }
+
+        let mut app = App::<Immediate<ShadowedBox>>::new(ShadowedBox(true), Size::new(100.0, 75.0));
+        app.frame(&FrameInput::default());
+        let with_shadow = app.renderer.fb.clone();
+        app.model.0 = false;
+        app.frame(&FrameInput::default());
+        let expected = app.rasterize_snapshot(100, 75, app.scene());
+        assert_ne!(with_shadow, expected.fb);
+        assert_eq!(app.renderer.fb, expected.fb);
+    }
+
+    #[test]
+    fn cached_images_keep_ancestor_opacity() {
+        struct Badge(f32);
+        impl ImmediateApp for Badge {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.column(Style::default().opacity(self.0), |ui| {
+                    ui.memo(1, 0, |ui| {
+                        ui.image("badge", Style::default().size(10.0, 10.0));
+                    });
+                });
+            }
+        }
+
+        let mut app = App::<Immediate<Badge>>::new(Badge(1.0), Size::new(40.0, 40.0));
+        let green = Color::rgb(20, 200, 90);
+        app.register_image(
+            "badge",
+            ImageData::new(1, 1, vec![green.r, green.g, green.b, 255]).unwrap(),
+        );
+        app.frame(&FrameInput::default());
+        assert_eq!(app.renderer.pixel(5, 5), green);
+
+        app.model.0 = 0.5;
+        app.frame(&FrameInput::default());
+        assert!(app
+            .scene()
+            .iter()
+            .any(|item| matches!(item, DisplayItem::Image { opacity: 128, .. })));
+        let faded = app.renderer.pixel(5, 5).g;
+        assert!(faded > app.renderer.clear.g && faded < green.g);
+    }
+
+    #[test]
+    fn on_demand_snapshot_renders_registered_images() {
+        struct Badge;
+        impl ImmediateApp for Badge {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.image("badge", Style::default().width(10.0).height(10.0));
+            }
+        }
+
+        let mut app = App::<Immediate<Badge>>::new(Badge, Size::new(40.0, 40.0));
+        app.set_cpu_render(false);
+        let green = Color::rgb(20, 200, 90);
+        app.register_image(
+            "badge",
+            ImageData::new(1, 1, vec![green.r, green.g, green.b, 255]).unwrap(),
+        );
+        app.frame(&FrameInput::default());
+        let image = app.rasterize_snapshot(40, 40, app.scene());
+        assert_eq!(image.pixel(5, 5), green);
+    }
+
+    #[test]
+    fn shaped_scene_updates_without_cpu_framebuffer() {
+        struct OverhangingLabel(bool);
+        impl ImmediateApp for OverhangingLabel {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                let label = if self.0 { "second" } else { "first" };
+                ui.label_styled(label, Style::default().height(0.0));
+            }
+        }
+
+        let mut app = App::<Immediate<OverhangingLabel>>::new(
+            OverhangingLabel(false),
+            Size::new(200.0, 60.0),
+        );
+        app.set_cpu_render(false);
+        app.set_text_system(Rc::new(DefaultTextSystem));
+        let mut gpu = NullGpu::default();
+        app.frame_with(&FrameInput::default(), &mut gpu);
+        assert_eq!(app.scene_texts(), ["first"]);
+
+        app.model.0 = true;
+        app.frame_with(&FrameInput::default(), &mut gpu);
+        assert_eq!(app.scene_texts(), ["second"]);
+        assert_eq!(gpu.draw_calls, 2);
+        assert!(app.renderer.fb.is_empty());
+    }
+
+    #[test]
+    fn skipped_paint_can_change_the_accessibility_tree() {
+        struct AccessibleLabel(bool);
+        impl ImmediateApp for AccessibleLabel {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.label("static appearance");
+                ui.set_access(
+                    ui.last_node_id().unwrap(),
+                    AccessRole::Text,
+                    if self.0 { "updated" } else { "initial" },
+                );
+            }
+        }
+
+        let mut app =
+            App::<Immediate<AccessibleLabel>>::new(AccessibleLabel(false), Size::new(200.0, 60.0));
+        app.frame(&FrameInput::default());
+        assert_eq!(app.accessibility_tree()[0].label, "initial");
+
+        app.model.0 = true;
+        assert!(app.frame(&FrameInput::default()).skipped);
+        assert_eq!(app.accessibility_tree()[0].label, "updated");
     }
 
     #[test]

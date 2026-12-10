@@ -40,9 +40,8 @@
 //! process can drive the app, so enable it only for tests and agent sessions.
 
 use crate::ui::{App, FrameInput, Program};
-use irui_core::core::{KeyAction, NodeId, Point, Rect};
-use irui_core::render::CpuRenderer;
-use irui_core::tree::{AccessNode, AccessRole, Damage};
+use irui_core::core::{KeyAction, NodeId, Point};
+use irui_core::tree::{AccessNode, AccessRole};
 use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -628,16 +627,7 @@ pub fn screenshot<P: Program>(app: &App<P>) -> (u32, u32, Vec<u8>) {
     if w == 0 || h == 0 || w.checked_mul(h).is_none_or(|n| n > 1 << 26) {
         return (0, 0, Vec::new());
     }
-    let mut r = CpuRenderer::new(w, h, app.renderer.clear);
-    let damage = Damage {
-        rects: vec![Rect::new(0.0, 0.0, w as f32, h as f32)],
-    };
-    r.render_with_sys(
-        app.scene(),
-        app.interner(),
-        &damage,
-        app.text_cache().system(),
-    );
+    let r = app.rasterize_snapshot(w, h, app.scene());
     let mut rgb = Vec::with_capacity(r.fb.len() * 3);
     for p in &r.fb {
         rgb.extend_from_slice(&p.to_be_bytes()[1..]);

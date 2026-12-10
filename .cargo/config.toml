@@ -1,4 +1,0 @@
-# Limit parallel builds to avoid exhausting paging space on Windows.
-# Override locally with -j when sufficient memory is available.
-[build]
-jobs = 2

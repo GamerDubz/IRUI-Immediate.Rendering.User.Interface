@@ -7,8 +7,7 @@
 #[cfg(test)]
 use crate::wgpu_resources::surface_config;
 use crate::wgpu_resources::{
-    buf, has_adapter, map_read, present_surface, request_offscreen, request_surface, rgba8, tex2d,
-    tex_view,
+    buf, map_read, present_surface, request_offscreen, request_surface, rgba8, tex2d, tex_view,
 };
 use crate::GpuError;
 use irui_core::core::*;
@@ -126,7 +125,7 @@ fn rounded_box_sdf(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
     let texel = textureSampleLevel(atlas, samp, f.uv, 0.0);
     let d = rounded_box_sdf(f.fp, f.r, f.rk.x);
     let mask = smoothstep(0.5, -0.5, d);
-    let alpha = texel.a * mask;
+    let alpha = texel.a * mask * f.col.a;
     if alpha <= 0.001 {
         discard;
     }
@@ -149,10 +148,8 @@ enum DrawCmd {
 }
 
 struct GpuImage {
-    width: u32,
-    height: u32,
-    _texture: Texture,
-    bind_group: BindGroup,
+    source: ImageData,
+    bind_group: Option<BindGroup>,
 }
 
 /// One instanced quad (Glacex-style): a shared unit-quad vertex buffer plus
@@ -673,7 +670,12 @@ fn build_instances_with_text(
             DisplayItem::Text(t) => {
                 emit_text(t, inr.resolve(t.text), insts);
             }
-            DisplayItem::Image { rect, path, radius } => {
+            DisplayItem::Image {
+                rect,
+                path,
+                radius,
+                opacity,
+            } => {
                 let raw_path = inr.resolve(*path);
                 let key = image_key(raw_path);
                 if has_image(key) {
@@ -684,7 +686,7 @@ fn build_instances_with_text(
                         *rect,
                         [0.0, 0.0],
                         [1.0, 1.0],
-                        [1.0, 1.0, 1.0, 1.0],
+                        [1.0, 1.0, 1.0, f32::from(*opacity) / 255.0],
                         *radius,
                         0.0,
                     );
@@ -700,7 +702,7 @@ fn build_instances_with_text(
                         *rect,
                         [0.0; 2],
                         [0.0; 2],
-                        image_tint(raw_path),
+                        image_tint(raw_path).with_alpha(*opacity),
                         *radius,
                         0.0,
                         lin,
@@ -1088,10 +1090,10 @@ impl WgpuRenderer {
         count
     }
 
-    /// Lightweight probe for whether any usable wgpu adapter is available,
-    /// without allocating a device, pipeline, or textures.
-    pub fn has_adapter() -> bool {
-        has_adapter()
+    /// Checks whether the offscreen adapter can open a device, without
+    /// creating a renderer, pipeline, or textures.
+    pub fn probe_offscreen_device() -> Result<(), GpuError> {
+        request_offscreen("irui-gpu-probe", true).map(|_| ())
     }
 
     /// Offscreen renderer (no surface): draws into a texture you can read back.
@@ -1159,14 +1161,13 @@ impl WgpuRenderer {
         self.upload_image_key(image_key(path), image);
     }
 
-    /// Synchronize any newly registered images from an [`ImageStore`] to GPU
-    /// textures. Already-uploaded images with matching dimensions are skipped.
+    /// Upload new or replaced images from an [`ImageStore`] to GPU textures.
     pub fn sync_images(&mut self, images: &ImageStore) {
         for (&key, img) in images {
             let up_to_date = self
                 .image_textures
                 .get(&key)
-                .is_some_and(|g| g.width == img.width && g.height == img.height);
+                .is_some_and(|g| g.source.shares_pixels(img));
             if !up_to_date {
                 self.upload_image_key(key, img);
             }
@@ -1174,10 +1175,17 @@ impl WgpuRenderer {
     }
 
     fn upload_image_key(&mut self, key: u64, img: &ImageData) {
-        if img.width == 0
-            || img.height == 0
-            || img.rgba.len() != (img.width as usize) * (img.height as usize) * 4
-        {
+        let (width, height) = (img.width(), img.height());
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if width > limit || height > limit {
+            eprintln!("irui: image {width}x{height} exceeds the GPU's {limit}px texture limit");
+            self.image_textures.insert(
+                key,
+                GpuImage {
+                    source: img.clone(),
+                    bind_group: None,
+                },
+            );
             return;
         }
         let fmt = if self.linearize {
@@ -1188,7 +1196,7 @@ impl WgpuRenderer {
         let texture = tex2d(
             &self.device,
             Some("irui-image"),
-            [img.width, img.height],
+            [width, height],
             fmt,
             TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         );
@@ -1199,15 +1207,15 @@ impl WgpuRenderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &img.rgba,
+            img.rgba(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(img.width * 4),
-                rows_per_image: Some(img.height),
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
             },
             Extent3d {
-                width: img.width,
-                height: img.height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -1221,10 +1229,8 @@ impl WgpuRenderer {
         self.image_textures.insert(
             key,
             GpuImage {
-                width: img.width,
-                height: img.height,
-                _texture: texture,
-                bind_group,
+                source: img.clone(),
+                bind_group: Some(bind_group),
             },
         );
     }
@@ -1261,7 +1267,11 @@ impl WgpuRenderer {
     fn glyph_instances(&mut self, items: &[DisplayItem], inr: &Interner) {
         self.instances.clear();
         self.instances.reserve(items.len());
-        let has_image = |k: u64| self.image_textures.contains_key(&k);
+        let has_image = |k: u64| {
+            self.image_textures
+                .get(&k)
+                .is_some_and(|image| image.bind_group.is_some())
+        };
         #[cfg(feature = "shaped-text")]
         if let Some(atlas) = &mut self.dynamic {
             atlas.build(
@@ -1400,9 +1410,13 @@ impl WgpuRenderer {
                             instance,
                             scissor,
                         } => {
-                            if let Some(img) = self.image_textures.get(&key) {
+                            if let Some(bind_group) = self
+                                .image_textures
+                                .get(&key)
+                                .and_then(|image| image.bind_group.as_ref())
+                            {
                                 pass.set_pipeline(&self.img_pipeline);
-                                pass.set_bind_group(0, &img.bind_group, &[]);
+                                pass.set_bind_group(0, bind_group, &[]);
                                 active_main = false;
                                 if active_scissor != Some(scissor) {
                                     pass.set_scissor_rect(
@@ -1761,7 +1775,6 @@ mod tests {
             },
             DisplayItem::PushClip {
                 rect: Rect::new(34.0, 8.0, 8.0, 12.0),
-                radius: 0.0,
             },
             DisplayItem::Rect {
                 rect: Rect::new(34.0, 8.0, 24.0, 12.0),
@@ -1774,6 +1787,7 @@ mod tests {
                 rect: Rect::new(8.0, 30.0, 10.0, 10.0),
                 path: inr.get_or_intern("badge.png"),
                 radius: 0.0,
+                opacity: 255,
             },
         ];
         gpu.draw(&[], &items, &inr);
@@ -1791,5 +1805,22 @@ mod tests {
         assert!(at(4, 12)[2] > 180 && at(4, 12)[0] < 80);
         // Image texture renders green.
         assert!(at(13, 35)[1] > 180 && at(13, 35)[0] < 40);
+
+        let mut replacements = ImageStore::default();
+        let red = ImageData::new(4, 4, [240, 20, 40, 255].repeat(16)).unwrap();
+        replacements.insert(image_key("badge.png"), red);
+        gpu.sync_images(&replacements);
+        gpu.draw(&[], &items, &inr);
+        let (_, _, pixels) = gpu.read_offscreen().unwrap();
+        let i = ((35 * w + 13) * 4) as usize;
+        assert_eq!(&pixels[i..i + 3], &[240, 20, 40]);
+
+        let mut faded = items;
+        if let Some(DisplayItem::Image { opacity, .. }) = faded.last_mut() {
+            *opacity = 128;
+        }
+        gpu.draw(&[], &faded, &inr);
+        let (_, _, pixels) = gpu.read_offscreen().unwrap();
+        assert!(pixels[i + 1] > 20 && pixels[i + 1] < bg.g);
     }
 }

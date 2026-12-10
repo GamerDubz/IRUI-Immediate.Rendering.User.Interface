@@ -736,10 +736,8 @@ impl LayoutCtx<'_> {
             return;
         }
         let pad = nst.padding;
-        let scroll = self
-            .scroll_offsets
-            .and_then(|m| (!m.is_empty()).then(|| m.get(&node.id).copied()).flatten())
-            .unwrap_or(Point::ZERO);
+        let scroll = self.scroll_offsets.and_then(|m| m.get(&node.id).copied());
+        let scroll = scroll.unwrap_or(Point::ZERO);
         let ct = Rect::new(
             rect.x + pad.left - scroll.x,
             rect.y + pad.top - scroll.y,
@@ -1152,10 +1150,9 @@ impl<F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Optio
                 .flatten()
         });
         let pad = nst.padding;
-        let scroll = self
-            .scroll_offsets
-            .and_then(|m| (!m.is_empty()).then(|| m.get(&node.id).copied()).flatten())
-            .unwrap_or(Point::ZERO);
+        let scroll = self.scroll_offsets.and_then(|m| m.get(&node.id).copied());
+        let is_scroll_viewport = scroll.is_some();
+        let scroll = scroll.unwrap_or(Point::ZERO);
         let ct = Rect::new(
             rect.x + pad.left - scroll.x,
             rect.y + pad.top - scroll.y,
@@ -1224,7 +1221,11 @@ impl<F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Optio
                         .unwrap_or_else(|| self.measure(c, pc, avail));
                     let m = cst.margin;
                     let ca = (ct.w - m.horizontal()).max(0.0);
-                    let w = cst.width.map_or(ca, |v| v.min(ca));
+                    let w = if is_scroll_viewport {
+                        ca.max(cs_raw.w)
+                    } else {
+                        cst.width.map_or(ca, |v| v.min(ca))
+                    };
                     let cs = cst.clamp_size(Size::new(w, cs_raw.h));
                     let cr = Rect::new(ct.x + m.left, ct.y + cursor + m.top, cs.w, cs.h);
                     if ch.kind != Kind::Container || ch.child_count == 0 {
@@ -1534,6 +1535,22 @@ pub fn diff_flat(
     d
 }
 
+fn shadow_item(rect: Rect, style: &Style) -> Option<DisplayItem> {
+    let shadow = style.shadow?;
+    let caster = Rect::new(
+        rect.x + shadow.offset.x - shadow.spread,
+        rect.y + shadow.offset.y - shadow.spread,
+        rect.w + 2.0 * shadow.spread,
+        rect.h + 2.0 * shadow.spread,
+    );
+    (!caster.is_empty() && shadow.color.a != 0).then_some(DisplayItem::Shadow {
+        rect: caster,
+        radius: (style.radius + shadow.spread).max(0.0),
+        blur: shadow.blur,
+        color: shadow.color,
+    })
+}
+
 /// Zero-HashMap flat scene builder using arena-indexed rects, safe viewport
 /// culling, and lazy region emission.
 #[doc(hidden)]
@@ -1578,11 +1595,16 @@ pub fn build_scene_flat<F>(
     {
         #[inline]
         fn visible_in(&self, node: &Node, rect: Rect, vp: Rect) -> bool {
+            let style = self.styles.get(node.style);
+            if shadow_item(rect, style).is_some_and(|item| !item.bounds().intersect(vp).is_empty())
+            {
+                return true;
+            }
             match node.kind {
                 Kind::Container | Kind::Progress | Kind::Image => !rect.intersect(vp).is_empty(),
                 Kind::Custom => true,
                 Kind::Label | Kind::Button | Kind::TextInput | Kind::Checkbox | Kind::Slider => {
-                    let fs = self.styles.get(node.style).font_size;
+                    let fs = style.font_size;
                     if !self.shaped {
                         let bot = rect.bottom().max(rect.y + fs * 1.25);
                         rect.x < vp.right() && rect.y < vp.bottom() && bot > vp.y
@@ -1615,6 +1637,13 @@ pub fn build_scene_flat<F>(
                 || (!self.damage_bounds.is_empty()
                     && self.lazy_visible_in(rect, self.damage_bounds))
         }
+        fn emit_memo(&mut self, slot: u32, rect: Rect, parent_alpha: f32) {
+            if self.lazy_visible(rect) {
+                let start = self.items.len();
+                (self.emit_lazy)(slot, rect, self.interner, self.text, self.items);
+                tint_items(&mut self.items[start..], parent_alpha);
+            }
+        }
         fn walk(&mut self, idx: usize, parent_alpha: f32) {
             let node = self.arena.get(idx);
             let nst = self.styles.get(node.style);
@@ -1625,9 +1654,7 @@ pub fn build_scene_flat<F>(
             let rect = self.rects[idx];
             let slot = self.lazy_slots.get(idx).copied().unwrap_or(u32::MAX);
             if slot != u32::MAX {
-                if self.lazy_visible(rect) {
-                    (self.emit_lazy)(slot, rect, self.interner, self.text, self.items);
-                }
+                self.emit_memo(slot, rect, parent_alpha);
                 return;
             }
             if self.visible(node, rect) {
@@ -1648,10 +1675,7 @@ pub fn build_scene_flat<F>(
             }
             let pushed_clip = nst.clip && node.first_child().is_some();
             if pushed_clip {
-                self.items.push(DisplayItem::PushClip {
-                    rect,
-                    radius: nst.radius,
-                });
+                self.items.push(DisplayItem::PushClip { rect });
             }
             let mut cur = node.first_child();
             while let Some(c) = cur {
@@ -1666,9 +1690,7 @@ pub fn build_scene_flat<F>(
                     let cslot = self.lazy_slots.get(c).copied().unwrap_or(u32::MAX);
                     let cr = self.rects[c];
                     if cslot != u32::MAX {
-                        if self.lazy_visible(cr) {
-                            (self.emit_lazy)(cslot, cr, self.interner, self.text, self.items);
-                        }
+                        self.emit_memo(cslot, cr, alpha);
                     } else if self.visible(cn, cr) {
                         let mut sc = SceneCtx {
                             arena: self.arena,
@@ -2090,14 +2112,43 @@ struct SceneCtx<'a> {
     alpha_mul: f32,
 }
 
+fn scale_alpha(alpha: u8, opacity: f32) -> u8 {
+    (f32::from(alpha) * opacity + 0.5) as u8
+}
+
+fn tint_items(items: &mut [DisplayItem], opacity: f32) {
+    if opacity >= 0.999 {
+        return;
+    }
+    let tint = |c: &mut Color| c.a = scale_alpha(c.a, opacity);
+    for item in items {
+        match item {
+            DisplayItem::Rect { color, border, .. } => {
+                tint(color);
+                if let Some(border) = border {
+                    tint(border);
+                }
+            }
+            DisplayItem::Text(text) => tint(&mut text.color),
+            DisplayItem::Border { color, .. }
+            | DisplayItem::Shadow { color, .. }
+            | DisplayItem::Line { color, .. } => tint(color),
+            DisplayItem::Image {
+                opacity: image_alpha,
+                ..
+            } => {
+                *image_alpha = scale_alpha(*image_alpha, opacity);
+            }
+            DisplayItem::PushClip { .. } | DisplayItem::PopClip => {}
+        }
+    }
+}
+
 impl SceneCtx<'_> {
     #[inline(always)]
-    fn tint(&self, c: Color) -> Color {
-        if self.alpha_mul >= 0.999 {
-            c
-        } else {
-            c.with_alpha((c.a as f32 * self.alpha_mul + 0.5) as u8)
-        }
+    fn tint(&self, mut c: Color) -> Color {
+        c.a = scale_alpha(c.a, self.alpha_mul);
+        c
     }
 
     fn push_rect(&mut self, rect: Rect, color: Color, radius: f32, border: Option<Color>) {
@@ -2156,10 +2207,7 @@ impl SceneCtx<'_> {
         }
         let pushed_clip = st.clip && node.first_child().is_some();
         if pushed_clip {
-            self.items.push(DisplayItem::PushClip {
-                rect,
-                radius: st.radius,
-            });
+            self.items.push(DisplayItem::PushClip { rect });
         }
         for c in child_iter(self.arena, idx) {
             self.walk(c);
@@ -2266,20 +2314,12 @@ impl SceneCtx<'_> {
         }
     }
 
-    fn emit_shadow(&mut self, rect: Rect, st: &Style) {
-        if let Some(sh) = st.shadow {
-            let sr = Rect::new(
-                rect.x + sh.offset.x - sh.spread,
-                rect.y + sh.offset.y - sh.spread,
-                (rect.w + 2.0 * sh.spread).max(0.0),
-                (rect.h + 2.0 * sh.spread).max(0.0),
-            );
-            self.items.push(DisplayItem::Shadow {
-                rect: sr,
-                radius: (st.radius + sh.spread).max(0.0),
-                blur: sh.blur,
-                color: self.tint(sh.color),
-            });
+    fn emit_shadow(&mut self, rect: Rect, style: &Style) {
+        if let Some(mut item) = shadow_item(rect, style) {
+            if let DisplayItem::Shadow { color, .. } = &mut item {
+                *color = self.tint(*color);
+            }
+            self.items.push(item);
         }
     }
 
@@ -2435,7 +2475,7 @@ impl SceneCtx<'_> {
                 let rad = st.radius.max(4.0);
                 if node.checked {
                     self.push_rect(b, accent, rad, None);
-                    let mark = self.tint(
+                    let mark =
                         if (accent.r as u32 * 299 + accent.g as u32 * 587 + accent.b as u32 * 114)
                             / 1000
                             > 165
@@ -2443,8 +2483,7 @@ impl SceneCtx<'_> {
                             hex(0x111116)
                         } else {
                             Color::WHITE
-                        },
-                    );
+                        };
                     if round {
                         self.push_rect(r(b.x + 5.0, b.y + 5.0, 8.0, 8.0), mark, 4.0, None);
                     } else {
@@ -2455,13 +2494,13 @@ impl SceneCtx<'_> {
                             a: p0,
                             b: p1,
                             width: 2.0,
-                            color: mark,
+                            color: self.tint(mark),
                         });
                         self.items.push(DisplayItem::Line {
                             a: p1,
                             b: p2,
                             width: 2.0,
-                            color: mark,
+                            color: self.tint(mark),
                         });
                     }
                 } else {
@@ -2505,10 +2544,15 @@ impl SceneCtx<'_> {
                     ),
                     path: node.text,
                     radius: st.radius,
+                    opacity: scale_alpha(255, self.alpha_mul),
                 });
             }
             Kind::Custom => match self.customs.and_then(|reg| reg.get(&node.id)) {
-                Some(w) => w.paint(rect, self.items),
+                Some(w) => {
+                    let start = self.items.len();
+                    w.paint(rect, self.items);
+                    tint_items(&mut self.items[start..], self.alpha_mul);
+                }
                 None => self.push_rect(rect, hex(0x55555f), st.radius, st.border),
             },
         }

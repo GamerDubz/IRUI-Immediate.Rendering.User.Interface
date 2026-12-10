@@ -219,17 +219,14 @@ pixels match the CPU renderer.
 app.set_text_system(std::rc::Rc::new(CosmicTextSystem::new()));
 ```
 
-Enables cosmic-text measurement + swash rasterization on both renderers.
-The windowed runner installs it automatically under this feature.
+The windowed runners install `CosmicTextSystem` when the default
+`shaped-text` feature is enabled. It measures text with cosmic-text and
+rasterizes shaped runs with swash for the CPU and GPU renderers. Shaping
+handles kerning, ligatures, bidirectional text, and font fallback. Emoji
+use monochrome coverage tinted by the text color.
 
-Text is drawn per character, reordered to visual order first
-(`visual_order`, implicit-level bidi): Hebrew/Arabic runs display in the
-correct visual sequence when a shaping backend rasterizes them (the
-built-in bitmap font only has ASCII glyphs, so the default system shows
-placeholder blocks). Known limits of the per-character seam: no explicit
-bidi embeddings or bracket mirroring, Arabic contextual letterforms need
-shaped glyph runs, and colour emoji render as tinted monochrome coverage
-(max-channel synthesis in `shaping.rs`), one codepoint at a time.
+Headless apps can install the text system with the code above. Without
+a text system, IRUI uses its built-in ASCII bitmap font.
 
 ## 9. Identity in dynamic layouts
 

@@ -1,7 +1,6 @@
-//! tiny-skia CPU backend (feature `tiny-skia`): paints the scene into a
-//! persistent `Pixmap`. `draw` repaints everything; `render_damage`
-//! repaints into scratch and copies only damaged rows across — the
-//! damage-scoped present path (compare `CpuRenderer`'s clipped repaint).
+//! **Experimental** tiny-skia CPU backend (feature `tiny-skia`): prototype
+//! device painting rectangles and bitmap text into a persistent `Pixmap`.
+//! Prefer [`irui_core::render::CpuRenderer`] + `softbuffer` for production CPU rendering.
 
 use irui_core::core::*;
 use irui_core::render::*;
@@ -73,7 +72,12 @@ impl TinySkiaDevice {
                         fill(pm, rect.x - ox, rect.y - oy, rect.w, rect.h, *color);
                     }
                 }
-                DisplayItem::Image { rect, path, .. } => {
+                DisplayItem::Image {
+                    rect,
+                    path,
+                    opacity,
+                    ..
+                } => {
                     if !rect.intersect(clip).is_empty() {
                         fill(
                             pm,
@@ -81,7 +85,7 @@ impl TinySkiaDevice {
                             rect.y - oy,
                             rect.w,
                             rect.h,
-                            image_tint(inr.resolve(*path)),
+                            image_tint(inr.resolve(*path)).with_alpha(*opacity),
                         );
                     }
                 }

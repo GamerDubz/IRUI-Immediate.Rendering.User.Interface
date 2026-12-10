@@ -2,8 +2,8 @@
 //!
 //! [`FallbackDevice`] tries the wgpu renderer first and falls back to
 //! the tiny-skia CPU device (device-level composition for offscreen /
-//! embedded hosts). [`run_windowed_auto`] probes GPU availability
-//! with a 1×1 offscreen renderer *before* opening a window — the
+//! embedded hosts). [`run_windowed_auto`] probes GPU device creation
+//! *before* opening a window. The
 //! wgpu runner reports init failure only after the model has been
 //! consumed, so it cannot be the fallback trigger. Documented
 //! limit: a surface that fails *after* a successful probe still ends
@@ -19,7 +19,7 @@ use irui_core::Size;
 use {
     irui_backend_cpu::tiny_skia_backend::TinySkiaDevice,
     irui_core::backend::{Frame, IRUIBackend},
-    irui_core::render::{Batch, DisplayItem, GpuDevice},
+    irui_core::render::{Batch, DisplayItem, GpuDevice, ImageStore},
     irui_frontends::ui::FrameInput,
 };
 
@@ -55,6 +55,18 @@ impl FallbackDevice {
 
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 impl GpuDevice for FallbackDevice {
+    fn set_clear(&mut self, color: irui_core::Color) {
+        if let Self::Gpu(device) = self {
+            GpuDevice::set_clear(&mut **device, color);
+        }
+    }
+
+    fn sync_images(&mut self, images: &ImageStore) {
+        if let Self::Gpu(device) = self {
+            GpuDevice::sync_images(&mut **device, images);
+        }
+    }
+
     fn draw(
         &mut self,
         batches: &[Batch],
@@ -106,16 +118,16 @@ pub fn run<P: irui_frontends::ui::Program>(
     }
 }
 
-/// Run the windowed app, choosing GPU or CPU at runtime: probe whether a
-/// wgpu adapter is available (without allocating a device or pipeline); if
-/// none is found, run the softbuffer CPU runner instead. Same binary, same features.
+/// Run the windowed app using a GPU when an offscreen device can be opened.
+/// If adapter or device creation fails, use the softbuffer CPU runner.
+/// The probe avoids constructing a renderer, pipeline, or textures.
 #[cfg(all(feature = "window", feature = "softbuffer"))]
 pub fn run_windowed_auto<P: irui_frontends::ui::Program>(
     model: P::Model,
     title: &str,
     size: Size,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if WgpuRenderer::has_adapter() {
+    if WgpuRenderer::probe_offscreen_device().is_ok() {
         irui_backend_gpu::runner::run_windowed::<P>(model, title, size)
     } else {
         irui_backend_cpu::softbuffer_runner::run_windowed_cpu::<P>(model, title, size)

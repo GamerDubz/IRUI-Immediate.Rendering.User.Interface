@@ -536,7 +536,7 @@ pub struct Style {
     pub border_width: f32,
     /// Optional drop shadow drawn behind this node.
     pub shadow: Option<Shadow>,
-    /// Clip descendant painting to this container's bounds.
+    /// Clip descendant painting to this container's rectangular bounds.
     pub clip: bool,
     /// Subtree opacity multiplier in `0.0..=1.0` (default `1.0`).
     pub opacity: f32,
@@ -718,7 +718,7 @@ impl Style {
         self.shadow = Some(v);
         self
     }
-    /// Clips descendant painting to this container's bounds.
+    /// Clips descendant painting to this container's rectangular bounds.
     pub fn clip(mut self) -> Self {
         self.clip = true;
         self

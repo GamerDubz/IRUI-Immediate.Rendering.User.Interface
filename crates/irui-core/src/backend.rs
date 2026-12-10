@@ -170,6 +170,7 @@ mod tests {
                     rect: r(4.0, 10.0, 4.0, 4.0),
                     path: img,
                     radius: 1.0,
+                    opacity: 255,
                 },
             ];
             let f = mk(&sc, &inr, dmg);

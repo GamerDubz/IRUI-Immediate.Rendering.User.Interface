@@ -234,6 +234,7 @@ impl Screen {
         self.frames += 1;
         let pass = self.apply_input(input);
         self.arena.reset();
+        self.styles.clear();
         self.root = self.arena.alloc(Node::new(ROOT_ID, Kind::Container));
         self.loc_counts.clear();
         self.focusables.clear();
@@ -688,6 +689,17 @@ mod tests {
         d.add(Rect::new(0.0, 0.0, w as f32, h as f32));
         r.render(s.scene(), s.interner(), &d);
         r.fb
+    }
+
+    #[test]
+    fn styles_are_reused_across_bare_metal_frames() {
+        let (mut screen, _, _) = rig(80, 60);
+        for red in 0..16 {
+            screen.update(None, |ui| {
+                ui.label_styled("color", Style::default().fg(Color::rgb(red, 0, 0)));
+            });
+            assert_eq!(screen.styles.len(), 2);
+        }
     }
 
     #[test]

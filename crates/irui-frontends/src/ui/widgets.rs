@@ -181,12 +181,17 @@ impl<M> Ui<'_, M> {
         self.ext.mem.insert(id, v);
     }
 
+    pub(super) fn inside_clip(&self, point: Point) -> bool {
+        self.ext
+            .clip_stack
+            .last()
+            .is_none_or(|clip| clip.contains(point))
+    }
+
     pub(super) fn hovered_rect(&self, r: Rect) -> bool {
-        self.input.mouse.is_some_and(|m| {
-            r.contains(m)
-                && self.ext.clip_stack.last().is_none_or(|c| c.contains(m))
-                && !self.occluded(m)
-        })
+        self.input
+            .mouse
+            .is_some_and(|m| r.contains(m) && self.inside_clip(m) && !self.occluded(m))
     }
 
     fn released(&self) -> bool {
@@ -259,7 +264,7 @@ impl<M> Ui<'_, M> {
             {
                 let vp_h = state.viewport_size.h.max(1.0);
                 let content_h = state.content_size.h.max(vp_h);
-                let thumb_h = (vp_h * (vp_h / content_h)).clamp(24.0, vp_h);
+                let thumb_h = (vp_h * (vp_h / content_h)).clamp(24.0_f32.min(vp_h * 0.5), vp_h);
                 let travel = (tr.h - thumb_h).max(1.0);
                 let frac = ((m.y - tr.y - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
                 state.offset_y = frac * max_y;
@@ -305,7 +310,7 @@ impl<M> Ui<'_, M> {
             let vp_idx = ui.push_node(
                 Kind::Container,
                 "",
-                Style::default().grow(1.0).clip(),
+                Style::default().width(0.0).grow(1.0).min_width(0.0).clip(),
                 0.0,
                 false,
             );
@@ -341,7 +346,7 @@ impl<M> Ui<'_, M> {
             if show_vbar {
                 let vp_h = state.viewport_size.h;
                 let content_h = state.content_size.h.max(vp_h);
-                let thumb_h = (vp_h * (vp_h / content_h)).clamp(24.0, vp_h);
+                let thumb_h = (vp_h * (vp_h / content_h)).clamp(24.0_f32.min(vp_h * 0.5), vp_h);
                 let travel = (vp_h - thumb_h).max(0.0);
                 let thumb_top = if max_y > 0.0 {
                     (state.offset_y / max_y).clamp(0.0, 1.0) * travel
@@ -1193,6 +1198,67 @@ mod tests {
         h.press(KeyAction::Escape);
         h.frame(&FrameInput::default());
         assert!(!h.texts().contains(&"Open".to_owned()));
+    }
+
+    #[test]
+    fn clipped_text_field_cannot_steal_focus_with_a_click() {
+        struct Fields;
+        impl Program for Fields {
+            type Model = (String, String, ScrollAreaState);
+            type Msg = ();
+            fn update(_: &mut Self::Model, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view((first, hidden, scroll): &mut Self::Model, ui: &mut Ui<'_, ()>) {
+                ui.text_input(first, "Visible", Style::default().size(110.0, 22.0));
+                ui.scroll_area(scroll, Style::default().size(110.0, 24.0), |ui| {
+                    ui.spacer(Style::default().height(48.0));
+                    ui.text_input(hidden, "Hidden", Style::default().size(110.0, 22.0));
+                });
+            }
+        }
+
+        let mut h = TestHarness::<Fields>::new(Default::default(), Size::new(180.0, 140.0));
+        h.frame(&FrameInput::default());
+        let hidden = h.app.find_rect("Hidden").unwrap();
+        h.click_at(center(hidden));
+        h.frame(&FrameInput {
+            text: "a".into(),
+            ..Default::default()
+        });
+        assert_eq!((h.app.model.0.as_str(), h.app.model.1.as_str()), ("a", ""));
+    }
+
+    #[test]
+    fn short_scroll_area_keeps_horizontal_content_and_fits_its_thumb() {
+        struct ShortScroll;
+        impl Program for ShortScroll {
+            type Model = ScrollAreaState;
+            type Msg = ();
+            fn update(_: &mut ScrollAreaState, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view(state: &mut ScrollAreaState, ui: &mut Ui<'_, ()>) {
+                ui.scroll_area(state, Style::default().size(100.0, 16.0), |ui| {
+                    ui.label_styled("Wide", Style::default().size(220.0, 40.0));
+                });
+            }
+        }
+
+        let mut h =
+            TestHarness::<ShortScroll>::new(ScrollAreaState::default(), Size::new(180.0, 80.0));
+        h.frame(&FrameInput::default());
+        let before = h.app.find_rect("Wide").unwrap();
+        assert!(h.app.model.max_offset_x() > 100.0);
+        assert!(h.app.model.max_offset_y() > 0.0);
+        h.frame(&FrameInput {
+            mouse: Some(Point::new(15.0, 6.0)),
+            scroll_x: 40.0,
+            ..Default::default()
+        });
+        let after = h.app.find_rect("Wide").unwrap();
+        assert_eq!(h.app.model.offset_x, 40.0);
+        assert_eq!(after.x, before.x - 40.0);
     }
 
     #[test]

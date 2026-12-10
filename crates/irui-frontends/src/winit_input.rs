@@ -247,7 +247,6 @@ impl WinitInput {
                 _ => None,
             } {
                 self.frame.function_key = Some(fn_num);
-                self.frame.shortcut_mods = Self::full_modifiers(self.modifiers);
             }
         }
         let alt_chord = self.modifiers.alt_key() && !self.modifiers.control_key();
@@ -460,6 +459,7 @@ macro_rules! define_winit_runner_extras {
                 let click = None;
                 input.take_frame(ptr, click)
             }
+            // Focus and accessibility labels can change on a skipped paint.
             fn after_frame<P: $crate::ui::Program>(&mut self, _app: &$crate::ui::App<P>) {
                 #[cfg(feature = "accesskit-winit")]
                 if let Some(ad) = &mut self.adapter {
@@ -1115,7 +1115,19 @@ mod tests {
             Some("P"),
             no_cb,
         );
+        inp.on_event(
+            WindowEvent::ModifiersChanged(ModifiersState::empty().into()),
+            no_cb,
+        );
+        inp.press(
+            code(KeyCode::F6),
+            &Key::Named(NamedKey::F6),
+            false,
+            None,
+            no_cb,
+        );
         let f = inp.take_frame(None, None);
+        assert_eq!(f.function_key, Some(6));
         assert_eq!(f.shortcut_key, Some('p'));
         assert_eq!(f.shortcut_mods, KeyModifiers::COMMAND.with_shift());
         assert!(f.text.is_empty());

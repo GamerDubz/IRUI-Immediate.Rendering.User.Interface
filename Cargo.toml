@@ -94,7 +94,7 @@ taffy-layout = ["irui-layout/taffy-layout", "irui-frontends/taffy-layout"]
 softbuffer = ["irui-backend-cpu/softbuffer", "window"]
 # Normalized pointer/keyboard/IME input types (winit conversion in runner).
 ui-events = ["irui-frontends/ui-events"]
-# vello_cpu software rendering backend over the same scene.
+# Experimental: vello_cpu software rendering prototype (prefer CpuRenderer + softbuffer).
 vello-cpu = ["irui-backend-cpu/vello-cpu"]
 # ui-events-winit bridge: winit events -> ui-events types in the runners.
 ui-events-winit = [
@@ -103,9 +103,9 @@ ui-events-winit = [
     "ui-events",
     "window",
 ]
-# tiny-skia CPU backend with damage-scoped repaint.
+# Experimental: tiny-skia CPU backend prototype (prefer CpuRenderer + softbuffer).
 tiny-skia = ["irui-backend-cpu/tiny-skia"]
-# Terminal (ANSI/crossterm) runner over the same scene.
+# Experimental: terminal (ANSI/crossterm) runner over the same scene.
 tui = ["irui-backend-tui/crossterm"]
 # Native file dialogs via rfd (FileDialog seam on App).
 file-dialog = ["dep:rfd"]
