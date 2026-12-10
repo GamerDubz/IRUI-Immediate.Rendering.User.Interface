@@ -467,6 +467,10 @@ pub fn hash_subtree_tracked(arena: &mut Arena<Node>, idx: usize, contiguous: &mu
     rec(arena.as_mut_slice(), contiguous.as_mut_slice(), idx).0
 }
 
+/// Soft cap on `LayoutCache::map` so long-running apps with changing labels or
+/// animations never grow layout cache memory without bound.
+const MAX_LAYOUT_CACHE_ENTRIES: usize = 65_536;
+
 /// Measured sizes keyed by subtree hash and available size, so unchanged subtrees skip measuring.
 #[derive(Default)]
 pub struct LayoutCache {
@@ -605,6 +609,9 @@ impl LayoutCtx<'_> {
                 node.style.height.unwrap_or(inner.h + pad.vertical()),
             )
         };
+        if self.cache.map.len() >= MAX_LAYOUT_CACHE_ENTRIES {
+            self.cache.map.clear();
+        }
         self.cache.map.insert(key, size);
         size
     }
@@ -946,6 +953,9 @@ impl<F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Optio
                 node.style.height.unwrap_or(inner.h + pad.vertical()),
             )
         };
+        if self.cache.map.len() >= MAX_LAYOUT_CACHE_ENTRIES {
+            self.cache.map.clear();
+        }
         self.cache.map.insert(key, size);
         self.cur_measured[idx] = MeasuredSlot {
             hash: node.hash,
@@ -1087,10 +1097,7 @@ impl<F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Optio
             while let Some(c) = cur {
                 let ch = self.arena.get(c);
                 cur = ch.next_sibling;
-                let known = (!ax.0 && stretch)
-                    .then(|| fixed_text_input_height(ch))
-                    .flatten();
-                let cs_raw = known.unwrap_or_else(|| self.measure(c, pc, avail));
+                let cs_raw = self.measure(c, pc, avail);
                 let (ms, mcs, mm, mc) = ax.margin(ch.style.margin);
                 let ca = (cc - mc).max(0.0);
                 let exp = if ax.0 {
@@ -1348,7 +1355,7 @@ pub fn diff_flat(
         }
         return d;
     }
-    // Structural change fallback: exact map diff over all nodes.
+    // Structural change fallback: exact single-map diff over all nodes.
     d.clear();
     #[cfg(feature = "std")]
     let mut old_map: FastMap<NodeId, (Rect, u64, u64)> =
@@ -1359,17 +1366,12 @@ pub fn diff_flat(
         let sh = prev_nodes.get(idx).map_or(pm.own_hash, |n| n.hash);
         old_map.insert(pm.id, (pm.rect, pm.own_hash, sh));
     }
-    #[cfg(feature = "std")]
-    let mut seen: FastMap<NodeId, ()> = FastMap::with_capacity_and_hasher(clen, BuildFastHasher);
-    #[cfg(not(feature = "std"))]
-    let mut seen: FastMap<NodeId, ()> = FastMap::default();
     for (idx, cn) in cur_nodes.iter().enumerate() {
         let nr = cur_rects[idx];
-        seen.insert(cn.id, ());
         let c_is_lazy = cur_lazy.get(idx).copied().unwrap_or(u32::MAX) != u32::MAX;
-        match old_map.get(&cn.id) {
+        match old_map.remove(&cn.id) {
             None => d.add(nr),
-            Some(&(or, oh, sh)) => {
+            Some((or, oh, sh)) => {
                 let changed = if c_is_lazy {
                     sh != cn.hash || or != nr
                 } else {
@@ -1381,10 +1383,8 @@ pub fn diff_flat(
             }
         }
     }
-    for pm in prev_meta {
-        if !seen.contains_key(&pm.id) {
-            d.add(pm.rect);
-        }
+    for (or, _, _) in old_map.into_values() {
+        d.add(or);
     }
     d
 }
@@ -1753,6 +1753,121 @@ impl SpatialIndex {
             .map(|(_, id)| id)
             .filter(|id| rects.get(id).is_some_and(|r| r.contains(p)))
             .collect()
+    }
+}
+
+/// Reusable, zero-allocation-query uniform-grid spatial index over flat arena
+/// indices `(paint_order_pos, arena_idx)`. Avoids reallocating cell `Vec`s
+/// across frames and eliminates `retained_map()` construction on pointer moves.
+#[doc(hidden)]
+pub struct FlatSpatialIndex {
+    cell: f32,
+    map: FastMap<(i32, i32), Vec<(u32, u32)>>,
+    large: Vec<(u32, u32)>,
+}
+impl Default for FlatSpatialIndex {
+    fn default() -> Self {
+        Self {
+            cell: 128.0,
+            map: FastMap::default(),
+            large: Vec::new(),
+        }
+    }
+}
+impl FlatSpatialIndex {
+    /// Rebuilds the index in place, reusing existing cell `Vec` capacities.
+    pub fn rebuild(&mut self, rects: &[Rect], order: &[u32]) {
+        self.large.clear();
+        for v in self.map.values_mut() {
+            v.clear();
+        }
+        let cell = self.cell;
+        for (pos, &idx) in order.iter().enumerate() {
+            let r = rects[idx as usize];
+            if r.is_empty() {
+                continue;
+            }
+            let pos = pos as u32;
+            let (x0, x1) = (
+                floorf(r.x / cell) as i32,
+                floorf((r.right() - 0.01) / cell) as i32,
+            );
+            let (y0, y1) = (
+                floorf(r.y / cell) as i32,
+                floorf((r.bottom() - 0.01) / cell) as i32,
+            );
+            if ((x1 - x0 + 1) * (y1 - y0 + 1)).max(0) > 64 {
+                self.large.push((pos, idx));
+            } else {
+                for cx in x0..=x1 {
+                    for cy in y0..=y1 {
+                        self.map.entry((cx, cy)).or_default().push((pos, idx));
+                    }
+                }
+            }
+        }
+        // Prevent unbounded empty-cell accumulation after extreme scrolls/resizes.
+        if self.map.len() > 2048 {
+            self.map.retain(|_, v| !v.is_empty());
+        }
+    }
+
+    /// Topmost node matching `pred` whose rect contains `p`, with zero heap allocations.
+    #[inline]
+    pub fn topmost_matching(
+        &self,
+        p: Point,
+        nodes: &[Node],
+        rects: &[Rect],
+        mut pred: impl FnMut(&Node) -> bool,
+    ) -> Option<NodeId> {
+        let key = (
+            floorf(p.x / self.cell) as i32,
+            floorf(p.y / self.cell) as i32,
+        );
+        let mut best: Option<(u32, NodeId)> = None;
+        let mut consider = |slice: &[(u32, u32)]| {
+            // Entries within each bucket are inserted in ascending paint order,
+            // so scanning in reverse finds the highest-pos match first and exits early.
+            for &(pos, idx) in slice.iter().rev() {
+                if best.is_some_and(|(bp, _)| pos <= bp) {
+                    break;
+                }
+                let i = idx as usize;
+                if let (Some(n), Some(&r)) = (nodes.get(i), rects.get(i)) {
+                    if pred(n) && r.contains(p) {
+                        best = Some((pos, n.id));
+                        break;
+                    }
+                }
+            }
+        };
+        if let Some(cell_list) = self.map.get(&key) {
+            consider(cell_list);
+        }
+        consider(&self.large);
+        best.map(|(_, id)| id)
+    }
+
+    /// All node ids containing `p`, topmost (latest paint order) first,
+    /// without building a retained `NodeId -> Rect` map.
+    pub fn query(&self, p: Point, nodes: &[Node], rects: &[Rect]) -> Vec<NodeId> {
+        let key = (
+            floorf(p.x / self.cell) as i32,
+            floorf(p.y / self.cell) as i32,
+        );
+        let cell = self.map.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+        let mut cand: Vec<(u32, NodeId)> = Vec::new();
+        for &(pos, idx) in cell.iter().chain(&self.large) {
+            let i = idx as usize;
+            if let (Some(n), Some(&r)) = (nodes.get(i), rects.get(i)) {
+                if r.contains(p) {
+                    cand.push((pos, n.id));
+                }
+            }
+        }
+        cand.sort_unstable_by_key(|&(pos, _)| core::cmp::Reverse(pos));
+        cand.into_iter().map(|(_, id)| id).collect()
     }
 }
 

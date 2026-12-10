@@ -513,8 +513,9 @@ pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec
                 cur.push(' ');
             }
             cur.push_str(word);
-            if measure(&cur) <= max_w || prefix == 0 {
-                if measure(&cur) > max_w && prefix == 0 {
+            let w = measure(&cur);
+            if w <= max_w || prefix == 0 {
+                if w > max_w && prefix == 0 {
                     cur.clear();
                     for ch in word.chars() {
                         let end = cur.len();
@@ -681,6 +682,10 @@ impl TextSystem for DefaultTextSystem {
     }
 }
 
+/// Soft cap on dynamic `TextCache` maps so long-running apps with ticking
+/// clocks or live logs never grow memory without bound.
+const MAX_TEXT_CACHE_ENTRIES: usize = 65_536;
+
 /// `(text, font_size)` -> measured/shaped text. This is the cache that makes
 /// repeated frames measure text in O(1) regardless of string length growth.
 pub struct TextCache {
@@ -744,6 +749,9 @@ impl TextCache {
         }
         self.misses += 1;
         let sz = f(self.active_system());
+        if self.sizes.len() >= MAX_TEXT_CACHE_ENTRIES {
+            self.sizes.clear();
+        }
         self.sizes.insert(key, sz);
         sz
     }
@@ -796,7 +804,13 @@ impl TextCache {
             }
             self.fast_sizes[idx] = sh.size;
         } else {
+            if self.sizes.len() >= MAX_TEXT_CACHE_ENTRIES {
+                self.sizes.clear();
+            }
             self.sizes.insert(key, sh.size);
+        }
+        if self.map.len() >= MAX_TEXT_CACHE_ENTRIES {
+            self.map.clear();
         }
         self.map.insert(key, Rc::clone(&sh));
         sh
@@ -1103,7 +1117,12 @@ impl<T: Clone + PartialEq> Signal<T> {
             });
             SIGNAL_EPOCH.with(|e| e.set(e.get().wrapping_add(1)));
             LAST_CHANGED_SIGNAL.with(|l| l.set(self.id));
-            if WAKER_COUNT.with(Cell::get) != 0 {
+            let wc = WAKER_COUNT.with(Cell::get);
+            if wc == 1 {
+                if let Some(cb) = WAKERS.with(|w| w.borrow().first().cloned()) {
+                    cb();
+                }
+            } else if wc > 1 {
                 for cb in WAKERS.with(|w| w.borrow().clone()) {
                     cb();
                 }
@@ -1157,7 +1176,7 @@ mod tests {
         assert_eq!(lines, ["éé", "é", "x ", "z", ""]);
         assert_eq!(
             calls.into_inner(),
-            ["ééé", "ééé", "é", "éé", "ééé", "é x", "x ", "x ", "x  z"]
+            ["ééé", "é", "éé", "ééé", "é x", "x ", "x  z"]
         );
     }
 
