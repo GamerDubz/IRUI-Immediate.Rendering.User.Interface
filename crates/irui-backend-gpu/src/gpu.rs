@@ -7,8 +7,7 @@
 #[cfg(test)]
 use crate::wgpu_resources::surface_config;
 use crate::wgpu_resources::{
-    buf, has_adapter, map_read, present_surface, request_offscreen, request_surface, rgba8, tex2d,
-    tex_view,
+    buf, map_read, present_surface, request_offscreen, request_surface, rgba8, tex2d, tex_view,
 };
 use crate::GpuError;
 use irui_core::core::*;
@@ -676,10 +675,10 @@ impl WgpuRenderer {
         count
     }
 
-    /// Lightweight probe for whether any usable wgpu adapter is available,
-    /// without allocating a device, pipeline, or textures.
-    pub fn has_adapter() -> bool {
-        has_adapter()
+    /// Checks whether the offscreen adapter can open a device, without
+    /// creating a renderer, pipeline, or textures.
+    pub fn probe_offscreen_device() -> Result<(), GpuError> {
+        request_offscreen("irui-gpu-probe", true).map(|_| ())
     }
 
     /// Offscreen renderer (no surface): draws into a texture you can read back.

@@ -79,10 +79,8 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
     }
     fn on_redraw(&mut self, app: &mut App<P>, input: &mut WinitInput) {
         let Some(r) = &mut self.renderer else { return };
-        let stats = app.frame_with(&self.extras.take_frame(input), r);
-        if !stats.skipped {
-            self.extras.after_frame(app);
-        }
+        app.frame_with(&self.extras.take_frame(input), r);
+        self.extras.after_frame(app);
     }
     fn paste(&self) -> Option<String> {
         self.extras.paste()

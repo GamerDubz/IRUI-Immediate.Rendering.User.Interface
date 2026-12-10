@@ -370,6 +370,7 @@ macro_rules! define_winit_runner_extras {
                 let click = None;
                 input.take_frame(ptr, click)
             }
+            // Focus and accessibility labels can change on a skipped paint.
             fn after_frame<P: $crate::ui::Program>(&mut self, _app: &$crate::ui::App<P>) {
                 #[cfg(feature = "accesskit-winit")]
                 if let Some(ad) = &mut self.adapter {
