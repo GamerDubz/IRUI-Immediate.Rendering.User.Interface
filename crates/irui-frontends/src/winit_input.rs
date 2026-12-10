@@ -86,7 +86,10 @@ impl WinitInput {
                 ..
             } => {
                 f.mouse_down = state == ElementState::Pressed;
-                f.click_edge |= f.mouse_down;
+                if f.mouse_down {
+                    f.click_edge = true;
+                    f.mods = Self::key_modifiers(self.modifiers);
+                }
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers = m.state();
@@ -132,6 +135,17 @@ impl WinitInput {
         }
     }
 
+    fn key_modifiers(modifiers: ModifiersState) -> KeyMods {
+        KeyMods {
+            shift: modifiers.shift_key(),
+            word: if cfg!(target_os = "macos") {
+                modifiers.alt_key()
+            } else {
+                modifiers.control_key()
+            },
+        }
+    }
+
     fn press(
         &mut self,
         key: PhysicalKey,
@@ -140,15 +154,7 @@ impl WinitInput {
         text: Option<&str>,
         read_cb: impl FnOnce() -> Option<String>,
     ) {
-        let m = self.modifiers;
-        self.frame.mods = KeyMods {
-            shift: m.shift_key(),
-            word: if cfg!(target_os = "macos") {
-                m.alt_key()
-            } else {
-                m.control_key()
-            },
-        };
+        self.frame.mods = Self::key_modifiers(self.modifiers);
         self.frame.backspace |= key == PhysicalKey::Code(KeyCode::Backspace);
         self.frame.key = match key {
             PhysicalKey::Code(KeyCode::Tab) => Some(if self.modifiers.shift_key() {
@@ -177,7 +183,7 @@ impl WinitInput {
                 Key::Character(c) => c.to_lowercase(),
                 _ => String::new(),
             };
-            let shift = m.shift_key();
+            let shift = self.frame.mods.shift;
             self.frame.command = match letter.as_str() {
                 "a" => Some(EditCommand::SelectAll),
                 "c" => Some(EditCommand::Copy),
@@ -844,6 +850,41 @@ mod tests {
         );
         assert!(inp.take_frame(None, None).ime_commit.is_none());
     }
+    #[test]
+    fn mouse_press_keeps_its_own_modifiers_until_the_next_frame() {
+        let mut input = WinitInput::default();
+        let no_clipboard = || None;
+        for shift_held in [true, false] {
+            let before = if shift_held {
+                ModifiersState::SHIFT
+            } else {
+                ModifiersState::empty()
+            };
+            input.on_event(WindowEvent::ModifiersChanged(before.into()), no_clipboard);
+            input.on_event(
+                WindowEvent::MouseInput {
+                    device_id: DeviceId::dummy(),
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                },
+                no_clipboard,
+            );
+            let after = before ^ ModifiersState::SHIFT;
+            input.on_event(WindowEvent::ModifiersChanged(after.into()), no_clipboard);
+            let frame = input.take_frame(None, None);
+            assert!(frame.click_edge);
+            assert_eq!(frame.mods.shift, shift_held);
+            input.on_event(
+                WindowEvent::MouseInput {
+                    device_id: DeviceId::dummy(),
+                    state: ElementState::Released,
+                    button: MouseButton::Left,
+                },
+                no_clipboard,
+            );
+        }
+    }
+
     #[test]
     fn shortcuts_modifiers_and_arrows() {
         let (mut inp, no_cb) = (WinitInput::default(), || None);
