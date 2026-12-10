@@ -349,8 +349,8 @@ mod apple_common {
         }
     }
 
-    pub(crate) fn key_of<V>(view: &V) -> usize {
-        view as *const V as usize
+    pub(crate) fn key_of<V: Message>(view: &Retained<V>) -> usize {
+        Retained::as_ptr(view) as usize
     }
     pub(crate) fn as_ctrl<T: ClassType + Message>(v: &Retained<impl Message>) -> Retained<T> {
         // SAFETY: host only stores views matching their NodeSnapshot::kind.
