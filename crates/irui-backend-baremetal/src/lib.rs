@@ -32,7 +32,6 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-pub mod eval_scanline;
 pub mod screen;
 pub mod stream;
 

@@ -22,11 +22,11 @@ def checks(separate_gpu_job: bool):
     yield (*cargo, "test", "--locked", "--workspace")
     yield (*cargo, "test", "--locked", "-p", "irui", "--example", "data_grid", "--example", "panels",
         "--example", "gallery", "--example", "widgets", "--example", "todo", "--example", "saved_note")
-    for feature in ("window", "shaped-text", "kasuari-layout", "grapheme"):
+    for feature in ("window", "shaped-text", "grapheme"):
         yield (*cargo, "test", "--locked", "-p", "irui", "--features", feature)
     # GPU-less renderer tests (WGSL validation, instancing): GPU-dependent
     # tests skip themselves unless IRUI_REQUIRE_GPU is set (separate job).
-    yield (*cargo, "test", "--locked", "-p", "irui-backend-gpu", "--features", "renderer,shaped-text,etagere,glyphon-eval")
+    yield (*cargo, "test", "--locked", "-p", "irui-backend-gpu", "--features", "renderer,shaped-text")
     all_features = ["--workspace", "--all-features"]
     if separate_gpu_job:
         all_features.extend(["--exclude", "irui-backend-gpu"])

@@ -13,12 +13,9 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-# Scanline-painting evaluation: embedded-graphics mono-font painting.
+# embedded-graphics DrawTarget bridge (stream::DrawTargetSink).
 embedded-graphics = ["dep:embedded-graphics"]
-# Scanline-painting evaluation: fontdue TTF rasterization.
-fontdue = ["dep:fontdue"]
 
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.2.0", default-features = false }
 embedded-graphics = { version = "0.8", optional = true }
-fontdue = { version = "0.9", optional = true }

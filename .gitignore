@@ -2,7 +2,6 @@
 /PLAN.md
 /ROADMAP.md
 /PERF.md
-/bench/glyph-atlas/target
 *.ppm
 *.png
 __pycache__/

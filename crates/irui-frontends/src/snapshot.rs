@@ -39,7 +39,7 @@
 //! `core.autocrlf` compares equal. Pixel snapshots come from the CPU
 //! renderer that every [`App`](crate::ui::App) carries; with the built-in
 //! bitmap text they are identical on every OS. With shaped system fonts
-//! (`shaped-text`, `parley-text`) glyph pixels vary by machine: snapshot
+//! (`shaped-text`) glyph pixels vary by machine: snapshot
 //! layout and accessibility there, or raise the tolerance.
 //!
 //! The snapshot folder is `$IRUI_SNAPSHOT_DIR` if set, otherwise

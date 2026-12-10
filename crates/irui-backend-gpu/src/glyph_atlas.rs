@@ -249,34 +249,4 @@ mod tests {
         }
         assert_eq!(atlas.entries.len(), MAX_ENTRIES);
     }
-
-    /// Atlas evaluation: current single-shelf packer vs etagere
-    /// skyline allocator on identical deterministic glyph demand.
-    #[cfg(feature = "etagere")]
-    #[test]
-    fn etagere_packs_more_glyphs_than_shelf_on_same_demand() {
-        let mut s = 0x1234_5678u32;
-        let mut next = || {
-            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            s >> 16
-        };
-        let demand: Vec<_> = (0..4000)
-            .map(|_| (4 + next() % 29, 8 + next() % 13))
-            .collect();
-        let mut shelf = Shelf::default();
-        let mut atlas = etagere::AtlasAllocator::new(etagere::size2(1024, 1024));
-        let sp = demand
-            .iter()
-            .filter(|&&(w, h)| shelf.allocate(w, h).is_some())
-            .count();
-        let ep = demand
-            .iter()
-            .filter(|&&(w, h)| {
-                atlas
-                    .allocate(etagere::size2(w as i32 + 1, h as i32 + 1))
-                    .is_some()
-            })
-            .count();
-        assert!(ep > sp);
-    }
 }

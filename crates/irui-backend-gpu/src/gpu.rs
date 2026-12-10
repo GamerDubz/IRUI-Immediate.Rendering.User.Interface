@@ -5,8 +5,8 @@
 //! backed by a built-in 5×7 font or an on-demand Unicode coverage cache.
 
 #[cfg(test)]
-use crate::wgpu31::surface_config;
-use crate::wgpu31::{
+use crate::wgpu_resources::surface_config;
+use crate::wgpu_resources::{
     buf, map_read, present_surface, request_offscreen, request_surface, rgba8, tex2d, tex_view,
 };
 use crate::GpuError;
@@ -1047,104 +1047,5 @@ mod tests {
         };
         assert_eq!(span(-50.0), (40..60).collect::<Vec<_>>());
         assert_eq!(span(50.0), (140..160).collect::<Vec<_>>());
-    }
-
-    /// Glyphon evaluation: same string through glyphon vs our
-    /// built-in bitmap text path, timed prepare+render on this adapter.
-    #[cfg(feature = "glyphon-eval")]
-    #[test]
-    fn glyphon_renders_sample_text_and_times_against_builtin_path() {
-        use crate::wgpu30::{request_offscreen, rgba8, tex2d, tex_view};
-        use ::wgpu30::{self as wgpu, TextureFormat, TextureUsages};
-        let Some(mut gpu) = test_offscreen(200, 24) else {
-            return;
-        };
-        let (dev, q, _) =
-            request_offscreen("irui-glyphon", false).expect("request a wgpu 30 device for Glyphon");
-        let cache = glyphon::Cache::new(&dev);
-        let mut vp = glyphon::Viewport::new(&dev, &cache);
-        let mut atlas = glyphon::TextAtlas::new(&dev, &q, &cache, TextureFormat::Rgba8UnormSrgb);
-        let mut ren = glyphon::TextRenderer::new(&mut atlas, &dev, Default::default(), None);
-        let (mut fs, mut sc) = (glyphon::FontSystem::new(), glyphon::SwashCache::new());
-        let mut b = glyphon::Buffer::new(&mut fs, glyphon::Metrics::new(14.0, 20.0));
-        b.set_size(Some(200.0), Some(24.0));
-        b.set_text(
-            "Hello, World! 123",
-            &glyphon::Attrs::new(),
-            glyphon::Shaping::Advanced,
-            None,
-        );
-        b.shape_until_scroll(&mut fs, false);
-        if b.layout_runs().count() == 0 {
-            return;
-        }
-        let target = tex2d(
-            &dev,
-            None,
-            [200, 24],
-            TextureFormat::Rgba8UnormSrgb,
-            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-        );
-        let view = tex_view(&target);
-        vp.update(
-            &q,
-            glyphon::Resolution {
-                width: 200,
-                height: 24,
-            },
-        );
-        let area = [glyphon::TextArea {
-            buffer: &b,
-            left: 0.0,
-            top: 0.0,
-            scale: 1.0,
-            bounds: glyphon::TextBounds {
-                left: 0,
-                top: 0,
-                right: 200,
-                bottom: 24,
-            },
-            default_color: glyphon::Color::rgb(255, 255, 255),
-            custom_glyphs: &[],
-        }];
-        ren.prepare(&dev, &q, &mut fs, &mut atlas, &vp, area, &mut sc)
-            .unwrap();
-        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            ren.render(&atlas, &vp, &mut pass).unwrap();
-        }
-        q.submit(Some(enc.finish()));
-        let gpx = rgba8(&dev, &q, &target, (200, 24), "glyphon-rb", "glyphon-cp").unwrap();
-        assert!(gpx.chunks(4).any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0));
-        let mut inr = Interner::new();
-        let items = [DisplayItem::Text(TextItem {
-            origin: Point::new(0.0, 0.0),
-            text: inr.get_or_intern("Hello, World! 123"),
-            size: 14.0,
-            color: Color::WHITE,
-        })];
-        gpu.draw(&[], &items, &inr);
-        assert!(gpu
-            .read_offscreen()
-            .unwrap()
-            .2
-            .chunks(4)
-            .any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0));
     }
 }
