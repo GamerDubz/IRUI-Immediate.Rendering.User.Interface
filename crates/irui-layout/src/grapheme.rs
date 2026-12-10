@@ -55,41 +55,50 @@ pub trait GraphemeEdit {
     fn delete_grapheme(&mut self);
 }
 
-macro_rules! impl_grapheme_edit {
-    ($ty:ty, $s:ident => $text:expr, ($r:ident) => $remove:expr) => {
-        impl GraphemeEdit for $ty {
-            fn move_left_grapheme(&mut self) {
-                let $s = &*self;
-                self.cursor = prev_grapheme_boundary(&$text, self.cursor);
-            }
-            fn move_right_grapheme(&mut self) {
-                let $s = &*self;
-                self.cursor = next_grapheme_boundary(&$text, self.cursor);
-            }
-            fn backspace_grapheme(&mut self) {
-                let $r = {
-                    let $s = &*self;
-                    removal_range(&$text, self.cursor, true)
-                };
-                let $s = self;
-                $remove;
-            }
-            fn delete_grapheme(&mut self) {
-                let $r = {
-                    let $s = &*self;
-                    removal_range(&$text, self.cursor, false)
-                };
-                let $s = self;
-                $remove;
-            }
-        }
-    };
+impl GraphemeEdit for TextEditor {
+    fn move_left_grapheme(&mut self) {
+        self.cursor = prev_grapheme_boundary(&self.text, self.cursor);
+    }
+    fn move_right_grapheme(&mut self) {
+        self.cursor = next_grapheme_boundary(&self.text, self.cursor);
+    }
+    fn backspace_grapheme(&mut self) {
+        let r = removal_range(&self.text, self.cursor, true);
+        self.cursor = r.start;
+        self.text.drain(r);
+    }
+    fn delete_grapheme(&mut self) {
+        let r = removal_range(&self.text, self.cursor, false);
+        self.cursor = r.start;
+        self.text.drain(r);
+    }
 }
 
-impl_grapheme_edit!(TextEditor, e => e.text, (r) => { e.cursor = r.start; e.text.drain(r); });
-
 #[cfg(feature = "rope")]
-impl_grapheme_edit!(crate::rope_editor::RopeEditor, e => e.text(), (r) => e.remove_bytes(r));
+impl GraphemeEdit for crate::rope_editor::RopeEditor {
+    fn move_left_grapheme(&mut self) {
+        let (base, win) = self.local_window();
+        let rel = self.cursor.saturating_sub(base).min(win.len());
+        self.cursor = base + prev_grapheme_boundary(&win, rel);
+    }
+    fn move_right_grapheme(&mut self) {
+        let (base, win) = self.local_window();
+        let rel = self.cursor.saturating_sub(base).min(win.len());
+        self.cursor = base + next_grapheme_boundary(&win, rel);
+    }
+    fn backspace_grapheme(&mut self) {
+        let (base, win) = self.local_window();
+        let rel = self.cursor.saturating_sub(base).min(win.len());
+        let r = removal_range(&win, rel, true);
+        self.remove_bytes((base + r.start)..(base + r.end));
+    }
+    fn delete_grapheme(&mut self) {
+        let (base, win) = self.local_window();
+        let rel = self.cursor.saturating_sub(base).min(win.len());
+        let r = removal_range(&win, rel, false);
+        self.remove_bytes((base + r.start)..(base + r.end));
+    }
+}
 
 #[cfg(test)]
 mod tests {

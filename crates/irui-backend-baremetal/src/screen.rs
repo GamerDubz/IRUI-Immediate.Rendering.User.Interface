@@ -48,7 +48,7 @@ use core::fmt::Write as _;
 use core::panic::Location;
 use irui_core::core::{
     fnv1a, mix_u64, Arena, Color, Edges, FastMap, InternId, Interner, NodeId, Point, Rect, Style,
-    TextCache,
+    StyleTable, TextCache,
 };
 use irui_core::render::DisplayItem;
 use irui_core::tree::{
@@ -106,6 +106,7 @@ pub struct Screen {
     h: u32,
     clear: Color,
     arena: Arena<Node>,
+    styles: StyleTable,
     interner: Interner,
     text: TextCache,
     layout: LayoutCache,
@@ -141,6 +142,7 @@ impl Screen {
             h,
             clear: irui_core::render::DEFAULT_CLEAR,
             arena: Arena::default(),
+            styles: StyleTable::new(),
             interner: Interner::new(),
             text: TextCache::default(),
             layout: LayoutCache::default(),
@@ -232,6 +234,7 @@ impl Screen {
         self.frames += 1;
         let pass = self.apply_input(input);
         self.arena.reset();
+        self.styles.clear();
         self.root = self.arena.alloc(Node::new(ROOT_ID, Kind::Container));
         self.loc_counts.clear();
         self.focusables.clear();
@@ -245,12 +248,17 @@ impl Screen {
         view(&mut ui);
         let focused_idx = ui.focused_idx;
         if let Some(idx) = focused_idx {
-            let n = self.arena.get_mut(idx);
-            match n.kind {
-                Kind::Checkbox => n.style.fg = FOCUS_COLOR,
-                Kind::Slider => n.style.bg = Some(FOCUS_COLOR),
-                _ => n.style.border = Some(FOCUS_COLOR),
+            let (kind, sid) = {
+                let n = self.arena.get(idx);
+                (n.kind, n.style)
+            };
+            let mut st = self.styles.get(sid).clone();
+            match kind {
+                Kind::Checkbox => st.fg = FOCUS_COLOR,
+                Kind::Slider => st.bg = Some(FOCUS_COLOR),
+                _ => st.border = Some(FOCUS_COLOR),
             }
+            self.arena.get_mut(idx).style = self.styles.intern(st);
         }
         if self.focus.is_some_and(|f| !self.focusables.contains(&f)) {
             self.focus = None;
@@ -258,7 +266,7 @@ impl Screen {
 
         let pressed = self.pointer_down.then_some(()).and(self.pressed_at());
         let pressed_changed = pressed != self.pressed;
-        let root_hash = hash_subtree(&mut self.arena, self.root);
+        let root_hash = hash_subtree(&mut self.arena, &self.styles, self.root);
         if self.root_hash == Some(root_hash) && !pressed_changed {
             self.skipped += 1;
             return self.needs_paint();
@@ -333,6 +341,7 @@ impl Screen {
         let vp = Rect::new(0.0, 0.0, self.w as f32, self.h as f32);
         arrange_ex(
             &self.arena,
+            &self.styles,
             &self.interner,
             &mut self.text,
             &mut self.layout,
@@ -382,6 +391,7 @@ impl Screen {
         let hover = self.pointer.filter(|_| self.pointer_down);
         build_scene_ex_vp(
             &self.arena,
+            &self.styles,
             self.root,
             &self.retained.rects,
             &mut self.interner,
@@ -440,7 +450,7 @@ impl Screen {
         self.interner = fresh;
         self.text.clear();
         self.scene.clear();
-        self.root_hash = Some(hash_subtree(&mut self.arena, self.root));
+        self.root_hash = Some(hash_subtree(&mut self.arena, &self.styles, self.root));
         self.retained.hashes.clear();
         for (_, n) in self.arena.iter_alive() {
             self.retained.hashes.insert(n.id, n.own_hash);
@@ -467,7 +477,8 @@ impl Ui<'_> {
     /// Style the root node, for example to set padding or a background.
     pub fn root_style(&mut self, style: Style) {
         let r = self.screen.root;
-        self.screen.arena.get_mut(r).style = style;
+        let sid = self.screen.styles.intern(style);
+        self.screen.arena.get_mut(r).style = sid;
     }
     /// A container laid out by `style` (column by default).
     #[track_caller]
@@ -603,9 +614,9 @@ impl Ui<'_> {
         *count += 1;
         let mut node = Node::new(id, kind);
         node.text = self.screen.interner.get_or_intern(text);
-        node.style = style;
+        node.style = self.screen.styles.intern(style);
         let idx = self.screen.arena.alloc(node);
-        irui_core::tree::link_child(&mut self.screen.arena, parent_idx, idx);
+        irui_core::tree::link_child(&mut self.screen.arena, &self.screen.styles, parent_idx, idx);
         idx
     }
 }
@@ -678,6 +689,17 @@ mod tests {
         d.add(Rect::new(0.0, 0.0, w as f32, h as f32));
         r.render(s.scene(), s.interner(), &d);
         r.fb
+    }
+
+    #[test]
+    fn styles_are_reused_across_bare_metal_frames() {
+        let (mut screen, _, _) = rig(80, 60);
+        for red in 0..16 {
+            screen.update(None, |ui| {
+                ui.label_styled("color", Style::default().fg(Color::rgb(red, 0, 0)));
+            });
+            assert_eq!(screen.styles.len(), 2);
+        }
     }
 
     #[test]

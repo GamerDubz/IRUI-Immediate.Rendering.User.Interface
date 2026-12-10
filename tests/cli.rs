@@ -410,6 +410,20 @@ fn mcp_stdio_negotiation_errors_batches_and_replay() {
                 | "irui_type"
                 | "irui_key"
         );
+        let schema = &t["inputSchema"]["properties"];
+        let keys = match name {
+            "irui_key" => Some(&schema["key"]["enum"]),
+            "irui_replay" => {
+                Some(&schema["events"]["items"]["oneOf"][1]["properties"]["key"]["enum"])
+            }
+            _ => None,
+        };
+        if let Some(keys) = keys {
+            assert!(
+                keys.as_array().unwrap().contains(&json!("Escape")),
+                "{name}"
+            );
+        }
         assert_eq!(t["annotations"]["readOnlyHint"], reads, "{name}");
     }
     assert_eq!(
@@ -534,10 +548,10 @@ fn mcp_stdio_negotiation_errors_batches_and_replay() {
     let call = |id: u32, arguments: Value| {
         json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"irui_replay","arguments":arguments}}).to_string()
     };
-    let trace = json!([{"key": "Tab"}, {"key": "Enter"}]);
+    let trace = json!([{"key": "Tab"}, {"key": "Escape"}, {"key": "Enter"}]);
     let (good, bad, extra, fresh, many) = (
         call(4, json!({"events": trace})),
-        call(5, json!({"events": [{"key": "Tab"}, {"key": "Escape"}]})),
+        call(5, json!({"events": [{"key": "Tab"}, {"key": "Unknown"}]})),
         call(6, json!({"events": [], "path": "never.ppm"})),
         call(7, json!({"events": []})),
         call(8, json!({"events": vec![json!({"key": "Tab"}); 257]})),
@@ -545,7 +559,7 @@ fn mcp_stdio_negotiation_errors_batches_and_replay() {
     let r = mcp(None, &[INIT, INITED, &good, &bad, &extra, &fresh, &many]);
     let snap = &r[1]["result"]["structuredContent"];
     assert!(
-        snap["events"] == 2
+        snap["events"] == 3
             && snap["nodes"]
                 .as_array()
                 .unwrap()

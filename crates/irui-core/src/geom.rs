@@ -494,6 +494,35 @@ impl Shadow {
     }
 }
 
+/// Mouse pointer cursor shape requested by a widget or style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum CursorIcon {
+    /// Standard arrow pointer.
+    #[default]
+    Default,
+    /// Hand pointer for clickable controls.
+    Pointer,
+    /// I-beam for editable text.
+    Text,
+    /// Open hand for draggable items.
+    Grab,
+    /// Closed hand while actively dragging.
+    Grabbing,
+    /// Horizontal resize cursor.
+    EwResize,
+    /// Vertical resize cursor.
+    NsResize,
+}
+
+/// Compact handle to an interned [`Style`] stored in a [`crate::core::StyleTable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct StyleId(pub u32);
+
+impl StyleId {
+    /// Handle representing [`Style::default()`], always present at slot `0`.
+    pub const DEFAULT: Self = Self(0);
+}
+
 /// Layout and paint properties for one node. Build one with the chained setters, starting from `Style::default()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Style {
@@ -509,6 +538,10 @@ pub struct Style {
     pub shadow: Option<Shadow>,
     /// Clip descendant painting to this container's rectangular bounds.
     pub clip: bool,
+    /// Subtree opacity multiplier in `0.0..=1.0` (default `1.0`).
+    pub opacity: f32,
+    /// Optional mouse pointer cursor override while hovered.
+    pub cursor: Option<CursorIcon>,
     /// Space between the border and the children.
     pub padding: Edges,
     /// Space outside the border.
@@ -527,6 +560,14 @@ pub struct Style {
     pub width: Option<f32>,
     /// Fixed height; `None` sizes to content.
     pub height: Option<f32>,
+    /// Minimum width constraint in logical pixels.
+    pub min_width: Option<f32>,
+    /// Maximum width constraint in logical pixels.
+    pub max_width: Option<f32>,
+    /// Minimum height constraint in logical pixels.
+    pub min_height: Option<f32>,
+    /// Maximum height constraint in logical pixels.
+    pub max_height: Option<f32>,
     /// Text size in logical pixels.
     pub font_size: f32,
     /// Corner radius for the background and border.
@@ -545,6 +586,8 @@ impl Default for Style {
             border_width: 1.0,
             shadow: None,
             clip: false,
+            opacity: 1.0,
+            cursor: None,
             padding: Edges::ZERO,
             margin: Edges::ZERO,
             gap: 0.0,
@@ -554,6 +597,10 @@ impl Default for Style {
             grow: 0.0,
             width: None,
             height: None,
+            min_width: None,
+            max_width: None,
+            min_height: None,
+            max_height: None,
             font_size: 14.0,
             radius: 0.0,
             grid_cols: None,
@@ -561,60 +608,164 @@ impl Default for Style {
     }
 }
 
-macro_rules! style_set {
-    ($($(#[$m:meta])* $name:ident($($v:ident: $ty:ty),*) => $($field:ident = $expr:expr),+);* $(;)?) => {
-        $($(#[$m])* pub fn $name(mut self, $($v: $ty),*) -> Self { $(self.$field = $expr;)+ self })*
-    };
-}
-
 impl Style {
     /// The `fg` of [`Style::default`]. A theme treats this value as "not
     /// set" and replaces it with its own text color; any other color is kept.
     pub const DEFAULT_FG: Color = Color::rgb(0xe6, 0xe6, 0xeb);
 
-    style_set! {
-        /// Sets the background fill.
-        bg(v: Color) => bg = Some(v);
-        /// Sets the text and foreground colour.
-        fg(v: Color) => fg = v;
-        /// Sets the padding on each side.
-        padding(v: Edges) => padding = v;
-        /// Sets the same padding on every side.
-        padding_all(v: f32) => padding = Edges::all(v);
-        /// Sets the margin on each side.
-        margin(v: Edges) => margin = v;
-        /// Sets the space between neighbouring children.
-        gap(v: f32) => gap = v;
-        /// Sets the main axis for children.
-        direction(v: Direction) => direction = v;
-        /// Sets cross-axis alignment of children.
-        align(v: Align) => align = v;
-        /// Sets main-axis distribution of children.
-        justify(v: Justify) => justify = v;
-        /// Sets this node's share of the parent's leftover space.
-        grow(v: f32) => grow = v;
-        /// Fixes the width.
-        width(v: f32) => width = Some(v);
-        /// Fixes the height.
-        height(v: f32) => height = Some(v);
-        /// Sets the text size in logical pixels.
-        font_size(v: f32) => font_size = v;
-        /// Sets the corner radius.
-        radius(v: f32) => radius = v;
-        /// Draws a border in this colour (1 px by default; adjust with [`border_width`](Self::border_width)).
-        border(v: Color) => border = Some(v);
-        /// Sets the border thickness in logical pixels.
-        border_width(v: f32) => border_width = v.max(0.0);
-        /// Draws a soft drop shadow behind this node.
-        shadow(v: Shadow) => shadow = Some(v);
-        /// Clips descendant painting to this container's rectangular bounds.
-        clip() => clip = true;
-        /// Lays children out in this many equal columns (at least 1).
-        grid_cols(v: usize) => grid_cols = Some(v.max(1));
-        /// Lays children out left to right.
-        row() => direction = Direction::Row;
-        /// Fixes both width and height.
-        size(w: f32, h: f32) => width = Some(w), height = Some(h);
+    /// Sets the background fill.
+    pub fn bg(mut self, v: Color) -> Self {
+        self.bg = Some(v);
+        self
+    }
+    /// Sets the text and foreground colour.
+    pub fn fg(mut self, v: Color) -> Self {
+        self.fg = v;
+        self
+    }
+    /// Sets the padding on each side.
+    pub fn padding(mut self, v: Edges) -> Self {
+        self.padding = v;
+        self
+    }
+    /// Sets the same padding on every side.
+    pub fn padding_all(mut self, v: f32) -> Self {
+        self.padding = Edges::all(v);
+        self
+    }
+    /// Sets the margin on each side.
+    pub fn margin(mut self, v: Edges) -> Self {
+        self.margin = v;
+        self
+    }
+    /// Sets the space between neighbouring children.
+    pub fn gap(mut self, v: f32) -> Self {
+        self.gap = v;
+        self
+    }
+    /// Sets the main axis for children.
+    pub fn direction(mut self, v: Direction) -> Self {
+        self.direction = v;
+        self
+    }
+    /// Sets cross-axis alignment of children.
+    pub fn align(mut self, v: Align) -> Self {
+        self.align = v;
+        self
+    }
+    /// Sets main-axis distribution of children.
+    pub fn justify(mut self, v: Justify) -> Self {
+        self.justify = v;
+        self
+    }
+    /// Sets this node's share of the parent's leftover space.
+    pub fn grow(mut self, v: f32) -> Self {
+        self.grow = v;
+        self
+    }
+    /// Fixes the width.
+    pub fn width(mut self, v: f32) -> Self {
+        self.width = Some(v);
+        self
+    }
+    /// Fixes the height.
+    pub fn height(mut self, v: f32) -> Self {
+        self.height = Some(v);
+        self
+    }
+    /// Sets the minimum width in logical pixels.
+    pub fn min_width(mut self, v: f32) -> Self {
+        self.min_width = Some(v.max(0.0));
+        self
+    }
+    /// Sets the maximum width in logical pixels.
+    pub fn max_width(mut self, v: f32) -> Self {
+        self.max_width = Some(v.max(0.0));
+        self
+    }
+    /// Sets the minimum height in logical pixels.
+    pub fn min_height(mut self, v: f32) -> Self {
+        self.min_height = Some(v.max(0.0));
+        self
+    }
+    /// Sets the maximum height in logical pixels.
+    pub fn max_height(mut self, v: f32) -> Self {
+        self.max_height = Some(v.max(0.0));
+        self
+    }
+    /// Sets the text size in logical pixels.
+    pub fn font_size(mut self, v: f32) -> Self {
+        self.font_size = v;
+        self
+    }
+    /// Sets the corner radius.
+    pub fn radius(mut self, v: f32) -> Self {
+        self.radius = v;
+        self
+    }
+    /// Draws a border in this colour (1 px by default; adjust with [`border_width`](Self::border_width)).
+    pub fn border(mut self, v: Color) -> Self {
+        self.border = Some(v);
+        self
+    }
+    /// Sets the border thickness in logical pixels.
+    pub fn border_width(mut self, v: f32) -> Self {
+        self.border_width = v.max(0.0);
+        self
+    }
+    /// Draws a soft drop shadow behind this node.
+    pub fn shadow(mut self, v: Shadow) -> Self {
+        self.shadow = Some(v);
+        self
+    }
+    /// Clips descendant painting to this container's rectangular bounds.
+    pub fn clip(mut self) -> Self {
+        self.clip = true;
+        self
+    }
+    /// Sets subtree opacity in `0.0..=1.0`.
+    pub fn opacity(mut self, v: f32) -> Self {
+        self.opacity = v.clamp(0.0, 1.0);
+        self
+    }
+    /// Sets the pointer cursor icon shown while hovering this node.
+    pub fn cursor(mut self, v: CursorIcon) -> Self {
+        self.cursor = Some(v);
+        self
+    }
+    /// Lays children out in this many equal columns (at least 1).
+    pub fn grid_cols(mut self, v: usize) -> Self {
+        self.grid_cols = Some(v.max(1));
+        self
+    }
+    /// Lays children out left to right.
+    pub fn row(mut self) -> Self {
+        self.direction = Direction::Row;
+        self
+    }
+    /// Fixes both width and height.
+    pub fn size(mut self, w: f32, h: f32) -> Self {
+        self.width = Some(w);
+        self.height = Some(h);
+        self
+    }
+
+    /// Clamps `s` to any configured min/max width and height bounds.
+    #[inline]
+    pub fn clamp_size(&self, mut s: Size) -> Size {
+        if let Some(min_w) = self.min_width {
+            s.w = s.w.max(min_w);
+        }
+        if let Some(max_w) = self.max_width {
+            s.w = s.w.min(max_w);
+        }
+        if let Some(min_h) = self.min_height {
+            s.h = s.h.max(min_h);
+        }
+        if let Some(max_h) = self.max_height {
+            s.h = s.h.min(max_h);
+        }
+        s
     }
 
     /// Fast structural hash; part of the per-node diff key.
@@ -626,6 +777,7 @@ impl Style {
         const K3: u64 = 0x94d0_49bb_1331_11eb;
         let col = |c: Option<Color>| c.map_or(0u64, |c| (c.to_argb() as u64) | (1u64 << 32));
         let pair = |a: f32, b: f32| ((a.to_bits() as u64) << 32) | b.to_bits() as u64;
+        let opt_f = |v: Option<f32>| v.map_or(0u64, |x| x.to_bits() as u64 + 1);
         let a0 = (0xcbf2_9ce4_8422_2325u64 ^ col(self.bg)).wrapping_mul(K0);
         let a1 = (0x2545_f491_4f6c_dd1du64 ^ col(self.border)).wrapping_mul(K1);
         let a2 = (0x811c_9dc5_0100_0193u64
@@ -633,8 +785,9 @@ impl Style {
                 | (self.direction as u64)
                 | ((self.align as u64) << 2)
                 | ((self.justify as u64) << 4)
-                | ((self.clip as u64) << 6)))
-            .wrapping_mul(K2);
+                | ((self.clip as u64) << 6)
+                | (self.cursor.map_or(0u64, |c| (c as u64 + 1) << 8))))
+        .wrapping_mul(K2);
         let a3 = (0x6c62_272e_07bb_0142u64 ^ pair(self.font_size, self.radius)).wrapping_mul(K3);
 
         let b0 = (a0 ^ pair(self.padding.top, self.padding.right)).wrapping_mul(K0);
@@ -643,8 +796,8 @@ impl Style {
         let b3 = (a3 ^ pair(self.margin.bottom, self.margin.left)).wrapping_mul(K3);
 
         let c0 = (b0 ^ pair(self.gap, self.grow)).wrapping_mul(K0);
-        let c1 = (b1 ^ self.width.map_or(0, |v| v.to_bits() as u64 + 1)).wrapping_mul(K1);
-        let c2 = (b2 ^ self.height.map_or(0, |v| v.to_bits() as u64 + 1)).wrapping_mul(K2);
+        let c1 = (b1 ^ opt_f(self.width)).wrapping_mul(K1);
+        let c2 = (b2 ^ opt_f(self.height)).wrapping_mul(K2);
         let mut c3 = match self.grid_cols {
             Some(n) => (b3 ^ (n as u64 + 1)).wrapping_mul(K3),
             None => b3,
@@ -652,8 +805,20 @@ impl Style {
         if self.border_width != 1.0 {
             c3 = (c3 ^ (self.border_width.to_bits() as u64)).wrapping_mul(K3);
         }
+        if self.opacity != 1.0 {
+            c3 = (c3 ^ (self.opacity.to_bits() as u64)).wrapping_mul(K3);
+        }
         if let Some(sh) = self.shadow {
             c3 = (c3 ^ (sh.hash() | 1)).wrapping_mul(K3);
+        }
+        if self.min_width.is_some()
+            || self.max_width.is_some()
+            || self.min_height.is_some()
+            || self.max_height.is_some()
+        {
+            let m0 = mix_u64(opt_f(self.min_width), opt_f(self.max_width));
+            let m1 = mix_u64(opt_f(self.min_height), opt_f(self.max_height));
+            c3 = (c3 ^ mix_u64(m0, m1)).wrapping_mul(K3);
         }
         let h = (c0 ^ c1.rotate_left(17)) ^ (c2.rotate_left(31) ^ c3.rotate_left(47));
         h ^ (h >> 29)

@@ -26,7 +26,7 @@
 //! | `focus` | `node` | moves keyboard focus |
 //! | `type` | `text` | inserts text into the focused input |
 //! | `paste` | `text` | pastes text into the focused input |
-//! | `key` | `key` | presses `Tab`, `BackTab`, `Enter`, `Space`, `Left`, `Right`, `Home`, `End`, `Delete`, `Backspace`, `PageUp` or `PageDown` |
+//! | `key` | `key` | presses `Tab`, `BackTab`, `Enter`, `Space`, `Left`, `Right`, `Home`, `End`, `Delete`, `Backspace`, `PageUp`, `PageDown`, or `Escape` |
 //! | `screenshot` | | `width`, `height` and base64 `rgb` bytes (row-major, 3 bytes per pixel) |
 //!
 //! A target is `{"node": "<id>"}` from `tree`, `{"label": "Save"}` with an
@@ -593,6 +593,7 @@ fn parse_key(s: &str) -> Option<KeyAction> {
         "Space" => KeyAction::Space,
         "PageUp" => KeyAction::PageUp,
         "PageDown" => KeyAction::PageDown,
+        "Escape" => KeyAction::Escape,
         _ => return None,
     })
 }

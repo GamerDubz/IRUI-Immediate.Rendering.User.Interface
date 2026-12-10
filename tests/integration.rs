@@ -778,7 +778,10 @@ fn editor_ime_focus_direct_ui_and_memo() {
     ] {
         arena.reset();
         let root = arena.alloc(Node::new(1, Kind::Container));
-        let (mut c, mut acc, mut cap, mut bd, mut mo, mut mt) = (
+        let (mut styles, mut carets, mut scrolls, mut c, mut acc, mut cap, mut bd, mut mo, mut mt) = (
+            StyleTable::new(),
+            Default::default(),
+            Default::default(),
             Default::default(),
             Default::default(),
             None,
@@ -788,6 +791,9 @@ fn editor_ime_focus_direct_ui_and_memo() {
         );
         let mut ui = Ui::<()>::new(
             &mut arena,
+            &mut styles,
+            &mut carets,
+            &mut scrolls,
             &mut interner,
             &prev,
             &fi,
@@ -821,6 +827,9 @@ fn editor_ime_focus_direct_ui_and_memo() {
     let root = arena.alloc(Node::new(ROOT_ID, Kind::Container));
     Ui::<NoMsg>::new(
         &mut arena,
+        &mut StyleTable::new(),
+        &mut Default::default(),
+        &mut Default::default(),
         &mut interner,
         &Default::default(),
         &inp,

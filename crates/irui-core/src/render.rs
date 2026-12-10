@@ -105,6 +105,8 @@ pub enum DisplayItem {
         path: InternId,
         /// Corner radius used to clip the image.
         radius: f32,
+        /// Alpha multiplier from 0 (transparent) to 255 (opaque).
+        opacity: u8,
     },
     /// A rounded-rectangle outline stroke (follows curved corners cleanly).
     Border {
@@ -464,10 +466,16 @@ fn transform_item(it: &DisplayItem, scale: f32, dx: f32, dy: f32) -> DisplayItem
             size: t.size * scale,
             ..*t
         }),
-        DisplayItem::Image { rect, path, radius } => DisplayItem::Image {
+        DisplayItem::Image {
+            rect,
+            path,
+            radius,
+            opacity,
+        } => DisplayItem::Image {
             rect: tr(rect),
             path: *path,
             radius: radius * scale,
+            opacity: *opacity,
         },
         DisplayItem::Border {
             rect,
@@ -1201,11 +1209,12 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         rect: Rect,
         img: &ImageData,
         radius: f32,
+        opacity: u8,
         clip: Rect,
         first: u32,
     ) {
         let r = rect.intersect(clip);
-        if r.is_empty() || img.width == 0 || img.height == 0 {
+        if r.is_empty() || opacity == 0 {
             return;
         }
         let (x0, y0) = (r.x.max(0.0) as i32, r.y.max(0.0) as i32);
@@ -1224,6 +1233,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         let fb = self.fb.as_mut();
         let (sw, sh) = (img.width as f32, img.height as f32);
         let (iw, ih) = (img.width as usize, img.height as usize);
+        let alpha_mul = f32::from(opacity) / 255.0;
         let mut written = 0u64;
         for y in y0..y1 {
             let py = y as f32 + 0.5;
@@ -1250,7 +1260,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                 let cr = img.rgba[off];
                 let cg = img.rgba[off + 1];
                 let cb = img.rgba[off + 2];
-                let ca = ((img.rgba[off + 3] as f32) * cov + 0.5) as u8;
+                let ca = ((img.rgba[off + 3] as f32) * cov * alpha_mul + 0.5) as u8;
                 if ca != 0 {
                     let p = &mut fb[row + x as usize];
                     *p = Self::blend(*p, Color::rgba(cr, cg, cb, ca));
@@ -1501,21 +1511,26 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                         self.items_painted += 1;
                         self.draw_text::<STRIP>(t, inr, clip, sys, first);
                     }
-                    DisplayItem::Image { rect, path, radius }
-                        if rect.w > 0.0
-                            && rect.h > 0.0
-                            && rect.x < clip.right()
-                            && rect.right() > clip.x
-                            && rect.y < clip.bottom()
-                            && rect.bottom() > clip.y =>
+                    DisplayItem::Image {
+                        rect,
+                        path,
+                        radius,
+                        opacity,
+                    } if rect.w > 0.0
+                        && rect.h > 0.0
+                        && rect.x < clip.right()
+                        && rect.right() > clip.x
+                        && rect.y < clip.bottom()
+                        && rect.bottom() > clip.y =>
                     {
                         self.items_painted += 1;
                         let pstr = inr.resolve(*path);
                         if let Some(img) = images.and_then(|m| m.get(&image_key(pstr))) {
-                            self.draw_image_at::<STRIP>(*rect, img, *radius, clip, first);
+                            self.draw_image_at::<STRIP>(*rect, img, *radius, *opacity, clip, first);
                         } else {
-                            let tint = image_tint(pstr);
-                            let bdr = Some(Color::WHITE.with_alpha(80));
+                            let tint = image_tint(pstr).with_alpha(*opacity);
+                            let border_alpha = ((u16::from(*opacity) * 80 + 127) / 255) as u8;
+                            let bdr = Some(Color::WHITE.with_alpha(border_alpha));
                             self.fill_at::<STRIP>(*rect, tint, *radius, bdr, clip, first);
                         }
                     }
@@ -2550,6 +2565,7 @@ mod tests {
                 rect: rr(29.25, 6.75, 24.0, 22.0),
                 path: inr.get_or_intern("fixture"),
                 radius: 2.5,
+                opacity: 255,
             },
         ];
         for clear in [
@@ -2758,6 +2774,7 @@ mod tests {
                 rect: Rect::new(2.0, 25.0, 8.0, 8.0),
                 path: inr.get_or_intern("logo.png"),
                 radius: 0.0,
+                opacity: 255,
             },
         ];
         let mut r = CpuRenderer::new(60, 40, Color::WHITE);

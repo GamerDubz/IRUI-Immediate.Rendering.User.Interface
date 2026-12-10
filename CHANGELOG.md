@@ -10,8 +10,13 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   rounded borders, vector lines, and drop shadows. `Style::clip()` clips
   descendant painting to the container's rectangular bounds.
 
+- Desktop apps can use keyboard shortcuts, function keys, multi-click
+  selection, and `Ui::scroll_area` for pixel-level scrolling.
+
 ### Changed
 
+- Escape reaches the app as an input event. Close windows using the platform's
+  window controls. Terminal apps exit with Ctrl+C.
 - Desktop defaults enable shaped system fonts, clipboard support, and
   grapheme-aware editing. Headless apps can still use the built-in bitmap
   font.

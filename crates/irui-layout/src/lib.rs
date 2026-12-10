@@ -14,7 +14,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
-use irui_core::core::{Arena, FastMap, Interner, NodeId, Rect, TextCache};
+use irui_core::core::{Arena, FastMap, Interner, NodeId, Rect, StyleTable, TextCache};
 use irui_core::tree::{LayoutCache, Node, WidgetRegistry};
 
 #[cfg(feature = "grapheme")]
@@ -38,6 +38,7 @@ pub const USES_BUILT_IN_LAYOUT: bool = !cfg!(feature = "taffy-layout");
 #[allow(clippy::too_many_arguments)]
 pub fn arrange(
     arena: &Arena<Node>,
+    styles: &StyleTable,
     interner: &Interner,
     text: &mut TextCache,
     cache: &mut LayoutCache,
@@ -49,10 +50,10 @@ pub fn arrange(
 ) {
     #[cfg(feature = "taffy-layout")]
     taffy_layout::arrange_taffy(
-        arena, interner, text, cache, idx, rect, rects, order, customs,
+        arena, styles, interner, text, cache, idx, rect, rects, order, customs,
     );
     #[cfg(not(feature = "taffy-layout"))]
     irui_core::tree::arrange_ex(
-        arena, interner, text, cache, idx, rect, rects, order, customs,
+        arena, styles, interner, text, cache, idx, rect, rects, order, customs,
     );
 }

@@ -50,7 +50,7 @@ fn main() {
                         "hello {}",
                         if m.name.is_empty() { "?" } else { &m.name }
                     ));
-                    ui.label("Esc closes · drag the slider · type in the box");
+                    ui.label("Drag the slider · type in the box");
                 },
             );
         }

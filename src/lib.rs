@@ -179,9 +179,10 @@ pub use irui_core::anim::{Easing, Keyframes, Spring};
 pub use irui_core::core::{
     char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, report_deps, shape_text,
     signal_version, track, visual_order, wrap_lines, Align, Arena, BuildFastHasher, Clipboard,
-    Color, DefaultTextSystem, Direction, Edges, FastHasher, FastMap, FileDialog, GenHandle, Glyph,
-    GlyphImage, InternId, Interner, Justify, KeyAction, NodeId, OutlineCmd, Point, Rect, Shadow,
-    ShapedText, Signal, Size, Style, TextCache, TextEditor, TextSystem,
+    Color, CursorIcon, DefaultTextSystem, Direction, Edges, FastHasher, FastMap, FileDialog,
+    GenHandle, Glyph, GlyphImage, InternId, Interner, Justify, KeyAction, KeyModifiers, NodeId,
+    OutlineCmd, Point, Rect, Shadow, ShapedText, Signal, Size, Style, StyleId, StyleTable,
+    TextCache, TextEditor, TextSystem,
 };
 pub use irui_core::executor::{Executor, TaskId};
 pub use irui_core::fuzzy::{fuzzy_filter, fuzzy_match, FuzzyMatch};
@@ -209,7 +210,8 @@ pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, Vi
 pub use irui_frontends::input::UiEventsInput;
 pub use irui_frontends::ui::{
     AccessValue, App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program,
-    ScrollController, Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES, ROOT_ID,
+    ScrollAreaState, ScrollController, Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES,
+    ROOT_ID,
 };
 pub use irui_frontends::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
 #[cfg(feature = "rope")]

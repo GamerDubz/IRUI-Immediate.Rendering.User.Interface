@@ -125,7 +125,7 @@ fn rounded_box_sdf(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
     let texel = textureSampleLevel(atlas, samp, f.uv, 0.0);
     let d = rounded_box_sdf(f.fp, f.r, f.rk.x);
     let mask = smoothstep(0.5, -0.5, d);
-    let alpha = texel.a * mask;
+    let alpha = texel.a * mask * f.col.a;
     if alpha <= 0.001 {
         discard;
     }
@@ -670,7 +670,12 @@ fn build_instances_with_text(
             DisplayItem::Text(t) => {
                 emit_text(t, inr.resolve(t.text), insts);
             }
-            DisplayItem::Image { rect, path, radius } => {
+            DisplayItem::Image {
+                rect,
+                path,
+                radius,
+                opacity,
+            } => {
                 let raw_path = inr.resolve(*path);
                 let key = image_key(raw_path);
                 if has_image(key) {
@@ -681,7 +686,7 @@ fn build_instances_with_text(
                         *rect,
                         [0.0, 0.0],
                         [1.0, 1.0],
-                        [1.0, 1.0, 1.0, 1.0],
+                        [1.0, 1.0, 1.0, f32::from(*opacity) / 255.0],
                         *radius,
                         0.0,
                     );
@@ -697,7 +702,7 @@ fn build_instances_with_text(
                         *rect,
                         [0.0; 2],
                         [0.0; 2],
-                        image_tint(raw_path),
+                        image_tint(raw_path).with_alpha(*opacity),
                         *radius,
                         0.0,
                         lin,
@@ -1782,6 +1787,7 @@ mod tests {
                 rect: Rect::new(8.0, 30.0, 10.0, 10.0),
                 path: inr.get_or_intern("badge.png"),
                 radius: 0.0,
+                opacity: 255,
             },
         ];
         gpu.draw(&[], &items, &inr);
@@ -1808,5 +1814,13 @@ mod tests {
         let (_, _, pixels) = gpu.read_offscreen().unwrap();
         let i = ((35 * w + 13) * 4) as usize;
         assert_eq!(&pixels[i..i + 3], &[240, 20, 40]);
+
+        let mut faded = items;
+        if let Some(DisplayItem::Image { opacity, .. }) = faded.last_mut() {
+            *opacity = 128;
+        }
+        gpu.draw(&[], &faded, &inr);
+        let (_, _, pixels) = gpu.read_offscreen().unwrap();
+        assert!(pixels[i + 1] > 20 && pixels[i + 1] < bg.g);
     }
 }

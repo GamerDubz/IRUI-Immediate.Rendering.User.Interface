@@ -260,9 +260,11 @@ pub enum ClientKey {
     Up,
     /// Arrow down.
     Down,
+    /// Escape.
+    Escape,
 }
 
-const KEYS: [ClientKey; 14] = [
+const KEYS: [ClientKey; 15] = [
     ClientKey::Left,
     ClientKey::Right,
     ClientKey::Home,
@@ -277,6 +279,7 @@ const KEYS: [ClientKey; 14] = [
     ClientKey::PageDown,
     ClientKey::Up,
     ClientKey::Down,
+    ClientKey::Escape,
 ];
 
 impl From<KeyAction> for ClientKey {
@@ -295,6 +298,7 @@ impl From<KeyAction> for ClientKey {
             KeyAction::PageDown => Self::PageDown,
             KeyAction::Up => Self::Up,
             KeyAction::Down => Self::Down,
+            KeyAction::Escape => Self::Escape,
         }
     }
 }

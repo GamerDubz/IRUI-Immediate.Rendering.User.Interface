@@ -59,12 +59,27 @@ use crate::ui::Ui;
 pub struct Response {
     clicked: bool,
     changed: bool,
+    submitted: bool,
+    right_clicked: bool,
+    middle_clicked: bool,
+    double_clicked: bool,
 }
 
 impl Response {
     /// A response with the given flags. For custom [`Widget`] impls.
     pub fn new(clicked: bool, changed: bool) -> Self {
-        Self { clicked, changed }
+        Self {
+            clicked,
+            changed,
+            ..Default::default()
+        }
+    }
+
+    fn with_pointer<M>(mut self, ui: &Ui<'_, M>) -> Self {
+        self.right_clicked = ui.right_clicked_last();
+        self.middle_clicked = ui.middle_clicked_last();
+        self.double_clicked = ui.double_clicked_last();
+        self
     }
 
     /// The widget was activated this frame (mouse click, or Enter/Space while
@@ -79,11 +94,35 @@ impl Response {
         self.changed
     }
 
+    /// Enter was pressed while this single-line text field held keyboard focus.
+    pub fn submitted(&self) -> bool {
+        self.submitted
+    }
+
+    /// The secondary (right) mouse button was pressed over the widget this frame.
+    pub fn right_clicked(&self) -> bool {
+        self.right_clicked
+    }
+
+    /// The middle mouse button was pressed over the widget this frame.
+    pub fn middle_clicked(&self) -> bool {
+        self.middle_clicked
+    }
+
+    /// The primary mouse button double-clicked (or multi-clicked) the widget this frame.
+    pub fn double_clicked(&self) -> bool {
+        self.double_clicked
+    }
+
     /// Combines two responses, like egui's `Response | Response`.
     pub fn union(self, other: Response) -> Response {
         Response {
             clicked: self.clicked || other.clicked,
             changed: self.changed || other.changed,
+            submitted: self.submitted || other.submitted,
+            right_clicked: self.right_clicked || other.right_clicked,
+            middle_clicked: self.middle_clicked || other.middle_clicked,
+            double_clicked: self.double_clicked || other.double_clicked,
         }
     }
 }
@@ -171,24 +210,32 @@ impl<M> Ui<'_, M> {
     }
 }
 
+pub(crate) enum ButtonFocus {
+    None,
+    Passive,
+    Active,
+}
+
 /// A clickable button. egui: `Button::new("Save")`; Iced: [`button`]`("Save")`.
 #[must_use = "add the button with `ui.add(..)`"]
 pub struct Button<'a, M> {
     text: Cow<'a, str>,
     style: Style,
     enabled: bool,
-    focusable: bool,
+    focus: ButtonFocus,
     on_press: Option<M>,
 }
 
 impl<'a, M> Button<'a, M> {
-    /// A button showing `text`. Enabled until told otherwise.
+    /// A button showing `text`. Enabled and keyboard-focusable via Tab by
+    /// default (passive registration so it does not steal initial focus from
+    /// text inputs).
     pub fn new(text: impl Into<Cow<'a, str>>) -> Self {
         Self {
             text: text.into(),
             style: Style::default(),
             enabled: true,
-            focusable: false,
+            focus: ButtonFocus::Passive,
             on_press: None,
         }
     }
@@ -215,12 +262,15 @@ impl<'a, M> Button<'a, M> {
         self
     }
 
-    /// Lets the button take keyboard focus (Tab) and activate with Enter or
-    /// Space. Off by default, like [`Ui::button`]:
-    /// the first focusable widget in a view takes focus, so a focusable button
-    /// placed above a text field would take typing away from it.
+    /// Explicitly opts into pointer and keyboard focus, or disables focus.
+    /// The default button participates in Tab navigation and preserves the
+    /// current keyboard focus when clicked.
     pub fn focusable(mut self, focusable: bool) -> Self {
-        self.focusable = focusable;
+        self.focus = if focusable {
+            ButtonFocus::Active
+        } else {
+            ButtonFocus::None
+        };
         self
     }
 
@@ -234,14 +284,13 @@ impl<'a, M> Button<'a, M> {
 impl<M> Widget<M> for Button<'_, M> {
     #[track_caller]
     fn ui(self, ui: &mut Ui<'_, M>) -> Response {
-        let keyboard = self.focusable || !self.enabled;
-        let clicked = ui.button_impl(&self.text, self.enabled, keyboard, self.style);
+        let clicked = ui.button_impl(&self.text, self.enabled, self.focus, self.style);
         if clicked {
             if let Some(msg) = self.on_press {
                 ui.pending.push(msg);
             }
         }
-        Response::new(clicked, false)
+        Response::new(clicked, false).with_pointer(ui)
     }
 }
 
@@ -278,7 +327,7 @@ impl<M> Widget<M> for Label<'_> {
     #[track_caller]
     fn ui(self, ui: &mut Ui<'_, M>) -> Response {
         ui.label_styled(&self.text, self.style);
-        Response::default()
+        Response::default().with_pointer(ui)
     }
 }
 
@@ -362,7 +411,7 @@ impl<M> Widget<M> for Checkbox<'_, M> {
                 ui.pending.push(f(*v));
             }
         }
-        Response::new(changed, changed)
+        Response::new(changed, changed).with_pointer(ui)
     }
 }
 
@@ -512,7 +561,7 @@ impl<T: SliderNumber, M> Widget<M> for Slider<'_, T, M> {
                 ui.pending.push(f(v));
             }
         }
-        Response::new(false, next.is_some())
+        Response::new(false, next.is_some()).with_pointer(ui)
     }
 }
 
@@ -525,6 +574,7 @@ pub struct TextEdit<'a, M> {
     multiline: bool,
     style: Style,
     on_input: Option<Box<dyn Fn(String) -> M + 'a>>,
+    on_submit: Option<M>,
 }
 
 impl<'a, M> TextEdit<'a, M> {
@@ -535,6 +585,7 @@ impl<'a, M> TextEdit<'a, M> {
             multiline,
             style: Style::default(),
             on_input: None,
+            on_submit: None,
         }
     }
 
@@ -561,6 +612,13 @@ impl<'a, M> TextEdit<'a, M> {
         self
     }
 
+    /// Queues `msg` for `update` when Enter is pressed while this single-line
+    /// field has keyboard focus.
+    pub fn on_submit(mut self, msg: M) -> Self {
+        self.on_submit = Some(msg);
+        self
+    }
+
     /// Sets the field's [`Style`].
     pub fn style(mut self, style: Style) -> Self {
         self.style = style;
@@ -582,7 +640,15 @@ impl<M> Widget<M> for TextEdit<'_, M> {
                 ui.pending.push(f(buf.clone()));
             }
         }
-        Response::new(false, changed)
+        let submitted = !self.multiline && ui.last_submitted();
+        if submitted {
+            if let Some(msg) = self.on_submit {
+                ui.pending.push(msg);
+            }
+        }
+        let mut resp = Response::new(false, changed).with_pointer(ui);
+        resp.submitted = submitted;
+        resp
     }
 }
 

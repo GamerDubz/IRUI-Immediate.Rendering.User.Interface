@@ -72,7 +72,12 @@ impl TinySkiaDevice {
                         fill(pm, rect.x - ox, rect.y - oy, rect.w, rect.h, *color);
                     }
                 }
-                DisplayItem::Image { rect, path, .. } => {
+                DisplayItem::Image {
+                    rect,
+                    path,
+                    opacity,
+                    ..
+                } => {
                     if !rect.intersect(clip).is_empty() {
                         fill(
                             pm,
@@ -80,7 +85,7 @@ impl TinySkiaDevice {
                             rect.y - oy,
                             rect.w,
                             rect.h,
-                            image_tint(inr.resolve(*path)),
+                            image_tint(inr.resolve(*path)).with_alpha(*opacity),
                         );
                     }
                 }

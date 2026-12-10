@@ -56,6 +56,22 @@ fn to_taffy_style(style: &Style) -> taffy::Style {
             width: style.width.map_or(Dimension::AUTO, Dimension::length),
             height: style.height.map_or(Dimension::AUTO, Dimension::length),
         },
+        min_size: Size {
+            width: style
+                .min_width
+                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
+            height: style
+                .min_height
+                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
+        },
+        max_size: Size {
+            width: style
+                .max_width
+                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
+            height: style
+                .max_height
+                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
+        },
         ..Default::default()
     }
 }
@@ -66,6 +82,7 @@ fn to_taffy_style(style: &Style) -> taffy::Style {
 #[allow(clippy::too_many_arguments)]
 pub fn arrange_taffy(
     arena: &Arena<Node>,
+    styles: &StyleTable,
     interner: &Interner,
     text: &mut TextCache,
     cache: &mut LayoutCache,
@@ -79,27 +96,28 @@ pub fn arrange_taffy(
     fn build(
         tree: &mut TaffyTree<usize>,
         arena: &Arena<Node>,
+        styles: &StyleTable,
         idx: usize,
         root: (usize, Size),
         order: &mut Vec<NodeId>,
     ) -> taffy::NodeId {
         let node = arena.get(idx);
         order.push(node.id);
-        let mut style = to_taffy_style(&node.style);
+        let mut style = to_taffy_style(styles.get(node.style));
         if idx == root.0 {
             style.size = taffy::Size {
                 width: taffy::Dimension::length(root.1.w),
                 height: taffy::Dimension::length(root.1.h),
             };
         }
-        if node.first_child.is_none() {
+        if node.first_child().is_none() {
             tree.new_leaf_with_context(style, idx).expect("taffy leaf")
         } else {
             let mut ctids = Vec::with_capacity(node.child_count as usize);
-            let mut cur = node.first_child;
+            let mut cur = node.first_child();
             while let Some(c) = cur {
-                ctids.push(build(tree, arena, c, root, order));
-                cur = arena.get(c).next_sibling;
+                ctids.push(build(tree, arena, styles, c, root, order));
+                cur = arena.get(c).next_sibling();
             }
             let tid = tree
                 .new_with_children(style, &ctids)
@@ -134,6 +152,7 @@ pub fn arrange_taffy(
     let root_tid = build(
         &mut tree,
         arena,
+        styles,
         idx,
         (idx, Size::new(rect.w, rect.h)),
         order,
@@ -154,6 +173,7 @@ pub fn arrange_taffy(
                 Some(&mut ai) => {
                     let s = measure_ex(
                         arena,
+                        styles,
                         interner,
                         text,
                         cache,

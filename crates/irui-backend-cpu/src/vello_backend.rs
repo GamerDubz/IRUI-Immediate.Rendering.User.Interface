@@ -61,9 +61,16 @@ impl GpuDevice for VelloCpuDevice {
         for item in items {
             match item {
                 DisplayItem::Rect { rect, color, .. } => Self::fill(&mut ctx, *color, *rect),
-                DisplayItem::Image { rect, path, .. } => {
-                    Self::fill(&mut ctx, image_tint(inr.resolve(*path)), *rect)
-                }
+                DisplayItem::Image {
+                    rect,
+                    path,
+                    opacity,
+                    ..
+                } => Self::fill(
+                    &mut ctx,
+                    image_tint(inr.resolve(*path)).with_alpha(*opacity),
+                    *rect,
+                ),
                 DisplayItem::Border { rect, color, .. } => {
                     for br in border_rects(*rect) {
                         Self::fill(&mut ctx, *color, br);

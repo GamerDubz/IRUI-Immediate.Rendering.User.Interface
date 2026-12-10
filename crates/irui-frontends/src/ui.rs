@@ -4,6 +4,7 @@
 //! scene -> batched GPU calls + CPU rasterizer.
 
 use crate::effect::{Runtime, Subscription, Task};
+use crate::widget::ButtonFocus;
 use irui_core::anim::Spring;
 use irui_core::core::*;
 use irui_core::executor::{Executor, TaskId};
@@ -26,10 +27,7 @@ pub const ROOT_ID: NodeId = 0xffff_ffff_ffff_fffe;
 
 mod widgets;
 use irui_core::theme::Theme;
-
-macro_rules! fns {
-    ($($item:item)*) => { $($item)* };
-}
+pub use widgets::ScrollAreaState;
 
 /// Persistent position and focus for one fixed-height [virtual scroll list](Ui::virtual_scroll).
 #[derive(Debug)]
@@ -42,26 +40,39 @@ pub struct ScrollController {
 }
 
 impl ScrollController {
-    fns! {
-        /// Creates a controller for rows of a fixed height in pixels.
-        ///
-        /// Panics if the row height is not finite and positive.
-        pub fn new(row_height: f32) -> Self {
-            assert!(row_height.is_finite() && row_height > 0.0);
-            Self { row_height, offset: 0.0, pending_delta: 0.0, pending_row: None, focused_row: None }
+    /// Creates a controller for rows of a fixed height in pixels.
+    ///
+    /// Panics if the row height is not finite and positive.
+    pub fn new(row_height: f32) -> Self {
+        assert!(row_height.is_finite() && row_height > 0.0);
+        Self {
+            row_height,
+            offset: 0.0,
+            pending_delta: 0.0,
+            pending_row: None,
+            focused_row: None,
         }
-        /// Requests that the next view reveal a row by index.
-        pub fn scroll_to_row(&mut self, index: usize) { self.pending_row = Some(index); }
-        /// Scrolls by a pixel delta on the next view. Positive moves down.
-        pub fn scroll_by(&mut self, px: f32) {
-            if px.is_finite() { self.pending_delta += f64::from(px) / f64::from(self.row_height); }
+    }
+    /// Requests that the next view reveal a row by index.
+    pub fn scroll_to_row(&mut self, index: usize) {
+        self.pending_row = Some(index);
+    }
+    /// Scrolls by a pixel delta on the next view. Positive moves down.
+    pub fn scroll_by(&mut self, px: f32) {
+        if px.is_finite() {
+            self.pending_delta += f64::from(px) / f64::from(self.row_height);
         }
-        /// Index of the first row on the last view, or zero when empty.
-        pub fn first_visible_row(&self) -> usize { self.offset as usize }
-        fn reveal(&mut self, index: usize, page: usize) {
-            let first = self.first_visible_row();
-            if index < first { self.offset = index as f64; }
-            else if index - first >= page { self.offset = (index + 1 - page) as f64; }
+    }
+    /// Index of the first row on the last view, or zero when empty.
+    pub fn first_visible_row(&self) -> usize {
+        self.offset as usize
+    }
+    fn reveal(&mut self, index: usize, page: usize) {
+        let first = self.first_visible_row();
+        if index < first {
+            self.offset = index as f64;
+        } else if index - first >= page {
+            self.offset = (index + 1 - page) as f64;
         }
     }
 }
@@ -75,12 +86,20 @@ fn visible_rows(total: usize, start: f64, end: f64) -> std::ops::Range<usize> {
 pub struct FrameInput {
     /// Pointer position, or `None` when the pointer is outside the window.
     pub mouse: Option<Point>,
-    /// Pointer pressed this frame (edge, not held). Hit-testing uses last
+    /// Primary mouse button pressed this frame (edge, not held). Hit-testing uses last
     /// frame's laid-out rects, available before the view runs.
     pub click_edge: bool,
+    /// Secondary (right) mouse button pressed this frame.
+    pub right_click: bool,
+    /// Middle mouse button pressed this frame.
+    pub middle_click: bool,
+    /// Multi-click count for `click_edge` (`1` single, `2` double, `3` triple; `0` when unspecified).
+    pub click_count: u8,
     /// Pointer currently held down (slider drags, etc.).
     pub mouse_down: bool,
-    /// Vertical wheel movement in physical pixels; positive scrolls down.
+    /// Horizontal wheel movement in logical pixels; positive scrolls right.
+    pub scroll_x: f32,
+    /// Vertical wheel movement in logical pixels; positive scrolls down.
     pub scroll_y: f32,
     /// Text typed this frame, inserted at the cursor of the focused field.
     pub text: String,
@@ -98,6 +117,12 @@ pub struct FrameInput {
     pub key: Option<KeyAction>,
     /// Shift and word modifiers held with `key`, `backspace` or a click.
     pub mods: KeyMods,
+    /// Full modifier state for application keyboard shortcuts.
+    pub shortcut_mods: KeyModifiers,
+    /// Lowercased character key pressed while a command or Alt modifier is held (e.g. `'s'` for Ctrl+S).
+    pub shortcut_key: Option<char>,
+    /// Function key pressed this frame (`1..=12` for `F1`..`F12`).
+    pub function_key: Option<u8>,
     /// Select all, copy, cut, undo or redo shortcut.
     pub command: Option<EditCommand>,
     /// An assistive-technology Click action directed to a node by identity.
@@ -130,12 +155,17 @@ impl FrameInput {
             || self.ime_commit.is_some()
             || self.key.is_some()
             || self.command.is_some()
+            || self.shortcut_key.is_some()
+            || self.function_key.is_some()
     }
     /// One-shot input (clicks, keys, text, scroll, accessibility actions),
     /// as opposed to state that persists across frames (pointer position,
     /// held button, IME preedit).
     fn has_edge_events(&self) -> bool {
         self.click_edge
+            || self.right_click
+            || self.middle_click
+            || self.scroll_x != 0.0
             || self.scroll_y != 0.0
             || self.has_text_or_key()
             || self.access_click.is_some()
@@ -393,6 +423,8 @@ struct RegionEntry {
     viewport: Option<Size>,
     focus: Option<NodeId>,
     focusables: Vec<NodeId>,
+    passive_focusables: Vec<NodeId>,
+    has_active_focusable: bool,
     bindings: Vec<(NodeId, BoundValue)>,
     motions: Vec<(u64, Spring)>,
     access: Vec<(NodeId, AccessInfo)>,
@@ -460,6 +492,9 @@ impl PrevRects<'_> {
 /// The view builder passed to [`Program::view`]: call widget methods in order to build this frame's tree.
 pub struct Ui<'a, M> {
     arena: &'a mut Arena<Node>,
+    styles: &'a mut StyleTable,
+    carets: &'a mut CaretTable,
+    scroll_offsets: &'a mut ScrollOffsetTable,
     interner: &'a mut Interner,
     prev_rects: PrevRects<'a>,
     input: &'a FrameInput,
@@ -483,7 +518,7 @@ pub struct Ui<'a, M> {
     prev_arena_epoch: u64,
     scratch_deps: Vec<(u64, u64)>,
     label_theme_text: Color,
-    label_style: Style,
+    label_style_id: StyleId,
     label_style_hash: u64,
     loc_counts: FastMap<(NodeId, u64, u8), u32>,
     fmt_buf: String,
@@ -612,6 +647,9 @@ impl<'a, M> Ui<'a, M> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         arena: &'a mut Arena<Node>,
+        styles: &'a mut StyleTable,
+        carets: &'a mut CaretTable,
+        scroll_offsets: &'a mut ScrollOffsetTable,
         interner: &'a mut Interner,
         prev_rects: &'a FastMap<NodeId, Rect>,
         input: &'a FrameInput,
@@ -628,6 +666,9 @@ impl<'a, M> Ui<'a, M> {
     ) -> Self {
         Self::new_inner(
             arena,
+            styles,
+            carets,
+            scroll_offsets,
             interner,
             PrevRects::Map(prev_rects),
             input,
@@ -639,6 +680,7 @@ impl<'a, M> Ui<'a, M> {
             context,
             focus,
             focusables,
+            &[],
             memo,
             root,
             Vec::new(),
@@ -648,6 +690,9 @@ impl<'a, M> Ui<'a, M> {
     #[allow(clippy::too_many_arguments)]
     fn new_inner(
         arena: &'a mut Arena<Node>,
+        styles: &'a mut StyleTable,
+        carets: &'a mut CaretTable,
+        scroll_offsets: &'a mut ScrollOffsetTable,
         interner: &'a mut Interner,
         prev_rects: PrevRects<'a>,
         input: &'a FrameInput,
@@ -659,16 +704,16 @@ impl<'a, M> Ui<'a, M> {
         context: &'a Option<Box<dyn Any + Send>>,
         focus: &'a mut Option<NodeId>,
         focusables: &'a mut Vec<NodeId>,
+        passive_focusables: &[NodeId],
         memo: &'a mut MemoCache,
         root: usize,
         mut stack: Vec<UiFrame>,
     ) -> Self {
         let clicked = input.mouse.filter(|_| input.click_edge).and_then(|pt| {
-            focusables
-                .iter()
-                .rev()
-                .copied()
-                .find(|&id| prev_rects.get(id).is_some_and(|r| r.contains(pt)))
+            focusables.iter().rev().copied().find(|&id| {
+                !passive_focusables.contains(&id)
+                    && prev_rects.get(id).is_some_and(|r| r.contains(pt))
+            })
         });
         let focus_target = if let Some(id) = clicked {
             Some(id)
@@ -691,12 +736,14 @@ impl<'a, M> Ui<'a, M> {
         let root_id = arena.get(root).id;
         stack.clear();
         stack.push(UiFrame::new(root, root_id));
-        static DEFAULT_STYLE_HASH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-        let label_style = Style::default();
-        let label_theme_text = label_style.fg;
-        let label_style_hash = *DEFAULT_STYLE_HASH.get_or_init(|| label_style.hash());
+        let label_style_id = StyleId::DEFAULT;
+        let label_theme_text = Style::DEFAULT_FG;
+        let label_style_hash = styles.hash_of(label_style_id);
         Self {
             arena,
+            styles,
+            carets,
+            scroll_offsets,
             interner,
             prev_rects,
             input,
@@ -720,7 +767,7 @@ impl<'a, M> Ui<'a, M> {
             prev_arena_epoch: 0,
             scratch_deps: Vec::new(),
             label_theme_text,
-            label_style,
+            label_style_id,
             label_style_hash,
             loc_counts: FastMap::default(),
             fmt_buf: String::new(),
@@ -739,215 +786,453 @@ impl<'a, M> Ui<'a, M> {
         }
     }
 
-    fns! {
-        #[inline(always)] fn push_frame(&mut self, idx: usize) { let id = self.arena.get(idx).id; self.stack.push(UiFrame::new(idx, id)); }
-        /// Give the *next* widget created an explicit identity key: its node id
-        /// is derived from the key instead of sibling position, so it stays
-        /// stable when siblings are inserted/removed around it (dynamic lists).
-        pub fn key(&mut self, key: u64) { self.next_key = Some(key); }
-        /// Animate the *next* widget's rect toward its layout target with a
-        /// spring (blit-style motion): layout still solves the target rect each
-        /// frame; the springs (fixed 1/60 step per frame) interpolate the
-        /// rendered rect from last frame's. The app schedules frames while a
-        /// spring is moving. A new or reintroduced key snaps to its target.
-        pub fn motion(&mut self, key: u64, spring: Spring) { self.next_motion = Some((key, spring)); }
-        /// Current viewport when the view is driven by an `App`.
-        pub fn viewport(&self) -> Option<Size> { self.viewport }
-        /// Typed ambient context set via `App::set_context` (blit-style `C`
-        /// context, without the generic threading): theme/services lookup.
-        pub fn context<T: Any>(&self) -> Option<&T> { self.context.as_deref().and_then(|b| b.downcast_ref()) }
-        #[inline] fn prev_rect(&self, id: NodeId) -> Option<Rect> { self.prev_rects.get(id) }
-        #[inline] fn pointer_in(&self, id: NodeId) -> bool { self.input.mouse.is_some_and(|m| self.prev_rect(id).is_some_and(|r| r.contains(m))) }
-        #[inline] fn clicked_rect(&self, r: Rect) -> bool { self.input.click_edge && self.hovered_rect(r) }
-        #[inline] fn activated(&self, id: NodeId) -> bool {
-            !self.blocked_by_modal()
-                && (self.input.access_click == Some(id)
-                    || (self.input.click_edge
-                        && self.input.mouse.is_some()
-                        && self.prev_rect(id).is_some_and(|r| self.hovered_rect(r))))
+    #[inline(always)]
+    fn push_frame(&mut self, idx: usize) {
+        let id = self.arena.get(idx).id;
+        self.stack.push(UiFrame::new(idx, id));
+    }
+    /// Give the *next* widget created an explicit identity key: its node id
+    /// is derived from the key instead of sibling position, so it stays
+    /// stable when siblings are inserted/removed around it (dynamic lists).
+    pub fn key(&mut self, key: u64) {
+        self.next_key = Some(key);
+    }
+    /// Animate the *next* widget's rect toward its layout target with a
+    /// spring (blit-style motion): layout still solves the target rect each
+    /// frame; the springs (fixed 1/60 step per frame) interpolate the
+    /// rendered rect from last frame's. The app schedules frames while a
+    /// spring is moving. A new or reintroduced key snaps to its target.
+    pub fn motion(&mut self, key: u64, spring: Spring) {
+        self.next_motion = Some((key, spring));
+    }
+    /// Current viewport when the view is driven by an `App`.
+    pub fn viewport(&self) -> Option<Size> {
+        self.viewport
+    }
+    /// Typed ambient context set via `App::set_context` (blit-style `C`
+    /// context, without the generic threading): theme/services lookup.
+    pub fn context<T: Any>(&self) -> Option<&T> {
+        self.context.as_deref().and_then(|b| b.downcast_ref())
+    }
+    #[inline]
+    fn prev_rect(&self, id: NodeId) -> Option<Rect> {
+        self.prev_rects.get(id)
+    }
+    #[inline]
+    fn pointer_in(&self, id: NodeId) -> bool {
+        self.input
+            .mouse
+            .is_some_and(|m| self.prev_rect(id).is_some_and(|r| r.contains(m)))
+    }
+    #[inline]
+    fn clicked_rect(&self, r: Rect) -> bool {
+        self.input.click_edge && self.hovered_rect(r)
+    }
+    #[inline]
+    fn activated(&self, id: NodeId) -> bool {
+        !self.blocked_by_modal()
+            && (self.input.access_click == Some(id)
+                || (self.input.click_edge
+                    && self.input.mouse.is_some()
+                    && self.prev_rect(id).is_some_and(|r| self.hovered_rect(r))))
+    }
+    /// True if the application shortcut `mods + key` (case-insensitive ASCII
+    /// character) was pressed this frame.
+    pub fn shortcut(&self, mods: KeyModifiers, key: char) -> bool {
+        self.input.shortcut_key == Some(key.to_ascii_lowercase())
+            && self.input.shortcut_mods == mods
+    }
+    /// True if the platform command shortcut (`Cmd+key` on macOS, `Ctrl+key`
+    /// elsewhere, without Shift or Alt) was pressed this frame.
+    pub fn cmd_shortcut(&self, key: char) -> bool {
+        self.shortcut(KeyModifiers::COMMAND, key)
+    }
+    /// True if function key `F1..=F12` was pressed this frame.
+    pub fn function_key(&self, n: u8) -> bool {
+        self.input.function_key == Some(n)
+    }
+    /// True if Escape was pressed this frame.
+    pub fn escape_pressed(&self) -> bool {
+        self.input.key == Some(KeyAction::Escape)
+    }
+    /// True if the widget made just before this call was right-clicked this frame.
+    pub fn right_clicked_last(&self) -> bool {
+        !self.blocked_by_modal()
+            && self.input.right_click
+            && self
+                .last_node_id()
+                .and_then(|id| self.prev_rect(id))
+                .is_some_and(|r| self.hovered_rect(r))
+    }
+    /// True if the widget made just before this call was middle-clicked this frame.
+    pub fn middle_clicked_last(&self) -> bool {
+        !self.blocked_by_modal()
+            && self.input.middle_click
+            && self
+                .last_node_id()
+                .and_then(|id| self.prev_rect(id))
+                .is_some_and(|r| self.hovered_rect(r))
+    }
+    /// True if the widget made just before this call was double-clicked this frame.
+    pub fn double_clicked_last(&self) -> bool {
+        !self.blocked_by_modal()
+            && self.input.click_edge
+            && self.input.click_count >= 2
+            && self
+                .last_node_id()
+                .and_then(|id| self.prev_rect(id))
+                .is_some_and(|r| self.hovered_rect(r))
+    }
+    /// True if the widget made just before this call has keyboard focus and
+    /// Enter was pressed this frame.
+    pub fn last_submitted(&self) -> bool {
+        self.last_focused() && self.input.key == Some(KeyAction::Enter)
+    }
+    fn set_access(&mut self, id: NodeId, role: AccessRole, label: impl Into<String>) {
+        self.access.insert(
+            id,
+            AccessInfo {
+                role,
+                label: label.into(),
+            },
+        );
+    }
+    #[inline]
+    fn set_caret(&mut self, id: NodeId, caret: Option<TextCaret>) {
+        if let Some(c) = caret {
+            self.carets.insert(id, c);
+        } else {
+            self.carets.remove(&id);
         }
-        fn set_access(&mut self, id: NodeId, role: AccessRole, label: impl Into<String>) {
-            self.access.insert(id, AccessInfo { role, label: label.into() });
+    }
+    #[inline]
+    pub(crate) fn set_scroll_offset(&mut self, id: NodeId, offset: Point) {
+        self.scroll_offsets.insert(id, offset);
+    }
+    #[inline]
+    fn scroll_y_over(&self, id: NodeId) -> f32 {
+        if !self.input.click_edge
+            && self.input.scroll_y != 0.0
+            && self.input.scroll_y.is_finite()
+            && self.pointer_in(id)
+        {
+            self.input.scroll_y
+        } else {
+            0.0
         }
-        #[inline] fn scroll_y_over(&self, id: NodeId) -> f32 {
-            if !self.input.click_edge
-                && self.input.scroll_y != 0.0
-                && self.input.scroll_y.is_finite()
-                && self.pointer_in(id)
-            {
-                self.input.scroll_y
-            } else {
-                0.0
+    }
+    #[inline]
+    fn scroll_x_over(&self, id: NodeId) -> f32 {
+        if !self.input.click_edge
+            && self.input.scroll_x != 0.0
+            && self.input.scroll_x.is_finite()
+            && self.pointer_in(id)
+        {
+            self.input.scroll_x
+        } else {
+            0.0
+        }
+    }
+    fn record_nested_region(&mut self, id: NodeId, nested: &[NodeId]) {
+        if let Some(parent) = self.region_stack.last_mut() {
+            parent.extend(nested.iter().copied());
+            parent.push(id);
+        }
+    }
+    /// This frame's raw input (pointer, keys, text). Lets widgets built
+    /// outside this module, such as [`crate::kit`], react to keys.
+    pub fn input(&self) -> &FrameInput {
+        self.input
+    }
+    /// Set the root container's style (call first in view).
+    pub fn root_style(&mut self, style: Style) {
+        let r = self.stack[0].arena_idx;
+        let sid = self.styles.intern(style);
+        self.arena.get_mut(r).style = sid;
+    }
+    /// A container laid out by `style`; `f` adds its children.
+    #[track_caller]
+    #[inline]
+    pub fn container(&mut self, style: Style, f: impl FnOnce(&mut Self)) {
+        let idx = self.push_node(Kind::Container, "", style, 0.0, false);
+        self.push_frame(idx);
+        f(self);
+        self.stack.pop();
+    }
+    /// A container laying out its children top to bottom.
+    #[track_caller]
+    pub fn column(&mut self, s: Style, f: impl FnOnce(&mut Self)) {
+        self.container(s.direction(Direction::Column), f)
+    }
+    /// A container laying out its children left to right.
+    #[track_caller]
+    pub fn row(&mut self, s: Style, f: impl FnOnce(&mut Self)) {
+        self.container(s.direction(Direction::Row), f)
+    }
+    /// A container laying out its children in `cols` equal columns, row by row.
+    #[track_caller]
+    pub fn grid(&mut self, cols: usize, s: Style, f: impl FnOnce(&mut Self)) {
+        self.container(s.grid_cols(cols), f)
+    }
+    /// A plain container whose identity comes from `name` rather than its position, so its children keep their state when siblings change.
+    #[track_caller]
+    pub fn scope(&mut self, name: &str, f: impl FnOnce(&mut Self)) {
+        self.next_key = Some(fnv1a(0x2545_f491_4f6c_dd1d, name.as_bytes()) ^ 0x5c09_e700);
+        self.container(Style::default(), f);
+    }
+    /// A text label.
+    #[track_caller]
+    #[inline]
+    pub fn label(&mut self, text: &str) {
+        if self.next_key.is_none() && self.next_motion.is_none() {
+            if self.ext.theme.text != self.label_theme_text {
+                self.label_theme_text = self.ext.theme.text;
+                self.label_style_id = self
+                    .styles
+                    .intern(Style::default().fg(self.label_theme_text));
+                self.label_style_hash = self.styles.hash_of(self.label_style_id);
             }
+            let tid = self.interner.get_or_intern(text);
+            let (parent, id) = self.resolve_id_unkeyed(Kind::Label, std::panic::Location::caller());
+            let flags = (Kind::Label as u64) | ((tid.0 as u64) << 8);
+            let own_hash = mix_u64(
+                mix_u64(mix_u64(0x2545_f491_4f6c_dd1d, id), flags),
+                self.label_style_hash,
+            );
+            let mut node = Node::new(id, Kind::Label);
+            node.text = tid;
+            node.style = self.label_style_id;
+            node.own_hash = own_hash;
+            let idx = self.arena.alloc(node);
+            irui_core::tree::link_child(self.arena, self.styles, parent, idx);
+            return;
         }
-        fn record_nested_region(&mut self, id: NodeId, nested: &[NodeId]) {
-            if let Some(parent) = self.region_stack.last_mut() { parent.extend(nested.iter().copied()); parent.push(id); }
+        self.push_node(Kind::Label, text, Style::default(), 0.0, false);
+    }
+    /// A text label with a style.
+    #[track_caller]
+    pub fn label_styled(&mut self, text: &str, style: Style) {
+        self.push_node(Kind::Label, text, style, 0.0, false);
+    }
+    /// A label from `format_args!`, formatted without allocating a new `String`.
+    #[track_caller]
+    #[inline]
+    pub fn label_fmt(&mut self, args: std::fmt::Arguments<'_>) {
+        self.label_fmt_styled(args, Style::default());
+    }
+    /// A styled label from `format_args!`.
+    #[track_caller]
+    #[inline]
+    pub fn label_fmt_styled(&mut self, args: std::fmt::Arguments<'_>, style: Style) {
+        self.fmt_buf.clear();
+        std::fmt::write(&mut self.fmt_buf, args).expect("formatting a label into a String failed");
+        let id = self.interner.get_or_intern(&self.fmt_buf);
+        self.push_node_interned(Kind::Label, id, style, 0.0, false);
+    }
+    /// An empty box, for fixed gaps or flexible space (`grow`).
+    #[track_caller]
+    pub fn spacer(&mut self, style: Style) {
+        self.push_node(Kind::Container, "", style, 0.0, false);
+    }
+    /// An image loaded from `path`, sized by `style`.
+    #[track_caller]
+    pub fn image(&mut self, path: &str, style: Style) {
+        self.push_node(Kind::Image, path, style, 0.0, false);
+    }
+    /// A button. Returns `true` on the frame it is clicked.
+    ///
+    /// For styling, disabling, keyboard focus or a message, use the
+    /// builder: `ui.add(Button::new("Save").style(s).enabled(ok).on_press(Msg::Save))`.
+    #[track_caller]
+    pub fn button(&mut self, text: &str) -> bool {
+        self.button_impl(text, true, ButtonFocus::None, Style::default())
+    }
+    /// A styled button. Returns `true` on the frame it is clicked.
+    #[deprecated(
+        since = "0.2.0",
+        note = "use `ui.add(Button::new(text).style(s)).clicked()`"
+    )]
+    #[track_caller]
+    #[inline]
+    pub fn button_styled(&mut self, text: &str, s: Style) -> bool {
+        self.button_impl(text, true, ButtonFocus::None, s)
+    }
+    /// A button that can be disabled and takes keyboard focus. Returns `true` when activated while enabled.
+    #[deprecated(
+        since = "0.2.0",
+        note = "use `ui.add(Button::new(text).enabled(en).focusable(true)).clicked()`"
+    )]
+    #[track_caller]
+    pub fn button_enabled(&mut self, text: &str, en: bool) -> bool {
+        self.button_impl(text, en, ButtonFocus::Active, Style::default())
+    }
+    /// A styled button that can be disabled and takes keyboard focus.
+    #[deprecated(
+        since = "0.2.0",
+        note = "use `ui.add(Button::new(text).enabled(en).focusable(true).style(s)).clicked()`"
+    )]
+    #[track_caller]
+    pub fn button_enabled_styled(&mut self, text: &str, en: bool, s: Style) -> bool {
+        self.button_impl(text, en, ButtonFocus::Active, s)
+    }
+    /// A button that queues `msg` when clicked. Also returns whether it was clicked.
+    #[deprecated(
+        since = "0.2.0",
+        note = "use `ui.add(Button::new(text).on_press(msg))`"
+    )]
+    #[allow(deprecated)]
+    #[track_caller]
+    pub fn button_msg(&mut self, text: &str, msg: M) -> bool
+    where
+        M: Clone,
+    {
+        self.button_msg_styled(text, Style::default(), msg)
+    }
+    /// A styled button that queues `msg` when clicked.
+    #[deprecated(
+        since = "0.2.0",
+        note = "use `ui.add(Button::new(text).style(s).on_press(msg))`"
+    )]
+    #[track_caller]
+    pub fn button_msg_styled(&mut self, text: &str, s: Style, msg: M) -> bool
+    where
+        M: Clone,
+    {
+        let hit = self.button_impl(text, true, ButtonFocus::None, s);
+        if hit {
+            self.pending.push(msg);
         }
-        /// This frame's raw input (pointer, keys, text). Lets widgets built
-        /// outside this module, such as [`crate::kit`], react to keys.
-        pub fn input(&self) -> &FrameInput { self.input }
-        /// Set the root container's style (call first in view).
-        pub fn root_style(&mut self, style: Style) { let r = self.stack[0].arena_idx; self.arena.get_mut(r).style = style; }
-        /// A container laid out by `style`; `f` adds its children.
-        #[track_caller] #[inline] pub fn container(&mut self, style: Style, f: impl FnOnce(&mut Self)) {
-            let idx = self.push_node(Kind::Container, "", style, 0.0, false);
-            self.push_frame(idx); f(self); self.stack.pop();
+        hit
+    }
+    /// A checkbox that flips `v` when clicked. Returns `true` on the frame it changes.
+    ///
+    /// The value comes first and the label second, as in egui (changed in 0.2).
+    #[track_caller]
+    pub fn checkbox(&mut self, v: &mut bool, text: &str) -> bool {
+        self.checkbox_styled(v, text, Style::default())
+    }
+    /// A styled checkbox that flips `v` when clicked.
+    #[track_caller]
+    pub fn checkbox_styled(&mut self, v: &mut bool, text: &str, s: Style) -> bool {
+        let id = self.node_id_peek(Kind::Checkbox);
+        let hit = self.activated(id);
+        if hit {
+            *v = !*v;
         }
-        /// A container laying out its children top to bottom.
-        #[track_caller] pub fn column(&mut self, s: Style, f: impl FnOnce(&mut Self)) { self.container(s.direction(Direction::Column), f) }
-        /// A container laying out its children left to right.
-        #[track_caller] pub fn row(&mut self, s: Style, f: impl FnOnce(&mut Self)) { self.container(s.direction(Direction::Row), f) }
-        /// A container laying out its children in `cols` equal columns, row by row.
-        #[track_caller] pub fn grid(&mut self, cols: usize, s: Style, f: impl FnOnce(&mut Self)) { self.container(s.grid_cols(cols), f) }
-        /// A plain container whose identity comes from `name` rather than its position, so its children keep their state when siblings change.
-        #[track_caller] pub fn scope(&mut self, name: &str, f: impl FnOnce(&mut Self)) {
-            self.next_key = Some(fnv1a(0x2545_f491_4f6c_dd1d, name.as_bytes()) ^ 0x5c09_e700);
-            self.container(Style::default(), f);
+        self.push_node(Kind::Checkbox, text, s, 0.0, *v);
+        hit
+    }
+    /// A label bound to `sig`: when the signal changes, only this label repaints.
+    #[track_caller]
+    pub fn label_signal(&mut self, sig: &Signal<String>) {
+        self.label_signal_styled(sig, Style::default());
+    }
+    /// A styled label bound to `sig`.
+    #[track_caller]
+    pub fn label_signal_styled(&mut self, sig: &Signal<String>, s: Style) {
+        let idx = self.push_node(Kind::Label, &sig.peek(), s, 0.0, false);
+        self.bindings
+            .push((self.arena.get(idx).id, BoundValue::Text(sig.clone())));
+    }
+    /// Derived label: `compute` runs once per frame during binding
+    /// application (pre-hash); the node is mutated in place like other
+    /// bindings. Capture signals/state by reference or clone as needed.
+    #[track_caller]
+    pub fn label_derived(&mut self, f: impl Fn() -> String + 'static) {
+        self.label_derived_styled(f, Style::default());
+    }
+    /// A styled [`label_derived`](Self::label_derived).
+    #[track_caller]
+    pub fn label_derived_styled(&mut self, f: impl Fn() -> String + 'static, s: Style) {
+        let idx = self.push_node(Kind::Label, &f(), s, 0.0, false);
+        self.bindings
+            .push((self.arena.get(idx).id, BoundValue::DerivedText(Rc::new(f))));
+    }
+    /// A checkbox bound to `sig`. Returns `true` on the frame it is clicked.
+    #[track_caller]
+    pub fn checkbox_signal(&mut self, text: &str, sig: &Signal<bool>) -> bool {
+        let id = self.node_id_peek(Kind::Checkbox);
+        let hit = self.activated(id);
+        if hit {
+            sig.set(!sig.peek());
         }
-        /// A text label.
-        #[track_caller]
-        #[inline]
-        pub fn label(&mut self, text: &str) {
-            if self.next_key.is_none() && self.next_motion.is_none() {
-                if self.ext.theme.text != self.label_theme_text {
-                    self.label_theme_text = self.ext.theme.text;
-                    self.label_style.fg = self.label_theme_text;
-                    self.label_style_hash = self.label_style.hash();
-                }
-                let tid = self.interner.get_or_intern(text);
-                let (parent, id) =
-                    self.resolve_id_unkeyed(Kind::Label, std::panic::Location::caller());
-                let flags = (Kind::Label as u64) | ((tid.0 as u64) << 8);
-                let own_hash = mix_u64(
-                    mix_u64(mix_u64(0x2545_f491_4f6c_dd1d, id), flags),
-                    self.label_style_hash,
-                );
-                let idx = self.arena.alloc(Node {
-                    id,
-                    kind: Kind::Label,
-                    text: tid,
-                    value: 0.0,
-                    checked: false,
-                    disabled: false,
-                    keyboard_button: false,
-                    has_grow_child: false,
-                    style: self.label_style.clone(),
-                    first_child: None,
-                    last_child: None,
-                    next_sibling: None,
-                    child_count: 0,
-                    hash: 0,
-                    own_hash,
-                    custom_hash: 0,
-                    motion_key: 0,
-                    subtree_size: 1,
-                    caret: None,
-                });
-                irui_core::tree::link_child(self.arena, parent, idx);
-                return;
-            }
-            self.push_node(Kind::Label, text, Style::default(), 0.0, false);
+        self.push_node(Kind::Checkbox, text, Style::default(), 0.0, sig.peek());
+        self.bindings.push((id, BoundValue::Bool(sig.clone())));
+        hit
+    }
+    /// A slider bound to `sig`, with value 0..=1. Returns `true` when the user moves it.
+    #[track_caller]
+    pub fn slider_signal(&mut self, sig: &Signal<f64>, s: Style) -> bool {
+        let (changed, v) = self.slider(sig.peek(), s);
+        if changed {
+            sig.set(v);
         }
-        /// A text label with a style.
-        #[track_caller] pub fn label_styled(&mut self, text: &str, style: Style) { self.push_node(Kind::Label, text, style, 0.0, false); }
-        /// A label from `format_args!`, formatted without allocating a new `String`.
-        #[track_caller] #[inline] pub fn label_fmt(&mut self, args: std::fmt::Arguments<'_>) { self.label_fmt_styled(args, Style::default()); }
-        /// A styled label from `format_args!`.
-        #[track_caller] #[inline] pub fn label_fmt_styled(&mut self, args: std::fmt::Arguments<'_>, style: Style) {
-            self.fmt_buf.clear();
-            std::fmt::write(&mut self.fmt_buf, args).expect("formatting a label into a String failed");
-            let id = self.interner.get_or_intern(&self.fmt_buf);
-            self.push_node_interned(Kind::Label, id, style, 0.0, false);
-        }
-        /// An empty box, for fixed gaps or flexible space (`grow`).
-        #[track_caller] pub fn spacer(&mut self, style: Style) { self.push_node(Kind::Container, "", style, 0.0, false); }
-        /// An image loaded from `path`, sized by `style`.
-        #[track_caller] pub fn image(&mut self, path: &str, style: Style) { self.push_node(Kind::Image, path, style, 0.0, false); }
-        /// A button. Returns `true` on the frame it is clicked.
-        ///
-        /// For styling, disabling, keyboard focus or a message, use the
-        /// builder: `ui.add(Button::new("Save").style(s).enabled(ok).on_press(Msg::Save))`.
-        #[track_caller] pub fn button(&mut self, text: &str) -> bool { self.button_impl(text, true, false, Style::default()) }
-        /// A styled button. Returns `true` on the frame it is clicked.
-        #[deprecated(since = "0.2.0", note = "use `ui.add(Button::new(text).style(s)).clicked()`")]
-        #[track_caller] #[inline] pub fn button_styled(&mut self, text: &str, s: Style) -> bool { self.button_impl(text, true, false, s) }
-        /// A button that can be disabled and takes keyboard focus. Returns `true` when activated while enabled.
-        #[deprecated(since = "0.2.0", note = "use `ui.add(Button::new(text).enabled(en).focusable(true)).clicked()`")]
-        #[track_caller] pub fn button_enabled(&mut self, text: &str, en: bool) -> bool { self.button_impl(text, en, true, Style::default()) }
-        /// A styled button that can be disabled and takes keyboard focus.
-        #[deprecated(since = "0.2.0", note = "use `ui.add(Button::new(text).enabled(en).focusable(true).style(s)).clicked()`")]
-        #[track_caller] pub fn button_enabled_styled(&mut self, text: &str, en: bool, s: Style) -> bool { self.button_impl(text, en, true, s) }
-        /// A button that queues `msg` when clicked. Also returns whether it was clicked.
-        #[deprecated(since = "0.2.0", note = "use `ui.add(Button::new(text).on_press(msg))`")]
-        #[allow(deprecated)]
-        #[track_caller] pub fn button_msg(&mut self, text: &str, msg: M) -> bool where M: Clone { self.button_msg_styled(text, Style::default(), msg) }
-        /// A styled button that queues `msg` when clicked.
-        #[deprecated(since = "0.2.0", note = "use `ui.add(Button::new(text).style(s).on_press(msg))`")]
-        #[track_caller] pub fn button_msg_styled(&mut self, text: &str, s: Style, msg: M) -> bool where M: Clone {
-            let hit = self.button_impl(text, true, false, s);
-            if hit { self.pending.push(msg); }
-            hit
-        }
-        /// A checkbox that flips `v` when clicked. Returns `true` on the frame it changes.
-        ///
-        /// The value comes first and the label second, as in egui (changed in 0.2).
-        #[track_caller] pub fn checkbox(&mut self, v: &mut bool, text: &str) -> bool { self.checkbox_styled(v, text, Style::default()) }
-        /// A styled checkbox that flips `v` when clicked.
-        #[track_caller] pub fn checkbox_styled(&mut self, v: &mut bool, text: &str, s: Style) -> bool {
-            let id = self.node_id_peek(Kind::Checkbox);
-            let hit = self.activated(id);
-            if hit { *v = !*v; }
-            self.push_node(Kind::Checkbox, text, s, 0.0, *v);
-            hit
-        }
-        /// A label bound to `sig`: when the signal changes, only this label repaints.
-        #[track_caller] pub fn label_signal(&mut self, sig: &Signal<String>) { self.label_signal_styled(sig, Style::default()); }
-        /// A styled label bound to `sig`.
-        #[track_caller] pub fn label_signal_styled(&mut self, sig: &Signal<String>, s: Style) {
-            let idx = self.push_node(Kind::Label, &sig.peek(), s, 0.0, false);
-            self.bindings.push((self.arena.get(idx).id, BoundValue::Text(sig.clone())));
-        }
-        /// Derived label: `compute` runs once per frame during binding
-        /// application (pre-hash); the node is mutated in place like other
-        /// bindings. Capture signals/state by reference or clone as needed.
-        #[track_caller] pub fn label_derived(&mut self, f: impl Fn() -> String + 'static) { self.label_derived_styled(f, Style::default()); }
-        /// A styled [`label_derived`](Self::label_derived).
-        #[track_caller] pub fn label_derived_styled(&mut self, f: impl Fn() -> String + 'static, s: Style) {
-            let idx = self.push_node(Kind::Label, &f(), s, 0.0, false);
-            self.bindings.push((self.arena.get(idx).id, BoundValue::DerivedText(Rc::new(f))));
-        }
-        /// A checkbox bound to `sig`. Returns `true` on the frame it is clicked.
-        #[track_caller] pub fn checkbox_signal(&mut self, text: &str, sig: &Signal<bool>) -> bool {
-            let id = self.node_id_peek(Kind::Checkbox);
-            let hit = self.activated(id);
-            if hit { sig.set(!sig.peek()); }
-            self.push_node(Kind::Checkbox, text, Style::default(), 0.0, sig.peek());
-            self.bindings.push((id, BoundValue::Bool(sig.clone())));
-            hit
-        }
-        /// A slider bound to `sig`, with value 0..=1. Returns `true` when the user moves it.
-        #[track_caller] pub fn slider_signal(&mut self, sig: &Signal<f64>, s: Style) -> bool {
-            let (changed, v) = self.slider(sig.peek(), s);
-            if changed { sig.set(v); }
-            self.bindings.push((self.last_node_id().unwrap(), BoundValue::Number(sig.clone())));
-            changed
-        }
-        /// Determinate progress bar: `fraction` is clamped to 0..1 and fed
-        /// through the node value, so changes damage exactly the bar.
-        pub fn progress(&mut self, frac: f64, s: Style) { self.push_node(Kind::Progress, "", s, frac.clamp(0.0, 1.0), false); }
-        /// A multi-line text editor over `ed`, showing `ph` when empty. Returns `true` when the text or cursor changes.
-        #[track_caller] pub fn text_editor(&mut self, ed: &mut TextEditor, ph: &str, s: Style) -> bool { self.edit_widget(ed, ph, s) }
-        /// A multi-line editor over a rope buffer, for large documents.
-        #[cfg(feature = "rope")] #[track_caller] pub fn text_rope_editor(&mut self, ed: &mut irui_layout::rope_editor::RopeEditor, ph: &str, s: Style) -> bool { self.edit_widget(ed, ph, s) }
-        /// A multi-line text field over `buf`. Returns `true` when it changes.
-        #[track_caller] pub fn text_area(&mut self, buf: &mut String, ph: &str, s: Style) -> bool { self.edit_field(&mut Area(buf), ph, s).0 }
+        self.bindings.push((
+            self.last_node_id().unwrap(),
+            BoundValue::Number(sig.clone()),
+        ));
+        changed
+    }
+    /// Determinate progress bar: `fraction` is clamped to 0..1 and fed
+    /// through the node value, so changes damage exactly the bar.
+    pub fn progress(&mut self, frac: f64, s: Style) {
+        self.push_node(Kind::Progress, "", s, frac.clamp(0.0, 1.0), false);
+    }
+    /// A multi-line text editor over `ed`, showing `ph` when empty. Returns `true` when the text or cursor changes.
+    #[track_caller]
+    pub fn text_editor(&mut self, ed: &mut TextEditor, ph: &str, s: Style) -> bool {
+        self.edit_widget(ed, ph, s)
+    }
+    /// A multi-line editor over a rope buffer, for large documents.
+    #[cfg(feature = "rope")]
+    #[track_caller]
+    pub fn text_rope_editor(
+        &mut self,
+        ed: &mut irui_layout::rope_editor::RopeEditor,
+        ph: &str,
+        s: Style,
+    ) -> bool {
+        self.edit_widget(ed, ph, s)
+    }
+    /// A multi-line text field over `buf`. Returns `true` when it changes.
+    #[track_caller]
+    pub fn text_area(&mut self, buf: &mut String, ph: &str, s: Style) -> bool {
+        self.edit_field(&mut Area(buf), ph, s).0
     }
 
-    /// The first focusable widget takes focus when there is no previous owner.
+    /// Register a widget in the Tab focus ring without stealing initial focus
+    /// on launch (used by buttons, toggles, and headers so opening an app does
+    /// not show an unsolicited focus ring before the user presses Tab).
+    fn focus_register_passive(&mut self, id: NodeId) -> bool {
+        self.ext.passive_focusables.push(id);
+        if self.blocked_by_modal() {
+            self.focusables.push(id);
+            return false;
+        }
+        let focused = self.focus_target == Some(id);
+        if focused {
+            *self.focus = Some(id);
+        }
+        self.focusables.push(id);
+        focused
+    }
+
+    /// The first text-input focusable takes focus when there is no previous owner.
     fn focus_register(&mut self, id: NodeId) -> bool {
         if self.blocked_by_modal() {
             self.focusables.push(id);
             return false;
+        }
+        if self.input.click_edge
+            && self.focus_target == Some(id)
+            && self
+                .input
+                .mouse
+                .is_some_and(|point| !self.inside_clip(point))
+        {
+            self.focus_target = *self.focus;
+            self.focusables.push(id);
+            return *self.focus == Some(id);
         }
         let focused = *self.focus_target.get_or_insert(id) == id;
         if focused {
@@ -1020,8 +1305,9 @@ impl<'a, M> Ui<'a, M> {
             }
         }
         self.memo.misses += 1;
-        let (fs, bs, ms) = (
+        let (fs, pfs, bs, ms) = (
             self.focusables.len(),
+            self.ext.passive_focusables.len(),
             self.bindings.len(),
             self.motions.len(),
         );
@@ -1057,7 +1343,7 @@ impl<'a, M> Ui<'a, M> {
         let (root_hash, root_own_hash, subtree_size) = if defer_capture {
             (0, 0, node_len as u32)
         } else {
-            let rh = hash_subtree(self.arena, idx);
+            let rh = hash_subtree(self.arena, self.styles, idx);
             let r = self.arena.get(idx);
             (rh, r.own_hash, r.subtree_size)
         };
@@ -1073,6 +1359,10 @@ impl<'a, M> Ui<'a, M> {
                 e.viewport = self.viewport;
                 e.focusables.clear();
                 e.focusables.extend_from_slice(&self.focusables[fs..]);
+                e.passive_focusables.clear();
+                e.passive_focusables
+                    .extend_from_slice(&self.ext.passive_focusables[pfs..]);
+                e.has_active_focusable = e.focusables.len() > e.passive_focusables.len();
                 e.focus = self.focus_target.filter(|f| e.focusables.contains(f));
                 e.bindings.clear();
                 e.bindings.extend_from_slice(&self.bindings[bs..]);
@@ -1091,12 +1381,12 @@ impl<'a, M> Ui<'a, M> {
                     e.nodes.reserve(slice.len());
                     for n in slice {
                         let mut c = n.clone();
-                        c.first_child = c.first_child.map(|i| i - idx);
-                        c.last_child = c.last_child.map(|i| i - idx);
-                        c.next_sibling = c.next_sibling.map(|i| i - idx);
+                        c.set_first_child(c.first_child().map(|i| i - idx));
+                        c.set_last_child(c.last_child().map(|i| i - idx));
+                        c.set_next_sibling(c.next_sibling().map(|i| i - idx));
                         e.nodes.push(c);
                     }
-                    e.nodes[0].next_sibling = None;
+                    e.nodes[0].set_next_sibling(None);
                 }
                 if !self.access.is_empty() {
                     for n in slice {
@@ -1125,17 +1415,19 @@ impl<'a, M> Ui<'a, M> {
                         .iter()
                         .map(|n| {
                             let mut c = n.clone();
-                            c.first_child = c.first_child.map(|i| i - idx);
-                            c.last_child = c.last_child.map(|i| i - idx);
-                            c.next_sibling = c.next_sibling.map(|i| i - idx);
+                            c.set_first_child(c.first_child().map(|i| i - idx));
+                            c.set_last_child(c.last_child().map(|i| i - idx));
+                            c.set_next_sibling(c.next_sibling().map(|i| i - idx));
                             c
                         })
                         .collect();
-                    v[0].next_sibling = None;
+                    v[0].set_next_sibling(None);
                     debug_assert_eq!(v.len(), capture_subtree(self.arena, idx).len());
                     v
                 };
                 let focusables = self.focusables[fs..].to_vec();
+                let passive_focusables = self.ext.passive_focusables[pfs..].to_vec();
+                let has_active_focusable = focusables.len() > passive_focusables.len();
                 let access = if self.access.is_empty() {
                     Vec::new()
                 } else {
@@ -1156,6 +1448,8 @@ impl<'a, M> Ui<'a, M> {
                     viewport: self.viewport,
                     focus,
                     focusables,
+                    passive_focusables,
+                    has_active_focusable,
                     bindings: self.bindings[bs..].to_vec(),
                     motions: self.motions[ms..].to_vec(),
                     access,
@@ -1248,13 +1542,19 @@ impl<'a, M> Ui<'a, M> {
             }
         }
         if !e.focusables.is_empty() {
-            let Some(target) = self.focus_target else {
-                return false;
-            };
-            if e.focusables.contains(&target) != e.focus.is_some()
-                || e.focus.is_some_and(|f| f != target)
-            {
-                return false;
+            match self.focus_target {
+                Some(target) => {
+                    if e.focusables.contains(&target) != e.focus.is_some()
+                        || e.focus.is_some_and(|f| f != target)
+                    {
+                        return false;
+                    }
+                }
+                None => {
+                    if e.focus.is_some() || e.has_active_focusable {
+                        return false;
+                    }
+                }
             }
         }
         let inp = self.input;
@@ -1275,7 +1575,13 @@ impl<'a, M> Ui<'a, M> {
                 return false;
             }
         }
-        if inp.click_edge || inp.mouse_down || inp.scroll_y != 0.0 {
+        if inp.click_edge
+            || inp.right_click
+            || inp.middle_click
+            || inp.mouse_down
+            || inp.scroll_y != 0.0
+            || inp.scroll_x != 0.0
+        {
             if let Some(m) = inp.mouse {
                 if has_prev_capture {
                     if e.capture_idx + e.capture_len > self.prev_arena_rects.len() {
@@ -1319,32 +1625,33 @@ impl<'a, M> Ui<'a, M> {
     fn replay_region_lazy(&mut self, slot: usize) {
         let e = &self.memo.entries[slot];
         let r0 = &e.nodes[0];
-        let idx = self.arena.alloc(Node {
-            id: r0.id,
-            kind: r0.kind,
-            text: r0.text,
-            value: r0.value,
-            checked: r0.checked,
-            disabled: r0.disabled,
-            keyboard_button: r0.keyboard_button,
-            has_grow_child: false,
-            style: r0.style.clone(),
-            first_child: None,
-            last_child: None,
-            next_sibling: None,
-            child_count: 0,
-            hash: e.root_hash,
-            own_hash: e.root_own_hash,
-            custom_hash: r0.custom_hash,
-            motion_key: 0,
-            subtree_size: e.subtree_size,
-            caret: None,
-        });
-        irui_core::tree::link_child(self.arena, self.stack.last().unwrap().arena_idx, idx);
+        let mut node = Node::new(r0.id, r0.kind);
+        node.text = r0.text;
+        node.value = r0.value;
+        node.checked = r0.checked;
+        node.set_disabled(r0.is_disabled());
+        node.set_keyboard_button(r0.is_keyboard_button());
+        node.style = r0.style;
+        node.hash = e.root_hash;
+        node.own_hash = e.root_own_hash;
+        node.custom_hash = r0.custom_hash;
+        node.subtree_size = e.subtree_size;
+        let idx = self.arena.alloc(node);
+        irui_core::tree::link_child(
+            self.arena,
+            self.styles,
+            self.stack.last().unwrap().arena_idx,
+            idx,
+        );
         self.lazy_pairs.push((idx, slot as u32));
         self.lazy_node_delta += e.nodes.len() - 1;
         if !e.focusables.is_empty() {
             self.focusables.extend_from_slice(&e.focusables);
+            if !e.passive_focusables.is_empty() {
+                self.ext
+                    .passive_focusables
+                    .extend_from_slice(&e.passive_focusables);
+            }
             if let Some(f) = e.focus {
                 *self.focus = Some(f);
             }
@@ -1377,23 +1684,33 @@ impl<'a, M> Ui<'a, M> {
                 let mut c = n.clone();
                 c.hash = 0;
                 c.own_hash = 0;
-                c.first_child = c.first_child.map(|i| i + base);
-                c.last_child = c.last_child.map(|i| i + base);
-                c.next_sibling = c.next_sibling.map(|i| i + base);
+                c.set_first_child(c.first_child().map(|i| i + base));
+                c.set_last_child(c.last_child().map(|i| i + base));
+                c.set_next_sibling(c.next_sibling().map(|i| i + base));
                 self.arena.alloc(c);
             }
             if !e.nodes.is_empty() {
-                irui_core::tree::link_child(self.arena, self.stack.last().unwrap().arena_idx, base);
+                irui_core::tree::link_child(
+                    self.arena,
+                    self.styles,
+                    self.stack.last().unwrap().arena_idx,
+                    base,
+                );
             }
             if !e.focusables.is_empty() {
                 self.focusables.extend_from_slice(&e.focusables);
+            }
+            if !e.passive_focusables.is_empty() {
+                self.ext
+                    .passive_focusables
+                    .extend_from_slice(&e.passive_focusables);
             }
             if let Some(f) = e.focus {
                 *self.focus = Some(f);
                 if let Some(i) = e
                     .nodes
                     .iter()
-                    .position(|n| n.id == f && n.keyboard_button && !n.disabled)
+                    .position(|n| n.id == f && n.is_keyboard_button() && !n.is_disabled())
                 {
                     self.focused_button = Some(base + i);
                 }
@@ -1428,7 +1745,7 @@ impl<'a, M> Ui<'a, M> {
     }
 
     fn link_child(&mut self, parent: usize, child: usize) {
-        irui_core::tree::link_child(self.arena, parent, child);
+        irui_core::tree::link_child(self.arena, self.styles, parent, child);
     }
 
     #[inline(always)]
@@ -1560,27 +1877,14 @@ impl<'a, M> Ui<'a, M> {
             }
             None => 0,
         };
-        let idx = self.arena.alloc(Node {
-            id,
-            kind,
-            text: text_id,
-            value,
-            checked,
-            disabled: false,
-            keyboard_button: false,
-            has_grow_child: false,
-            style,
-            first_child: None,
-            last_child: None,
-            next_sibling: None,
-            child_count: 0,
-            hash: 0,
-            own_hash: 0,
-            custom_hash: 0,
-            motion_key,
-            subtree_size: 1,
-            caret: None,
-        });
+        let style_id = self.styles.intern(style);
+        let mut node = Node::new(id, kind);
+        node.text = text_id;
+        node.value = value;
+        node.checked = checked;
+        node.style = style_id;
+        node.motion_key = motion_key;
+        let idx = self.arena.alloc(node);
         self.link_child(parent, idx);
         idx
     }
@@ -1618,7 +1922,7 @@ impl<'a, M> Ui<'a, M> {
         &mut self,
         text: &str,
         enabled: bool,
-        keyboard: bool,
+        focus: ButtonFocus,
         mut s: Style,
     ) -> bool {
         if s.padding == Edges::ZERO {
@@ -1635,13 +1939,24 @@ impl<'a, M> Ui<'a, M> {
             .bg(if enabled { bg } else { t.disabled_fill(bg) });
         let idx = self.push_node(Kind::Button, text, s, 0.0, false);
         let n = self.arena.get_mut(idx);
-        (n.disabled, n.keyboard_button) = (!enabled, enabled && keyboard);
+        n.set_disabled(!enabled);
+        n.set_keyboard_button(enabled && !matches!(focus, ButtonFocus::None));
         let id = n.id;
         if !enabled {
             return false;
         }
-        let key_hit = keyboard && self.key_activated(id);
-        if keyboard && *self.focus == Some(id) {
+        let key_hit = match focus {
+            ButtonFocus::None => false,
+            ButtonFocus::Passive => self.key_activated(id),
+            ButtonFocus::Active => {
+                let target = self.focus_target == Some(id);
+                let focused = self.focus_register(id);
+                target
+                    && focused
+                    && matches!(self.input.key, Some(KeyAction::Enter | KeyAction::Space))
+            }
+        };
+        if !matches!(focus, ButtonFocus::None) && *self.focus == Some(id) {
             self.focused_button = Some(idx);
         }
         self.activated(id) || key_hit
@@ -1689,7 +2004,7 @@ impl<'a, M> Ui<'a, M> {
 
     pub(crate) fn pointer_drag(&mut self, id: NodeId, prev: Option<Rect>) -> Option<(Point, bool)> {
         let inp = self.input;
-        let pressed = inp.click_edge && prev.zip(inp.mouse).is_some_and(|(r, m)| r.contains(m));
+        let pressed = inp.click_edge && prev.is_some_and(|r| self.hovered_rect(r));
         let dragging = !inp.click_edge && inp.mouse_down && *self.capture == Some(id);
         if pressed {
             *self.capture = Some(id);
@@ -1848,7 +2163,19 @@ impl<'a, M> Ui<'a, M> {
                 let measure = field_measure(self.text_cache, style.font_size);
                 let g = FieldGeom::new(r, &style, &text, Some(st.cursor()), &measure);
                 let at = g.hit(&text, m.x, m.y, &measure);
-                st.set_cursor(&text, at, dragging || inp.mods.shift);
+                if !dragging && inp.click_edge && inp.click_count >= 3 {
+                    let range = if B::MULTILINE {
+                        line_range(&text, at)
+                    } else {
+                        0..text.len()
+                    };
+                    st.select(&text, range);
+                } else if !dragging && inp.click_edge && inp.click_count == 2 {
+                    let range = word_range(&text, at);
+                    st.select(&text, range);
+                } else {
+                    st.set_cursor(&text, at, dragging || inp.mods.shift);
+                }
             }
             changed |= self.handle_text_input(&mut FieldAdapter(&mut st, buf));
             buf.set_caret(st.cursor());
@@ -1884,13 +2211,16 @@ impl<'a, M> Ui<'a, M> {
             self.ime_area = Some(g.caret_rect(&shown, c.cursor as usize, &measure));
         }
         let empty = shown.is_empty();
-        let idx = if empty {
+        if empty {
             let ph = style.fg(Color::from_hex(PLACEHOLDER_FG));
-            self.push_node(Kind::TextInput, placeholder, ph, 0.0, false)
+            self.push_node(Kind::TextInput, placeholder, ph, 0.0, false);
         } else {
-            self.push_node(Kind::TextInput, &shown, style, 0.0, false)
-        };
-        self.arena.get_mut(idx).caret = caret.map(|c| if empty { TextCaret::default() } else { c });
+            self.push_node(Kind::TextInput, &shown, style, 0.0, false);
+        }
+        self.set_caret(
+            id,
+            caret.map(|c| if empty { TextCaret::default() } else { c }),
+        );
         self.edit_states.insert(id, st);
         (changed, moved)
     }
@@ -2019,15 +2349,23 @@ impl<'a, M> Ui<'a, M> {
         index_of: impl Fn(u64) -> Option<usize>,
         mut render_row: impl FnMut(&mut Self, usize, u64),
     ) {
-        let vp_h = if vp_h.is_finite() { vp_h.max(0.0) } else { 0.0 };
-        let page = ((f64::from(vp_h) / f64::from(state.row_height)) as usize).min(total);
-        let idx = self.push_node(
-            Kind::Container,
-            "",
-            Style::default().height(vp_h),
-            0.0,
-            false,
-        );
+        let auto_fill = !vp_h.is_finite() || vp_h <= 0.0;
+        let peek_id = self.node_id_peek(Kind::Container);
+        let eff_h = if auto_fill {
+            self.prev_rect(peek_id)
+                .map(|r| r.h)
+                .filter(|&h| h > 0.0)
+                .unwrap_or_else(|| self.viewport.map_or(0.0, |v| v.h))
+        } else {
+            vp_h.max(0.0)
+        };
+        let page = ((f64::from(eff_h) / f64::from(state.row_height)) as usize).min(total);
+        let box_style = if auto_fill {
+            Style::default().grow(1.0).clip()
+        } else {
+            Style::default().height(eff_h).clip()
+        };
+        let idx = self.push_node(Kind::Container, "", box_style, 0.0, false);
         let list_id = self.arena.get(idx).id;
         let focused_row = state
             .focused_row
@@ -2090,8 +2428,11 @@ impl<'a, M> Ui<'a, M> {
             *self.focus = Some(list_id);
         }
         if *self.focus == Some(list_id) {
-            let s = &mut self.arena.get_mut(idx).style;
-            (s.bg, s.border) = (Some(Color::TRANSPARENT), Some(Color::from_hex(0xffe080)));
+            let sid = self.arena.get(idx).style;
+            let mut st = self.styles.get(sid).clone();
+            (st.bg, st.border) = (Some(Color::TRANSPARENT), Some(Color::from_hex(0xffe080)));
+            let new_sid = self.styles.intern(st);
+            self.arena.get_mut(idx).style = new_sid;
         }
         self.stack.pop();
     }
@@ -2187,6 +2528,9 @@ struct AppInner {
     arena_holds_prev: bool,
     prev_arena_epoch: u64,
     scratch_deps: Vec<(u64, u64)>,
+    styles: StyleTable,
+    carets: CaretTable,
+    scroll_offsets: ScrollOffsetTable,
     interner: Interner,
     text_cache: TextCache,
     layout_cache: LayoutCache,
@@ -2251,6 +2595,7 @@ struct AppInner {
     settle: bool,
     last_root: usize,
     last_hover: Option<NodeId>,
+    last_mouse: Option<Point>,
     batches: Vec<Batch>,
     ext: widgets::WidgetState,
     /// Physical pixels per logical pixel (HiDPI). 1.0 draws the scene as laid out.
@@ -2398,6 +2743,7 @@ impl<P: Program> App<P> {
     /// An app over `model` with a `viewport`-sized CPU framebuffer. No frame is run yet.
     pub fn new(model: P::Model, viewport: Size) -> Self {
         let inner = AppInner {
+            styles: StyleTable::new(),
             interner: Interner::new(),
             fmt_buf: String::with_capacity(64),
             ui_stack: Vec::with_capacity(32),
@@ -2428,6 +2774,9 @@ impl<P: Program> App<P> {
     fn compact_interner(&mut self) {
         let d = &mut self.inner;
         d.interner = Interner::new();
+        d.styles = StyleTable::new();
+        d.carets.clear();
+        d.scroll_offsets.clear();
         d.text_cache.clear();
         d.memo.clear();
         d.ink_damage = InkDamage::default();
@@ -2466,91 +2815,255 @@ impl<P: Program> App<P> {
         &self.inner.title
     }
 
-    fns! {
-        /// Schedule a wakeup after `dur` (animation/timer): the platform loop
-        /// sleeps until then (`WaitUntil`) instead of spinning. The frame at or
-        /// after the deadline clears it.
-        pub fn wake_in(&mut self, dur: Duration) { self.inner.wake_at = Some(Instant::now() + dur); }
-        /// Cancel the wake scheduled by [`Self::wake_in`], if any.
-        /// Other sources of redraws are unaffected.
-        pub fn cancel_wake(&mut self) { self.inner.wake_at = None; }
-        /// When the host should run the next frame even without input: for a
-        /// [`wake_in`](Self::wake_in) timer, an animation, or effects that
-        /// are ready or due. `None` means sleep until input or the waker.
-        pub fn wake_deadline(&self) -> Option<Instant> { self.inner.wake_at.into_iter().chain(self.inner.motion_wake_at).chain(self.inner.settle_at()).chain(self.effects.deadline()).min() }
-        /// Spawn a cooperative task stepped once per frame (before the view).
-        pub fn spawn_task(&mut self, name: impl Into<String>, f: impl FnMut() -> bool + 'static) -> TaskId { self.inner.executor.spawn(name, f) }
-        /// The cooperative task executor.
-        pub fn executor(&self) -> &Executor { &self.inner.executor }
-        /// Set keyboard focus by node id (platform adapters / assistive tech).
-        pub fn set_focus_by_id(&mut self, id: Option<NodeId>) { if id.is_none_or(|id| self.inner.focusables.contains(&id)) { self.inner.focus = id; } }
-        /// Store a typed ambient context readable via `Ui::context::<T>()`.
-        pub fn set_context<T: Any + Send + 'static>(&mut self, ctx: T) { self.inner.context = Some(Box::new(ctx)); }
-        /// Request a repaint of a node next frame (external invalidation).
-        pub fn request_repaint(&mut self, id: NodeId) { self.inner.pending_force.push(id); }
-        /// Damage rects from the most recent non-skipped frame (empty if the
-        /// last frame was skipped). Used by present-with-damage backends.
-        pub fn last_damage_rects(&self) -> &[Rect] { &self.inner.last_damage }
-        /// Recent frame records, oldest first. Attach these to bug reports to
-        /// show frame skipping, layout, and repaint activity.
-        pub fn flight_recorder(&self) -> &VecDeque<FlightRecord> { &self.inner.flight }
-        /// Start a fresh, bounded capture of CPU frame phases. Disabled by default.
-        pub fn enable_perfetto_trace(&mut self) { self.inner.perfetto = Some(crate::perfetto::Trace::new(FLIGHT_CAPACITY)); }
-        /// Write the latest captured frames in Perfetto/Chrome Trace JSON format.
-        /// Device spans time the caller, not GPU completion or display presentation.
-        pub fn write_perfetto_trace(&self, out: impl std::io::Write) -> std::io::Result<()> {
-            self.inner.perfetto.as_ref().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Perfetto tracing was not enabled"))?.write(out)
+    /// Schedule a wakeup after `dur` (animation/timer): the platform loop
+    /// sleeps until then (`WaitUntil`) instead of spinning. The frame at or
+    /// after the deadline clears it.
+    pub fn wake_in(&mut self, dur: Duration) {
+        self.inner.wake_at = Some(Instant::now() + dur);
+    }
+    /// Cancel the wake scheduled by [`Self::wake_in`], if any.
+    /// Other sources of redraws are unaffected.
+    pub fn cancel_wake(&mut self) {
+        self.inner.wake_at = None;
+    }
+    /// When the host should run the next frame even without input: for a
+    /// [`wake_in`](Self::wake_in) timer, an animation, or effects that
+    /// are ready or due. `None` means sleep until input or the waker.
+    pub fn wake_deadline(&self) -> Option<Instant> {
+        self.inner
+            .wake_at
+            .into_iter()
+            .chain(self.inner.motion_wake_at)
+            .chain(self.inner.settle_at())
+            .chain(self.effects.deadline())
+            .min()
+    }
+    /// Spawn a cooperative task stepped once per frame (before the view).
+    pub fn spawn_task(
+        &mut self,
+        name: impl Into<String>,
+        f: impl FnMut() -> bool + 'static,
+    ) -> TaskId {
+        self.inner.executor.spawn(name, f)
+    }
+    /// The cooperative task executor.
+    pub fn executor(&self) -> &Executor {
+        &self.inner.executor
+    }
+    /// Set keyboard focus by node id (platform adapters / assistive tech).
+    pub fn set_focus_by_id(&mut self, id: Option<NodeId>) {
+        if id.is_none_or(|id| self.inner.focusables.contains(&id)) {
+            self.inner.focus = id;
         }
-        /// Installs the clipboard used for paste and copy.
-        pub fn set_clipboard(&mut self, cb: Box<dyn Clipboard>) { self.inner.clipboard = Some(cb); }
-        /// Text from the installed clipboard, if any.
-        pub fn paste_from_clipboard(&mut self) -> Option<String> { self.inner.clipboard.as_mut().and_then(|c| c.get_text()) }
-        /// Copies `text` to the installed clipboard. Returns whether it worked.
-        pub fn copy_to_clipboard(&mut self, text: &str) -> bool { self.inner.clipboard.as_mut().is_some_and(|c| c.set_text(text)) }
-        /// Text a field copied or cut this frame, for hosts that own the OS
-        /// clipboard. Empty when a [`Clipboard`] was installed with `set_clipboard`.
-        pub fn take_copied_text(&mut self) -> Option<String> { self.inner.copied.take() }
-        /// Caret rectangle of the focused text field, for the IME candidate
-        /// window. `None` when no text field has focus: hosts turn IME off.
-        pub fn ime_cursor_area(&self) -> Option<Rect> { self.inner.ime_area }
-        /// Caret and selection of the focused text field, as last drawn.
-        pub fn text_caret(&self) -> Option<TextCaret> { self.inner.arena.iter_alive().find_map(|(_, n)| n.caret) }
-        /// Installs the native file-dialog implementation.
-        pub fn set_file_dialog(&mut self, fd: Box<dyn FileDialog>) { self.inner.file_dialog = Some(fd); }
-        /// Blocking platform open-file dialog; `None` if unset or cancelled.
-        pub fn pick_open_file(&self, title: &str) -> Option<PathBuf> { self.inner.file_dialog.as_ref().and_then(|d| d.open_file(title)) }
-        /// Blocking platform save-file dialog; `None` if unset or cancelled.
-        pub fn pick_save_file(&self, title: &str) -> Option<PathBuf> { self.inner.file_dialog.as_ref().and_then(|d| d.save_file(title)) }
-        /// Blocking platform open-folder dialog; `None` if unset or cancelled.
-        pub fn pick_folder(&self, title: &str) -> Option<PathBuf> { self.inner.file_dialog.as_ref().and_then(|d| d.open_folder(title)) }
-        /// Laid-out rectangle of a node from the last frame.
-        pub fn rect_of(&self, id: NodeId) -> Option<Rect> { self.inner.rect_of_id(id) }
-        /// Scene items of the last frame.
-        pub fn scene(&self) -> &[DisplayItem] { &self.inner.scene }
-        /// Interner resolving the scene's text.
-        pub fn interner(&self) -> &Interner { &self.inner.interner }
-        /// Text measurement cache.
-        pub fn text_cache(&self) -> &TextCache { &self.inner.text_cache }
-        /// Layout cache.
-        pub fn layout_cache(&self) -> &LayoutCache { &self.inner.layout_cache }
-        /// Accessibility descriptions collected from custom widgets this frame,
-        /// keyed by node id (see `CustomWidget::accessibility`).
-        pub fn accessibility(&self) -> &FastMap<NodeId, AccessInfo> { &self.inner.access_info }
-        /// Last frame's retained layout state.
-        pub fn retained(&self) -> &Retained { self.inner.retained_map() }
-        /// Subtrees cached by `Ui::memo` and `Ui::reactive`.
-        pub fn memo_cache(&self) -> &MemoCache { &self.inner.memo }
-        /// Run `msg` through [`Program::update`] now and start the task it
-        /// returns. Its messages arrive on later frames.
-        pub fn dispatch(&mut self, msg: P::Msg) { self.update(msg); }
-        /// The current theme.
-        pub fn theme(&self) -> &Theme { &self.inner.ext.theme }
-        /// Switch theme; the next frame repaints the whole window with it.
-        /// A view can also switch with [`Ui::set_theme`].
-        pub fn set_theme(&mut self, theme: Theme) { self.inner.ext.theme = theme; }
-        #[cfg(feature = "automation")]
-        pub(crate) fn is_custom_widget(&self, id: NodeId) -> bool { self.inner.customs.contains_key(&id) }
-        fn has_active_motion(&self) -> bool { self.inner.motion_states.values().any(|s| s.iter().any(|sp| !sp.is_settled())) }
+    }
+    /// Store a typed ambient context readable via `Ui::context::<T>()`.
+    pub fn set_context<T: Any + Send + 'static>(&mut self, ctx: T) {
+        self.inner.context = Some(Box::new(ctx));
+    }
+    /// Request a repaint of a node next frame (external invalidation).
+    pub fn request_repaint(&mut self, id: NodeId) {
+        self.inner.pending_force.push(id);
+    }
+    /// Damage rects from the most recent non-skipped frame (empty if the
+    /// last frame was skipped). Used by present-with-damage backends.
+    pub fn last_damage_rects(&self) -> &[Rect] {
+        &self.inner.last_damage
+    }
+    /// Recent frame records, oldest first. Attach these to bug reports to
+    /// show frame skipping, layout, and repaint activity.
+    pub fn flight_recorder(&self) -> &VecDeque<FlightRecord> {
+        &self.inner.flight
+    }
+    /// Start a fresh, bounded capture of CPU frame phases. Disabled by default.
+    pub fn enable_perfetto_trace(&mut self) {
+        self.inner.perfetto = Some(crate::perfetto::Trace::new(FLIGHT_CAPACITY));
+    }
+    /// Write the latest captured frames in Perfetto/Chrome Trace JSON format.
+    /// Device spans time the caller, not GPU completion or display presentation.
+    pub fn write_perfetto_trace(&self, out: impl std::io::Write) -> std::io::Result<()> {
+        self.inner
+            .perfetto
+            .as_ref()
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Perfetto tracing was not enabled",
+                )
+            })?
+            .write(out)
+    }
+    /// Installs the clipboard used for paste and copy.
+    pub fn set_clipboard(&mut self, cb: Box<dyn Clipboard>) {
+        self.inner.clipboard = Some(cb);
+    }
+    /// Text from the installed clipboard, if any.
+    pub fn paste_from_clipboard(&mut self) -> Option<String> {
+        self.inner.clipboard.as_mut().and_then(|c| c.get_text())
+    }
+    /// Copies `text` to the installed clipboard. Returns whether it worked.
+    pub fn copy_to_clipboard(&mut self, text: &str) -> bool {
+        self.inner
+            .clipboard
+            .as_mut()
+            .is_some_and(|c| c.set_text(text))
+    }
+    /// Text a field copied or cut this frame, for hosts that own the OS
+    /// clipboard. Empty when a [`Clipboard`] was installed with `set_clipboard`.
+    pub fn take_copied_text(&mut self) -> Option<String> {
+        self.inner.copied.take()
+    }
+    /// Caret rectangle of the focused text field, for the IME candidate
+    /// window. `None` when no text field has focus: hosts turn IME off.
+    pub fn ime_cursor_area(&self) -> Option<Rect> {
+        self.inner.ime_area
+    }
+    /// Caret and selection of the focused text field, as last drawn.
+    pub fn text_caret(&self) -> Option<TextCaret> {
+        self.inner.carets.values().next().copied()
+    }
+    /// Cursor shape requested by the widget currently under the pointer.
+    ///
+    /// Window hosts call this after each frame and sync the OS cursor when it
+    /// changes.
+    pub fn cursor_icon(&self) -> CursorIcon {
+        let Some(m) = self.inner.last_mouse else {
+            return CursorIcon::Default;
+        };
+        let d = &self.inner;
+        let nodes = d.prev_nodes();
+        let node_cursor = |n: &Node| -> Option<CursorIcon> {
+            if let Some(c) = d.styles.get(n.style).cursor {
+                return Some(c);
+            }
+            if n.is_disabled() {
+                return None;
+            }
+            match n.kind {
+                Kind::TextInput => Some(CursorIcon::Text),
+                Kind::Button | Kind::Checkbox | Kind::Slider => Some(CursorIcon::Pointer),
+                _ => None,
+            }
+        };
+        for &idx in d.prev_order.iter().rev() {
+            let i = idx as usize;
+            let Some(n) = nodes.get(i) else {
+                continue;
+            };
+            let Some(&r) = d.prev_rects.get(i) else {
+                continue;
+            };
+            let slot = d.prev_lazy.get(i).copied().unwrap_or(u32::MAX);
+            if slot != u32::MAX {
+                let e = &d.memo.entries[slot as usize];
+                if e.cached_local_rects.len() == e.nodes.len() {
+                    let b = Rect::new(
+                        r.x + e.local_bounds.x,
+                        r.y + e.local_bounds.y,
+                        e.local_bounds.w,
+                        e.local_bounds.h,
+                    );
+                    if !b.contains(m) {
+                        continue;
+                    }
+                    for (k, rn) in e.nodes.iter().enumerate().rev() {
+                        let lr = e.cached_local_rects[k];
+                        let rr = Rect::new(r.x + lr.x, r.y + lr.y, lr.w, lr.h);
+                        if rr.contains(m) {
+                            if let Some(c) = node_cursor(rn) {
+                                return c;
+                            }
+                        }
+                    }
+                }
+            } else if r.contains(m) {
+                if let Some(c) = node_cursor(n) {
+                    return c;
+                }
+            }
+        }
+        CursorIcon::Default
+    }
+    /// Installs the native file-dialog implementation.
+    pub fn set_file_dialog(&mut self, fd: Box<dyn FileDialog>) {
+        self.inner.file_dialog = Some(fd);
+    }
+    /// Blocking platform open-file dialog; `None` if unset or cancelled.
+    pub fn pick_open_file(&self, title: &str) -> Option<PathBuf> {
+        self.inner
+            .file_dialog
+            .as_ref()
+            .and_then(|d| d.open_file(title))
+    }
+    /// Blocking platform save-file dialog; `None` if unset or cancelled.
+    pub fn pick_save_file(&self, title: &str) -> Option<PathBuf> {
+        self.inner
+            .file_dialog
+            .as_ref()
+            .and_then(|d| d.save_file(title))
+    }
+    /// Blocking platform open-folder dialog; `None` if unset or cancelled.
+    pub fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        self.inner
+            .file_dialog
+            .as_ref()
+            .and_then(|d| d.open_folder(title))
+    }
+    /// Laid-out rectangle of a node from the last frame.
+    pub fn rect_of(&self, id: NodeId) -> Option<Rect> {
+        self.inner.rect_of_id(id)
+    }
+    /// Scene items of the last frame.
+    pub fn scene(&self) -> &[DisplayItem] {
+        &self.inner.scene
+    }
+    /// Interner resolving the scene's text.
+    pub fn interner(&self) -> &Interner {
+        &self.inner.interner
+    }
+    /// Text measurement cache.
+    pub fn text_cache(&self) -> &TextCache {
+        &self.inner.text_cache
+    }
+    /// Layout cache.
+    pub fn layout_cache(&self) -> &LayoutCache {
+        &self.inner.layout_cache
+    }
+    /// Accessibility descriptions collected from custom widgets this frame,
+    /// keyed by node id (see `CustomWidget::accessibility`).
+    pub fn accessibility(&self) -> &FastMap<NodeId, AccessInfo> {
+        &self.inner.access_info
+    }
+    /// Last frame's retained layout state.
+    pub fn retained(&self) -> &Retained {
+        self.inner.retained_map()
+    }
+    /// Subtrees cached by `Ui::memo` and `Ui::reactive`.
+    pub fn memo_cache(&self) -> &MemoCache {
+        &self.inner.memo
+    }
+    /// Run `msg` through [`Program::update`] now and start the task it
+    /// returns. Its messages arrive on later frames.
+    pub fn dispatch(&mut self, msg: P::Msg) {
+        self.update(msg);
+    }
+    /// The current theme.
+    pub fn theme(&self) -> &Theme {
+        &self.inner.ext.theme
+    }
+    /// Switch theme; the next frame repaints the whole window with it.
+    /// A view can also switch with [`Ui::set_theme`].
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.inner.ext.theme = theme;
+    }
+    #[cfg(feature = "automation")]
+    pub(crate) fn is_custom_widget(&self, id: NodeId) -> bool {
+        self.inner.customs.contains_key(&id)
+    }
+    fn has_active_motion(&self) -> bool {
+        self.inner
+            .motion_states
+            .values()
+            .any(|s| s.iter().any(|sp| !sp.is_settled()))
     }
 
     fn update(&mut self, msg: P::Msg) {
@@ -2816,10 +3329,10 @@ impl<P: Program> App<P> {
             d.wake_at = None;
         }
         d.executor.step_all();
-        if d.interner.byte_len() > INTERNER_COMPACT_BYTES {
-            // Changing text (a scrolled log, a ticking clock) interns new
-            // strings every frame. Start over before that grows without
-            // bound; one full repaint pays for it.
+        if d.interner.byte_len() > INTERNER_COMPACT_BYTES || d.styles.len() > 16_384 {
+            // Changing text or dynamic styles (a scrolled log, animated colors)
+            // intern new entries every frame. Start over before tables grow
+            // without bound; one full repaint pays for it.
             self.compact_interner();
         }
         let d = &mut self.inner;
@@ -2830,6 +3343,9 @@ impl<P: Program> App<P> {
         d.arena.reset();
         let root = d.arena.alloc(Node::new(ROOT_ID, Kind::Container));
         d.last_root = root;
+        d.last_mouse = input.mouse;
+        d.carets.clear();
+        d.scroll_offsets.clear();
         d.customs.clear();
         d.access_info.clear();
         d.bindings.clear();
@@ -2840,8 +3356,11 @@ impl<P: Program> App<P> {
         d.lazy_prev_rects.clear();
         if !d.prev_lazy.is_empty()
             && (input.click_edge
+                || input.right_click
+                || input.middle_click
                 || input.mouse_down
                 || input.scroll_y != 0.0
+                || input.scroll_x != 0.0
                 || d.capture.is_some()
                 || input.access_click.is_some()
                 || input.access_value.is_some())
@@ -2886,6 +3405,9 @@ impl<P: Program> App<P> {
         let (pending, forced, lazy_node_delta) = {
             let mut ui = Ui::new_inner(
                 &mut d.arena,
+                &mut d.styles,
+                &mut d.carets,
+                &mut d.scroll_offsets,
                 &mut d.interner,
                 PrevRects::Lazy {
                     cell: &d.prev_rects_cell,
@@ -2901,6 +3423,7 @@ impl<P: Program> App<P> {
                 &d.context,
                 &mut d.focus,
                 &mut d.focusables,
+                &d.ext.passive_focusables,
                 &mut d.memo,
                 root,
                 std::mem::take(&mut d.ui_stack),
@@ -2920,15 +3443,23 @@ impl<P: Program> App<P> {
             ui.viewport = Some(self.viewport);
             ui.ext = std::mem::take(&mut d.ext);
             ui.ext.floating.clear();
+            ui.ext.passive_focusables.clear();
             ui.ext.previous_modal = ui.ext.modal.take();
             ui.ext.modal_focus = None;
             ui.edit_states = std::mem::take(&mut d.edit_states);
             ui.text_cache = Some(&d.text_cache);
             P::view(&mut self.model, &mut ui);
             if let Some(idx) = ui.focused_button {
-                let n = ui.arena.get_mut(idx);
-                if *ui.focus == Some(n.id) {
-                    n.style.border = Some(ui.ext.theme.focus);
+                let (id, sid) = {
+                    let n = ui.arena.get(idx);
+                    (n.id, n.style)
+                };
+                if *ui.focus == Some(id) {
+                    let mut st = ui.styles.get(sid).clone();
+                    st.border = Some(ui.ext.theme.focus);
+                    let new_sid = ui.styles.intern(st);
+                    let n = ui.arena.get_mut(idx);
+                    n.style = new_sid;
                     n.own_hash = 0;
                 }
             }
@@ -3022,7 +3553,13 @@ impl<P: Program> App<P> {
         }
         (self.stats.memo_hits, self.stats.memo_misses) = (d.memo.hits, d.memo.misses);
 
-        let root_hash = hash_subtree_tracked(&mut d.arena, root, &mut d.cur_contiguous);
+        let root_hash = hash_subtree_tracked(
+            &mut d.arena,
+            &d.styles,
+            &d.carets,
+            root,
+            &mut d.cur_contiguous,
+        );
         let n_nodes = d.arena.alive();
         d.cur_lazy.clear();
         if !d.lazy_pairs.is_empty() {
@@ -3183,10 +3720,10 @@ impl<P: Program> App<P> {
                 || d.scene
                     .iter()
                     .any(|item| matches!(item, DisplayItem::PushClip { .. }))
-                || d.arena
-                    .as_slice()
-                    .iter()
-                    .any(|node| node.style.clip || node.style.shadow.is_some()));
+                || d.arena.as_slice().iter().any(|node| {
+                    let style = d.styles.get(node.style);
+                    style.clip || style.shadow.is_some()
+                }));
         if damage.is_empty()
             && !refresh_shaped_scene
             && !refresh_effects_scene
@@ -3220,8 +3757,12 @@ impl<P: Program> App<P> {
         let region_order = &mut d.region_order;
         let region_measured = &mut d.region_measured;
         let region_scratch = &mut d.region_scratch;
+        let styles = &d.styles;
+        let carets = &d.carets;
         build_scene_flat(
             &d.arena,
+            styles,
+            carets,
             root,
             &d.cur_rects,
             &d.cur_lazy,
@@ -3253,6 +3794,7 @@ impl<P: Program> App<P> {
                     region_measured.resize(nlen, MeasuredSlot::default());
                     arrange_flat(
                         region_arena,
+                        styles,
                         interner,
                         text,
                         layout_cache,
@@ -3261,6 +3803,7 @@ impl<P: Program> App<P> {
                         &mut e.cached_local_rects,
                         region_order,
                         region_scratch,
+                        None,
                         None,
                         &[],
                         region_measured,
@@ -3282,6 +3825,8 @@ impl<P: Program> App<P> {
                     e.cached_scene.clear();
                     build_scene_flat(
                         region_arena,
+                        styles,
+                        carets,
                         0,
                         &e.cached_local_rects,
                         &[],
@@ -3302,6 +3847,8 @@ impl<P: Program> App<P> {
                     let start = items.len();
                     build_scene_flat(
                         region_arena,
+                        styles,
+                        carets,
                         0,
                         &e.cached_local_rects,
                         &[],
@@ -3654,7 +4201,7 @@ impl<P: Program> App<P> {
                         })
                     });
                 if let Some((role, label)) = mapped {
-                    let focusable = node.keyboard_button
+                    let focusable = node.is_keyboard_button()
                         || node.kind == Kind::TextInput
                         || (node.kind == Kind::Container && d.focusables.contains(&id))
                         || d.customs.get(&id).is_some_and(|w| w.focusable());
@@ -3665,7 +4212,7 @@ impl<P: Program> App<P> {
                         label,
                         rect,
                         focused: d.focus == Some(id),
-                        disabled: node.disabled,
+                        disabled: node.is_disabled(),
                         focusable,
                     });
                     return Some(id);
@@ -3688,10 +4235,10 @@ impl<P: Program> App<P> {
                     .map(|lr| Rect::new(o.x + lr.x, o.y + lr.y, lr.w, lr.h))
             });
             let np = emit_node(d, node, rect, parent, out);
-            let mut c = node.first_child;
+            let mut c = node.first_child();
             while let Some(ci) = c {
                 walk_template(d, e, origin, ci, np, out);
-                c = e.nodes[ci].next_sibling;
+                c = e.nodes[ci].next_sibling();
             }
         }
         fn walk(d: &AppInner, idx: usize, parent: Option<NodeId>, out: &mut Vec<AccessNode>) {
@@ -3702,10 +4249,10 @@ impl<P: Program> App<P> {
                 return;
             }
             let np = emit_node(d, node, d.rect_of_id(node.id), parent, out);
-            let mut c = node.first_child;
+            let mut c = node.first_child();
             while let Some(ci) = c {
                 walk(d, ci, np, out);
-                c = d.arena.get(ci).next_sibling;
+                c = d.arena.get(ci).next_sibling();
             }
         }
         let mut out = Vec::new();
@@ -3737,14 +4284,14 @@ impl<P: Program> App<P> {
                 kind: n.kind,
                 text: d.interner.resolve(n.text).to_owned(),
                 rect: Rect::new(origin.x + lr.x, origin.y + lr.y, lr.w, lr.h),
-                style: n.style.clone(),
+                style: d.styles.get(n.style).clone(),
                 value: n.value,
                 checked: n.checked,
             });
-            let (mut c, mut i) = (n.first_child, 0);
+            let (mut c, mut i) = (n.first_child(), 0);
             while let Some(ci) = c {
                 walk_template(d, e, origin, ci, Some(n.id), i, out);
-                c = e.nodes[ci].next_sibling;
+                c = e.nodes[ci].next_sibling();
                 i += 1;
             }
         }
@@ -3769,7 +4316,7 @@ impl<P: Program> App<P> {
                 kind: n.kind,
                 text: d.interner.resolve(n.text).to_owned(),
                 rect: d.rect_of_id(n.id).unwrap_or(Rect::EMPTY),
-                style: n.style.clone(),
+                style: d.styles.get(n.style).clone(),
                 value: n.value,
                 checked: n.checked,
             });
@@ -3812,10 +4359,10 @@ impl<P: Program> App<P> {
                 rect,
                 short
             ));
-            let mut c = n.first_child;
+            let mut c = n.first_child();
             while let Some(ci) = c {
                 walk_template(d, e, origin, ci, depth + 1, out);
-                c = e.nodes[ci].next_sibling;
+                c = e.nodes[ci].next_sibling();
             }
         }
         fn walk(d: &AppInner, idx: usize, depth: usize, out: &mut String) {
@@ -3851,70 +4398,151 @@ pub struct TestHarness<P: Program> {
     pub app: App<P>,
 }
 impl<P: Program> TestHarness<P> {
-    fns! {
-        /// A harness over a new app, with one idle frame already run.
-        pub fn new(model: P::Model, viewport: Size) -> Self {
-            let mut h = Self { app: App::new(model, viewport) };
-            h.frame(&FrameInput::default());
-            h
-        }
-        /// Runs one frame with `input`.
-        pub fn frame(&mut self, input: &FrameInput) -> FrameStats { self.app.frame(input) }
-        /// Clicks the centre of the topmost node showing `text`. Returns `false` if there is none.
-        pub fn click_text(&mut self, text: &str) -> bool {
-            let Some(r) = self.app.find_rect(text) else { return false; };
-            self.click_at(rect_center(r));
-            self.app.frame(&FrameInput::default());
-            true
-        }
-        /// Presses at `p` (one frame with the click edge).
-        pub fn click_at(&mut self, p: Point) { self.app.frame(&FrameInput { mouse: Some(p), click_edge: true, mouse_down: true, ..Default::default() }); }
-        /// Press at `from`, move to `to` while held, then release — the
-        /// gesture slider-style drags consume (kittest-style). Frame
-        /// sequence mirrors the real runners: press carries the click
-        /// edge, move frames carry `mouse_down` only.
-        pub fn drag(&mut self, from: Point, to: Point) {
-            self.click_at(from);
-            self.app.frame(&FrameInput { mouse: Some(to), mouse_down: true, ..Default::default() });
-            self.hover(to);
-        }
-        /// Move the pointer without pressing (hover state).
-        pub fn hover(&mut self, p: Point) { self.app.frame(&FrameInput { mouse: Some(p), ..Default::default() }); }
-        /// Types `s` into the focused field.
-        pub fn type_text(&mut self, s: &str) { self.app.frame(&FrameInput { text: s.to_owned(), ..Default::default() }); }
-        /// Presses one key.
-        pub fn press(&mut self, key: KeyAction) { self.app.frame(&FrameInput { key: Some(key), ..Default::default() }); }
-        /// Press `key` with Shift and/or the word modifier held.
-        pub fn press_with(&mut self, key: KeyAction, mods: KeyMods) { self.app.frame(&FrameInput { key: Some(key), mods, ..Default::default() }); }
-        /// Presses Backspace.
-        pub fn backspace(&mut self) { self.app.frame(&FrameInput { backspace: true, ..Default::default() }); }
-        /// Select all, copy, cut, undo or redo, as the platform shortcut would.
-        pub fn command(&mut self, cmd: EditCommand) { self.app.frame(&FrameInput { command: Some(cmd), ..Default::default() }); }
-        /// Pastes `s` into the focused field.
-        pub fn paste(&mut self, s: &str) { self.app.frame(&FrameInput { paste: Some(s.to_owned()), ..Default::default() }); }
-        /// Show an IME composition (empty string closes it).
-        pub fn ime_preedit(&mut self, s: &str) { self.app.frame(&FrameInput { ime_composition: (!s.is_empty()).then(|| s.to_owned()), ..Default::default() }); }
-        /// Commits IME text `s`.
-        pub fn ime_commit(&mut self, s: &str) { self.app.frame(&FrameInput { ime_commit: Some(s.to_owned()), ..Default::default() }); }
-        /// Text of every text item in the scene.
-        pub fn texts(&self) -> Vec<String> { self.app.scene_texts() }
-        /// kittest-style access to the live accessibility tree: find a node by
-        /// role+label, click it by id, and snapshot the tree as text for
-        /// assertions. (The external `kittest` crate targets wgpu/winit apps;
-        /// this harness is the same ergonomics over IRUI's own tree.)
-        pub fn access_nodes(&self) -> Vec<AccessNode> { self.app.accessibility_tree() }
-        /// The access node with `role` and `label`, if any.
-        pub fn find_access(&self, role: AccessRole, label: &str) -> Option<AccessNode> { self.access_nodes().into_iter().find(|n| n.role == role && n.label == label) }
-        /// Every access node with `role` (count assertions, role queries
-        /// without a known label).
-        pub fn find_all_access(&self, role: AccessRole) -> Vec<AccessNode> { self.access_nodes().into_iter().filter(|n| n.role == role).collect() }
-        /// The access node currently holding focus, if any.
-        pub fn focused_access(&self) -> Option<AccessNode> { self.access_nodes().into_iter().find(|n| n.focused) }
-        /// Layout debug tree (same rendering as `App::debug_tree`), for
-        /// snapshot assertions over structure + rects.
-        pub fn layout_snapshot(&self) -> String { self.app.debug_tree() }
-        /// Clicks the access node with `role` and `label`. Returns `false` if not found or disabled.
-        pub fn click_role(&mut self, role: AccessRole, label: &str) -> bool { self.find_access(role, label).is_some_and(|n| self.click_access(n.id)) }
+    /// A harness over a new app, with one idle frame already run.
+    pub fn new(model: P::Model, viewport: Size) -> Self {
+        let mut h = Self {
+            app: App::new(model, viewport),
+        };
+        h.frame(&FrameInput::default());
+        h
+    }
+    /// Runs one frame with `input`.
+    pub fn frame(&mut self, input: &FrameInput) -> FrameStats {
+        self.app.frame(input)
+    }
+    /// Clicks the centre of the topmost node showing `text`. Returns `false` if there is none.
+    pub fn click_text(&mut self, text: &str) -> bool {
+        let Some(r) = self.app.find_rect(text) else {
+            return false;
+        };
+        self.click_at(rect_center(r));
+        self.app.frame(&FrameInput::default());
+        true
+    }
+    /// Presses at `p` (one frame with the click edge).
+    pub fn click_at(&mut self, p: Point) {
+        self.app.frame(&FrameInput {
+            mouse: Some(p),
+            click_edge: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+    }
+    /// Press at `from`, move to `to` while held, then release — the
+    /// gesture slider-style drags consume (kittest-style). Frame
+    /// sequence mirrors the real runners: press carries the click
+    /// edge, move frames carry `mouse_down` only.
+    pub fn drag(&mut self, from: Point, to: Point) {
+        self.click_at(from);
+        self.app.frame(&FrameInput {
+            mouse: Some(to),
+            mouse_down: true,
+            ..Default::default()
+        });
+        self.hover(to);
+    }
+    /// Move the pointer without pressing (hover state).
+    pub fn hover(&mut self, p: Point) {
+        self.app.frame(&FrameInput {
+            mouse: Some(p),
+            ..Default::default()
+        });
+    }
+    /// Types `s` into the focused field.
+    pub fn type_text(&mut self, s: &str) {
+        self.app.frame(&FrameInput {
+            text: s.to_owned(),
+            ..Default::default()
+        });
+    }
+    /// Presses one key.
+    pub fn press(&mut self, key: KeyAction) {
+        self.app.frame(&FrameInput {
+            key: Some(key),
+            ..Default::default()
+        });
+    }
+    /// Press `key` with Shift and/or the word modifier held.
+    pub fn press_with(&mut self, key: KeyAction, mods: KeyMods) {
+        self.app.frame(&FrameInput {
+            key: Some(key),
+            mods,
+            ..Default::default()
+        });
+    }
+    /// Presses Backspace.
+    pub fn backspace(&mut self) {
+        self.app.frame(&FrameInput {
+            backspace: true,
+            ..Default::default()
+        });
+    }
+    /// Select all, copy, cut, undo or redo, as the platform shortcut would.
+    pub fn command(&mut self, cmd: EditCommand) {
+        self.app.frame(&FrameInput {
+            command: Some(cmd),
+            ..Default::default()
+        });
+    }
+    /// Pastes `s` into the focused field.
+    pub fn paste(&mut self, s: &str) {
+        self.app.frame(&FrameInput {
+            paste: Some(s.to_owned()),
+            ..Default::default()
+        });
+    }
+    /// Show an IME composition (empty string closes it).
+    pub fn ime_preedit(&mut self, s: &str) {
+        self.app.frame(&FrameInput {
+            ime_composition: (!s.is_empty()).then(|| s.to_owned()),
+            ..Default::default()
+        });
+    }
+    /// Commits IME text `s`.
+    pub fn ime_commit(&mut self, s: &str) {
+        self.app.frame(&FrameInput {
+            ime_commit: Some(s.to_owned()),
+            ..Default::default()
+        });
+    }
+    /// Text of every text item in the scene.
+    pub fn texts(&self) -> Vec<String> {
+        self.app.scene_texts()
+    }
+    /// kittest-style access to the live accessibility tree: find a node by
+    /// role+label, click it by id, and snapshot the tree as text for
+    /// assertions. (The external `kittest` crate targets wgpu/winit apps;
+    /// this harness is the same ergonomics over IRUI's own tree.)
+    pub fn access_nodes(&self) -> Vec<AccessNode> {
+        self.app.accessibility_tree()
+    }
+    /// The access node with `role` and `label`, if any.
+    pub fn find_access(&self, role: AccessRole, label: &str) -> Option<AccessNode> {
+        self.access_nodes()
+            .into_iter()
+            .find(|n| n.role == role && n.label == label)
+    }
+    /// Every access node with `role` (count assertions, role queries
+    /// without a known label).
+    pub fn find_all_access(&self, role: AccessRole) -> Vec<AccessNode> {
+        self.access_nodes()
+            .into_iter()
+            .filter(|n| n.role == role)
+            .collect()
+    }
+    /// The access node currently holding focus, if any.
+    pub fn focused_access(&self) -> Option<AccessNode> {
+        self.access_nodes().into_iter().find(|n| n.focused)
+    }
+    /// Layout debug tree (same rendering as `App::debug_tree`), for
+    /// snapshot assertions over structure + rects.
+    pub fn layout_snapshot(&self) -> String {
+        self.app.debug_tree()
+    }
+    /// Clicks the access node with `role` and `label`. Returns `false` if not found or disabled.
+    pub fn click_role(&mut self, role: AccessRole, label: &str) -> bool {
+        self.find_access(role, label)
+            .is_some_and(|n| self.click_access(n.id))
     }
     /// Activates node `id` as assistive technology would. Returns `false` if not found or disabled.
     pub fn click_access(&mut self, id: NodeId) -> bool {
@@ -3961,20 +4589,68 @@ impl<P: Program> TestHarness<P> {
     }
 }
 
+fn word_range(text: &str, at: usize) -> std::ops::Range<usize> {
+    let at = text.floor_char_boundary(at);
+    if text.is_empty() {
+        return 0..0;
+    }
+    let class = |c: char| -> u8 {
+        if c.is_alphanumeric() || c == '_' {
+            0
+        } else if c.is_whitespace() {
+            1
+        } else {
+            2
+        }
+    };
+    let anchor = if at < text.len() {
+        at
+    } else {
+        text[..at].char_indices().next_back().map_or(0, |(i, _)| i)
+    };
+    let Some(ch) = text[anchor..].chars().next() else {
+        return at..at;
+    };
+    let target = class(ch);
+    let mut start = anchor;
+    for (i, c) in text[..anchor].char_indices().rev() {
+        if class(c) != target {
+            break;
+        }
+        start = i;
+    }
+    let base = anchor + ch.len_utf8();
+    let mut end = base;
+    for (rel, c) in text[base..].char_indices() {
+        if class(c) != target {
+            break;
+        }
+        end = base + rel + c.len_utf8();
+    }
+    start..end
+}
+
+fn line_range(text: &str, at: usize) -> std::ops::Range<usize> {
+    let at = text.floor_char_boundary(at);
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    start..end
+}
+
 fn copy_region_template(template: &mut Vec<Node>, source: &[Node], start: usize) {
     template.clear();
     template.reserve(source.len());
     for (offset, node) in source.iter().enumerate() {
         let mut copy = node.clone();
-        copy.first_child = copy.first_child.map(|index| index - start);
-        copy.last_child = copy.last_child.map(|index| index - start);
+        copy.set_first_child(copy.first_child().map(|index| index - start));
+        copy.set_last_child(copy.last_child().map(|index| index - start));
         // The root's sibling belongs to the surrounding tree. A floating
         // sibling can have been allocated before the region itself.
-        copy.next_sibling = if offset == 0 {
+        copy.set_next_sibling(if offset == 0 {
             None
         } else {
-            copy.next_sibling.map(|index| index - start)
-        };
+            copy.next_sibling().map(|index| index - start)
+        });
         template.push(copy);
     }
 }
@@ -4016,13 +4692,17 @@ fn materialize_built_regions(d: &mut AppInner, has_rects: bool) {
 /// layout needs to lay the floating part out separately.
 fn attach_floating(d: &mut AppInner, root: usize) -> (Option<usize>, u32) {
     let bg = d.ext.theme.background;
-    let r = d.arena.get_mut(root);
-    if r.style.bg.is_none() && bg != Theme::dark().background {
-        r.style.bg = Some(bg);
+    let sid = d.arena.get(root).style;
+    if d.styles.get(sid).bg.is_none() && bg != Theme::dark().background {
+        let mut st = d.styles.get(sid).clone();
+        st.bg = Some(bg);
+        let new_sid = d.styles.intern(st);
+        d.arena.get_mut(root).style = new_sid;
     }
-    let flow = (r.last_child, r.child_count);
+    let r = d.arena.get(root);
+    let flow = (r.last_child(), r.child_count);
     for &(idx, _) in &d.ext.floating {
-        irui_core::tree::link_child(&mut d.arena, root, idx);
+        irui_core::tree::link_child(&mut d.arena, &d.styles, root, idx);
     }
     flow
 }
@@ -4038,66 +4718,76 @@ fn arrange_with_floating_flat(
 ) {
     let full = {
         let r = d.arena.get(root);
-        (r.first_child, r.last_child, r.child_count)
+        (r.first_child(), r.last_child(), r.child_count)
     };
     let has_floating = !d.ext.floating.is_empty();
     if has_floating {
         // Detach the floating tail so the layout solver only sees flow.
         let r = d.arena.get_mut(root);
-        (r.last_child, r.child_count) = (flow_last, flow_count);
+        r.set_last_child(flow_last);
+        r.child_count = flow_count;
         match flow_last {
-            Some(l) => d.arena.get_mut(l).next_sibling = None,
-            None => d.arena.get_mut(root).first_child = None,
+            Some(l) => d.arena.get_mut(l).set_next_sibling(None),
+            None => d.arena.get_mut(root).set_first_child(None),
         }
     }
+    let arrange_builtin = |d: &mut AppInner, idx, rect, allow_skip| {
+        let styles = &d.styles;
+        let cur_lazy = &d.cur_lazy;
+        let memo_entries = &d.memo.entries;
+        let region_arena = &mut d.region_arena;
+        let scroll_offsets = (!d.scroll_offsets.is_empty()).then_some(&d.scroll_offsets);
+        arrange_flat(
+            &d.arena,
+            styles,
+            &d.interner,
+            &mut d.text_cache,
+            &mut d.layout_cache,
+            idx,
+            rect,
+            &mut d.cur_rects,
+            &mut d.cur_order,
+            &mut d.arrange_scratch,
+            Some(&d.customs),
+            scroll_offsets,
+            &d.prev_measured,
+            &mut d.cur_measured,
+            d.prev_arena.as_slice(),
+            &d.prev_rects,
+            &d.prev_contiguous,
+            &d.cur_contiguous,
+            allow_skip,
+            |node_idx, avail, interner, text, cache| {
+                let slot = cur_lazy.get(node_idx).copied().unwrap_or(u32::MAX);
+                if slot == u32::MAX {
+                    return None;
+                }
+                let e = &memo_entries[slot as usize];
+                region_arena.reset();
+                for n in &e.nodes {
+                    region_arena.alloc(n.clone());
+                }
+                Some(irui_core::tree::measure(
+                    region_arena,
+                    styles,
+                    interner,
+                    text,
+                    cache,
+                    0,
+                    avail,
+                ))
+            },
+        );
+    };
     let arrange_sub = |d: &mut AppInner, idx, rect, allow_skip| {
         if irui_layout::USES_BUILT_IN_LAYOUT {
-            let cur_lazy = &d.cur_lazy;
-            let memo_entries = &d.memo.entries;
-            let region_arena = &mut d.region_arena;
-            arrange_flat(
-                &d.arena,
-                &d.interner,
-                &mut d.text_cache,
-                &mut d.layout_cache,
-                idx,
-                rect,
-                &mut d.cur_rects,
-                &mut d.cur_order,
-                &mut d.arrange_scratch,
-                Some(&d.customs),
-                &d.prev_measured,
-                &mut d.cur_measured,
-                d.prev_arena.as_slice(),
-                &d.prev_rects,
-                &d.prev_contiguous,
-                &d.cur_contiguous,
-                allow_skip,
-                |node_idx, avail, interner, text, cache| {
-                    let slot = cur_lazy.get(node_idx).copied().unwrap_or(u32::MAX);
-                    if slot == u32::MAX {
-                        return None;
-                    }
-                    let e = &memo_entries[slot as usize];
-                    region_arena.reset();
-                    for n in &e.nodes {
-                        region_arena.alloc(n.clone());
-                    }
-                    Some(irui_core::tree::measure(
-                        region_arena,
-                        interner,
-                        text,
-                        cache,
-                        0,
-                        avail,
-                    ))
-                },
-            );
+            arrange_builtin(d, idx, rect, allow_skip);
         } else {
             let mut rects = FastMap::default();
             let mut order = Vec::new();
             irui_layout::arrange(
                 &d.arena,
+                &d.styles,
                 &d.interner,
                 &mut d.text_cache,
                 &mut d.layout_cache,
@@ -4115,8 +4805,19 @@ fn arrange_with_floating_flat(
                     d.cur_rects[i] = r;
                 }
             }
-            for id in order {
-                if let Some(&i) = by_id.get(&id) {
+            let mut order = order.into_iter();
+            while let Some(id) = order.next() {
+                let Some(&i) = by_id.get(&id) else { continue };
+                if d.scroll_offsets.contains_key(&id) {
+                    // Keep the viewport size from Taffy and lay out its
+                    // scrollable content at its intrinsic width.
+                    let subtree_size = d.arena.get(i).subtree_size;
+                    let viewport = d.cur_rects[i];
+                    arrange_builtin(d, i, viewport, false);
+                    for _ in 1..subtree_size {
+                        order.next();
+                    }
+                } else {
                     d.cur_order.push(i as u32);
                 }
             }
@@ -4132,6 +4833,7 @@ fn arrange_with_floating_flat(
         let (idx, at) = d.ext.floating[i];
         let size = measure_ex(
             &d.arena,
+            &d.styles,
             &d.interner,
             &mut d.text_cache,
             &mut d.layout_cache,
@@ -4152,9 +4854,11 @@ fn arrange_with_floating_flat(
     d.ext.prev_floating = placed;
     // Re-attach for painting, hit testing and accessibility.
     let r = d.arena.get_mut(root);
-    (r.first_child, r.last_child, r.child_count) = full;
+    r.set_first_child(full.0);
+    r.set_last_child(full.1);
+    r.child_count = full.2;
     if let (Some(l), Some(&(first, _))) = (flow_last, d.ext.floating.first()) {
-        d.arena.get_mut(l).next_sibling = Some(first);
+        d.arena.get_mut(l).set_next_sibling(Some(first));
     }
 }
 
@@ -4374,6 +5078,38 @@ mod tests {
     }
 
     #[test]
+    fn cached_images_keep_ancestor_opacity() {
+        struct Badge(f32);
+        impl ImmediateApp for Badge {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.column(Style::default().opacity(self.0), |ui| {
+                    ui.memo(1, 0, |ui| {
+                        ui.image("badge", Style::default().size(10.0, 10.0));
+                    });
+                });
+            }
+        }
+
+        let mut app = App::<Immediate<Badge>>::new(Badge(1.0), Size::new(40.0, 40.0));
+        let green = Color::rgb(20, 200, 90);
+        app.register_image(
+            "badge",
+            ImageData::new(1, 1, vec![green.r, green.g, green.b, 255]).unwrap(),
+        );
+        app.frame(&FrameInput::default());
+        assert_eq!(app.renderer.pixel(5, 5), green);
+
+        app.model.0 = 0.5;
+        app.frame(&FrameInput::default());
+        assert!(app
+            .scene()
+            .iter()
+            .any(|item| matches!(item, DisplayItem::Image { opacity: 128, .. })));
+        let faded = app.renderer.pixel(5, 5).g;
+        assert!(faded > app.renderer.clear.g && faded < green.g);
+    }
+
+    #[test]
     fn on_demand_snapshot_renders_registered_images() {
         struct Badge;
         impl ImmediateApp for Badge {
@@ -4492,5 +5228,173 @@ mod tests {
         assert_eq!(app.renderer.fb.len(), 320 * 9000);
         app.frame(&FrameInput::default());
         assert!(app.renderer.pixels_written > 0);
+    }
+
+    #[test]
+    fn default_and_explicit_button_focus_handle_clicks_differently() {
+        use crate::widget::Button;
+        struct Buttons(String);
+        impl ImmediateApp for Buttons {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.text_input(&mut self.0, "Name", Style::default());
+                ui.add(Button::new("Passive"));
+                ui.add(Button::new("Explicit").focusable(true));
+            }
+        }
+
+        let mut h =
+            TestHarness::<Immediate<Buttons>>::new(Buttons(String::new()), Size::new(180.0, 160.0));
+        assert!(h.click_text("Passive"));
+        assert!(
+            h.find_access(AccessRole::TextInput, "Name")
+                .unwrap()
+                .focused
+        );
+        assert!(h.click_text("Explicit"));
+        assert!(
+            h.find_access(AccessRole::Button, "Explicit")
+                .unwrap()
+                .focused
+        );
+    }
+
+    #[test]
+    fn shortcuts_double_click_word_selection_on_submit_and_cursor_icon() {
+        use crate::widget::{Button, TextEdit};
+
+        #[derive(Clone, Debug, PartialEq)]
+        enum Msg {
+            Submitted,
+        }
+        #[derive(Default)]
+        struct ErgoModel {
+            text: String,
+            submits: u32,
+            cmd_k: bool,
+            cmd_shift_p: bool,
+            f5: bool,
+            escaped: bool,
+            right_clicks: u32,
+            middle_clicks: u32,
+            double_clicks: u32,
+        }
+        struct ErgoApp;
+        impl Program for ErgoApp {
+            type Model = ErgoModel;
+            type Msg = Msg;
+            fn update(m: &mut ErgoModel, msg: Msg) -> Task<Msg> {
+                match msg {
+                    Msg::Submitted => m.submits += 1,
+                }
+                Task::none()
+            }
+            fn view(m: &mut ErgoModel, ui: &mut Ui<'_, Msg>) {
+                if ui.cmd_shortcut('k') {
+                    m.cmd_k = true;
+                }
+                if ui.shortcut(KeyModifiers::COMMAND.with_shift(), 'p') {
+                    m.cmd_shift_p = true;
+                }
+                if ui.function_key(5) {
+                    m.f5 = true;
+                }
+                if ui.escape_pressed() {
+                    m.escaped = true;
+                }
+                ui.add(
+                    TextEdit::singleline(&mut m.text)
+                        .hint_text("Type here")
+                        .on_submit(Msg::Submitted),
+                );
+                let btn = ui.add(Button::new("Action"));
+                if btn.right_clicked() {
+                    m.right_clicks += 1;
+                }
+                if btn.middle_clicked() {
+                    m.middle_clicks += 1;
+                }
+                if btn.double_clicked() {
+                    m.double_clicks += 1;
+                }
+            }
+        }
+
+        let mut h = TestHarness::<ErgoApp>::new(
+            ErgoModel {
+                text: "hello world".into(),
+                ..Default::default()
+            },
+            Size::new(300.0, 200.0),
+        );
+        // Shortcuts & function keys & Escape.
+        h.frame(&FrameInput {
+            shortcut_mods: KeyModifiers::COMMAND,
+            shortcut_key: Some('k'),
+            ..Default::default()
+        });
+        h.frame(&FrameInput {
+            shortcut_mods: KeyModifiers::COMMAND.with_shift(),
+            shortcut_key: Some('p'),
+            ..Default::default()
+        });
+        h.frame(&FrameInput {
+            function_key: Some(5),
+            ..Default::default()
+        });
+        h.press(KeyAction::Escape);
+        assert!(
+            h.app.model.cmd_k && h.app.model.cmd_shift_p && h.app.model.f5 && h.app.model.escaped
+        );
+
+        // TextEdit::on_submit triggers Msg::Submitted on Enter while focused.
+        h.press(KeyAction::Enter);
+        h.frame(&FrameInput::default());
+        assert_eq!(h.app.model.submits, 1);
+
+        // Double-clicking a word in TextInput selects that word.
+        let field_r = h.app.find_rect("hello world").unwrap();
+        h.frame(&FrameInput {
+            mouse: Some(Point::new(field_r.x + 12.0, field_r.y + field_r.h * 0.5)),
+            click_edge: true,
+            mouse_down: true,
+            click_count: 2,
+            ..Default::default()
+        });
+        let caret = h.app.text_caret().expect("focused text field has caret");
+        assert_ne!(caret.cursor, caret.anchor, "double-click selected word");
+        assert_eq!(
+            (
+                caret.anchor.min(caret.cursor),
+                caret.anchor.max(caret.cursor)
+            ),
+            (0, 5)
+        );
+
+        // Right-click, middle-click, double-click on Button + cursor_icon checks.
+        let btn_r = h.app.find_rect("Action").unwrap();
+        let btn_c = rect_center(btn_r);
+        h.frame(&FrameInput {
+            mouse: Some(btn_c),
+            right_click: true,
+            middle_click: true,
+            click_edge: true,
+            click_count: 2,
+            ..Default::default()
+        });
+        assert_eq!(
+            (
+                h.app.model.right_clicks,
+                h.app.model.middle_clicks,
+                h.app.model.double_clicks
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(h.app.cursor_icon(), CursorIcon::Pointer);
+
+        // Cursor over TextInput is Text; cursor outside/empty is Default.
+        h.hover(rect_center(field_r));
+        assert_eq!(h.app.cursor_icon(), CursorIcon::Text);
+        h.frame(&FrameInput::default()); // mouse: None (CursorLeft)
+        assert_eq!(h.app.cursor_icon(), CursorIcon::Default);
     }
 }

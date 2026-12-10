@@ -16,6 +16,37 @@ use super::*;
 use crate::widget::Button;
 use irui_core::theme::Theme;
 
+/// Persistent scroll offset and measured extents for [`Ui::scroll_area`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ScrollAreaState {
+    /// Horizontal scroll offset in logical pixels (`>= 0.0`).
+    pub offset_x: f32,
+    /// Vertical scroll offset in logical pixels (`>= 0.0`).
+    pub offset_y: f32,
+    /// Last measured size of the scrollable content container.
+    pub content_size: Size,
+    /// Last laid-out size of the scroll viewport.
+    pub viewport_size: Size,
+}
+
+impl ScrollAreaState {
+    /// Maximum horizontal scroll offset based on last measured sizes.
+    pub fn max_offset_x(&self) -> f32 {
+        (self.content_size.w - self.viewport_size.w).max(0.0)
+    }
+
+    /// Maximum vertical scroll offset based on last measured sizes.
+    pub fn max_offset_y(&self) -> f32 {
+        (self.content_size.h - self.viewport_size.h).max(0.0)
+    }
+
+    /// Reset both scroll offsets to the origin.
+    pub fn scroll_to_top(&mut self) {
+        self.offset_x = 0.0;
+        self.offset_y = 0.0;
+    }
+}
+
 /// Per-app widget state that lives across frames. The `App` swaps it into
 /// each frame's `Ui` and back out again.
 #[derive(Default)]
@@ -28,6 +59,11 @@ pub(crate) struct WidgetState {
     /// Where last frame's floating subtrees ended up; clicks inside them
     /// don't reach the widgets below.
     pub(crate) prev_floating: Vec<Rect>,
+    /// Active clip bounds from enclosing `scroll_area` containers so clipped-out
+    /// children cannot receive hover or clicks outside their viewport.
+    clip_stack: Vec<Rect>,
+    /// Tab-focusable widgets that do not steal text-input focus when clicked.
+    pub(crate) passive_focusables: Vec<NodeId>,
     floating_depth: u32,
     pub(super) previous_modal: Option<NodeId>,
     pub(super) modal: Option<NodeId>,
@@ -145,10 +181,17 @@ impl<M> Ui<'_, M> {
         self.ext.mem.insert(id, v);
     }
 
+    pub(super) fn inside_clip(&self, point: Point) -> bool {
+        self.ext
+            .clip_stack
+            .last()
+            .is_none_or(|clip| clip.contains(point))
+    }
+
     pub(super) fn hovered_rect(&self, r: Rect) -> bool {
         self.input
             .mouse
-            .is_some_and(|m| r.contains(m) && !self.occluded(m))
+            .is_some_and(|m| r.contains(m) && self.inside_clip(m) && !self.occluded(m))
     }
 
     fn released(&self) -> bool {
@@ -157,8 +200,187 @@ impl<M> Ui<'_, M> {
 
     pub(super) fn key_activated(&mut self, id: NodeId) -> bool {
         let target = self.focus_target == Some(id);
-        let focused = self.focus_register(id);
+        let focused = self.focus_register_passive(id);
         target && focused && matches!(self.input.key, Some(KeyAction::Enter | KeyAction::Space))
+    }
+
+    /// A smooth, pixel-level scrollable container for arbitrary content.
+    ///
+    /// Handles mouse wheel / trackpad scrolling (vertical and horizontal),
+    /// clips children to the viewport bounds, prevents clipped-out children
+    /// from intercepting clicks, and shows a draggable vertical scrollbar
+    /// whenever the content exceeds the viewport height.
+    #[track_caller]
+    pub fn scroll_area(
+        &mut self,
+        state: &mut ScrollAreaState,
+        style: Style,
+        f: impl FnOnce(&mut Self),
+    ) {
+        let t = self.ext.theme;
+        let outer_id = self.node_id_peek(Kind::Container);
+        let vp_key = mix_u64(outer_id, 0x5343_524f_4c4c_5650);
+        let content_key = mix_u64(outer_id, 0x5343_524f_4c4c_4354);
+        let track_key = mix_u64(outer_id, 0x5343_524f_4c4c_5452);
+
+        // Compute deterministic child ids so we can read previous-frame rects
+        // and apply wheel/scrollbar updates before building children.
+        let vp_id = mix_u64(
+            mix_u64(outer_id, Kind::Container as u64 + 1),
+            vp_key ^ 0x4b45_795f,
+        );
+        let content_id = mix_u64(
+            mix_u64(vp_id, Kind::Container as u64 + 1),
+            content_key ^ 0x4b45_795f,
+        );
+        let track_id = mix_u64(
+            mix_u64(outer_id, Kind::Container as u64 + 1),
+            track_key ^ 0x4b45_795f,
+        );
+
+        let prev_vp = self.prev_rect(vp_id);
+        let prev_content = self.prev_rect(content_id);
+        if let Some(r) = prev_vp {
+            state.viewport_size = Size::new(r.w, r.h);
+        }
+        if let Some(r) = prev_content {
+            state.content_size = Size::new(r.w, r.h);
+        }
+
+        let wy = self.scroll_y_over(outer_id);
+        let wx = self.scroll_x_over(outer_id);
+        if wy != 0.0 {
+            state.offset_y += wy;
+        }
+        if wx != 0.0 {
+            state.offset_x += wx;
+        }
+
+        let max_y = state.max_offset_y();
+        let max_x = state.max_offset_x();
+        let prev_track = self.prev_rect(track_id);
+        if max_y > 0.5 {
+            if let (Some((m, _)), Some(tr)) = (self.pointer_drag(track_id, prev_track), prev_track)
+            {
+                let vp_h = state.viewport_size.h.max(1.0);
+                let content_h = state.content_size.h.max(vp_h);
+                let thumb_h = (vp_h * (vp_h / content_h)).clamp(24.0_f32.min(vp_h * 0.5), vp_h);
+                let travel = (tr.h - thumb_h).max(1.0);
+                let frac = ((m.y - tr.y - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
+                state.offset_y = frac * max_y;
+            }
+        }
+        self.release_capture(track_id);
+
+        if prev_vp.is_some() && prev_content.is_some() {
+            state.offset_y = state.offset_y.clamp(0.0, max_y);
+            state.offset_x = state.offset_x.clamp(0.0, max_x);
+        } else {
+            state.offset_y = state.offset_y.max(0.0);
+            state.offset_x = state.offset_x.max(0.0);
+        }
+
+        let content_style = Style::default()
+            .direction(style.direction)
+            .gap(style.gap)
+            .padding(style.padding)
+            .align(style.align)
+            .justify(style.justify);
+        let content_style = if let Some(cols) = style.grid_cols {
+            content_style.grid_cols(cols)
+        } else {
+            content_style
+        };
+
+        let mut outer_style = style;
+        outer_style.direction = Direction::Row;
+        outer_style.padding = Edges::ZERO;
+        outer_style.gap = 0.0;
+        outer_style.grid_cols = None;
+        outer_style.align = Align::Stretch;
+        outer_style.justify = Justify::Start;
+        outer_style.clip = true;
+
+        let offset = Point::new(state.offset_x, state.offset_y);
+        let scroll_hash = mix_u64(offset.x.to_bits() as u64, offset.y.to_bits() as u64);
+        let show_vbar = max_y > 0.5 && state.viewport_size.h > 8.0;
+
+        self.container(outer_style, |ui| {
+            ui.next_key = Some(vp_key);
+            let vp_idx = ui.push_node(
+                Kind::Container,
+                "",
+                Style::default().width(0.0).grow(1.0).min_width(0.0).clip(),
+                0.0,
+                false,
+            );
+            debug_assert_eq!(ui.arena.get(vp_idx).id, vp_id);
+            ui.arena.get_mut(vp_idx).custom_hash = scroll_hash;
+            ui.set_scroll_offset(vp_id, offset);
+            ui.push_frame(vp_idx);
+
+            let pushed_clip = if let Some(vr) = prev_vp {
+                let effective = ui
+                    .ext
+                    .clip_stack
+                    .last()
+                    .map_or(vr, |parent| parent.intersect(vr));
+                ui.ext.clip_stack.push(effective);
+                true
+            } else {
+                false
+            };
+
+            ui.next_key = Some(content_key);
+            let ct_idx = ui.push_node(Kind::Container, "", content_style, 0.0, false);
+            debug_assert_eq!(ui.arena.get(ct_idx).id, content_id);
+            ui.push_frame(ct_idx);
+            f(ui);
+            ui.stack.pop();
+
+            if pushed_clip {
+                ui.ext.clip_stack.pop();
+            }
+            ui.stack.pop();
+
+            if show_vbar {
+                let vp_h = state.viewport_size.h;
+                let content_h = state.content_size.h.max(vp_h);
+                let thumb_h = (vp_h * (vp_h / content_h)).clamp(24.0_f32.min(vp_h * 0.5), vp_h);
+                let travel = (vp_h - thumb_h).max(0.0);
+                let thumb_top = if max_y > 0.0 {
+                    (state.offset_y / max_y).clamp(0.0, 1.0) * travel
+                } else {
+                    0.0
+                };
+                ui.next_key = Some(track_key);
+                let track_style = Style::default()
+                    .width(8.0)
+                    .padding(Edges {
+                        left: 1.0,
+                        right: 1.0,
+                        top: thumb_top,
+                        bottom: 0.0,
+                    })
+                    .bg(t.track.with_alpha(90))
+                    .cursor(CursorIcon::Pointer);
+                let track_idx = ui.push_node(Kind::Container, "", track_style, 0.0, false);
+                debug_assert_eq!(ui.arena.get(track_idx).id, track_id);
+                ui.push_frame(track_idx);
+                let thumb_color = if *ui.capture == Some(track_id) {
+                    t.accent
+                } else {
+                    t.border_strong
+                };
+                ui.spacer(
+                    Style::default()
+                        .size(6.0, thumb_h)
+                        .radius(3.0)
+                        .bg(thumb_color),
+                );
+                ui.stack.pop();
+            }
+        });
     }
 
     /// Build `f` on the floating layer with its top-left corner at `pos`
@@ -171,8 +393,9 @@ impl<M> Ui<'_, M> {
     #[track_caller]
     pub fn floating(&mut self, pos: Point, style: Style, f: impl FnOnce(&mut Self)) -> NodeId {
         let (_, id) = self.resolve_id(Kind::Container, std::panic::Location::caller(), true);
+        let resolved = self.ext.theme.resolve(Kind::Container, style);
         let mut node = Node::new(id, Kind::Container);
-        node.style = self.ext.theme.resolve(Kind::Container, style);
+        node.style = self.styles.intern(resolved);
         let idx = self.arena.alloc(node);
         self.ext.floating.push((idx, pos));
         self.push_frame(idx);
@@ -199,7 +422,7 @@ impl<M> Ui<'_, M> {
         let parent = self.stack.last()?.arena_idx;
         self.arena
             .get(parent)
-            .last_child
+            .last_child()
             .map(|c| self.arena.get(c).id)
     }
 
@@ -239,7 +462,7 @@ impl<M> Ui<'_, M> {
     pub fn separator(&mut self) {
         let t = self.ext.theme;
         let parent = self.stack.last().expect("ui has a root").arena_idx;
-        let s = if self.arena.get(parent).style.direction == Direction::Row {
+        let s = if self.styles.get(self.arena.get(parent).style).direction == Direction::Row {
             Style::default().width(1.0)
         } else {
             Style::default().height(1.0)
@@ -412,7 +635,10 @@ impl<M> Ui<'_, M> {
         let trigger = self.activated(id) | self.key_activated(id);
         if trigger {
             open = !open;
-        } else if open && self.input.click_edge && !self.pointer_in(popup) {
+        } else if open
+            && (self.input.key == Some(KeyAction::Escape)
+                || (self.input.click_edge && !self.pointer_in(popup)))
+        {
             open = false;
         }
         self.set_mem(id, open as u64);
@@ -612,11 +838,16 @@ impl<M> Ui<'_, M> {
                 dragging = d.active;
             }
         }
-        let style = if dragging {
+        let mut style = if dragging {
             style.border(t.accent)
         } else {
             style
         };
+        style.cursor.get_or_insert(if dragging {
+            CursorIcon::Grabbing
+        } else {
+            CursorIcon::Grab
+        });
         self.container(style, f);
         if dragging {
             let d = self.ext.drag.expect("drag is set while dragging");
@@ -951,5 +1182,165 @@ mod tests {
         h.click_text("Apple");
         let after = h.find_access(AccessRole::Button, "Wi-Fi: off").unwrap().id;
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn escape_closes_combo_box_and_menu_button() {
+        let mut h = TestHarness::<KitApp>::new(Kit::default(), VP);
+        h.click_text("Apple");
+        assert!(h.texts().contains(&"Cherry".to_owned()));
+        h.press(KeyAction::Escape);
+        h.frame(&FrameInput::default());
+        assert!(!h.texts().contains(&"Cherry".to_owned()));
+
+        h.click_text("File");
+        assert!(h.texts().contains(&"Open".to_owned()));
+        h.press(KeyAction::Escape);
+        h.frame(&FrameInput::default());
+        assert!(!h.texts().contains(&"Open".to_owned()));
+    }
+
+    #[test]
+    fn clipped_text_field_cannot_steal_focus_with_a_click() {
+        struct Fields;
+        impl Program for Fields {
+            type Model = (String, String, ScrollAreaState);
+            type Msg = ();
+            fn update(_: &mut Self::Model, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view((first, hidden, scroll): &mut Self::Model, ui: &mut Ui<'_, ()>) {
+                ui.text_input(first, "Visible", Style::default().size(110.0, 22.0));
+                ui.scroll_area(scroll, Style::default().size(110.0, 24.0), |ui| {
+                    ui.spacer(Style::default().height(48.0));
+                    ui.text_input(hidden, "Hidden", Style::default().size(110.0, 22.0));
+                });
+            }
+        }
+
+        let mut h = TestHarness::<Fields>::new(Default::default(), Size::new(180.0, 140.0));
+        h.frame(&FrameInput::default());
+        let hidden = h.app.find_rect("Hidden").unwrap();
+        h.click_at(center(hidden));
+        h.frame(&FrameInput {
+            text: "a".into(),
+            ..Default::default()
+        });
+        assert_eq!((h.app.model.0.as_str(), h.app.model.1.as_str()), ("a", ""));
+    }
+
+    #[test]
+    fn short_scroll_area_keeps_horizontal_content_and_fits_its_thumb() {
+        struct ShortScroll;
+        impl Program for ShortScroll {
+            type Model = ScrollAreaState;
+            type Msg = ();
+            fn update(_: &mut ScrollAreaState, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view(state: &mut ScrollAreaState, ui: &mut Ui<'_, ()>) {
+                ui.scroll_area(state, Style::default().size(100.0, 16.0), |ui| {
+                    ui.label_styled("Wide", Style::default().size(220.0, 40.0));
+                });
+            }
+        }
+
+        let mut h =
+            TestHarness::<ShortScroll>::new(ScrollAreaState::default(), Size::new(180.0, 80.0));
+        h.frame(&FrameInput::default());
+        let before = h.app.find_rect("Wide").unwrap();
+        assert!(h.app.model.max_offset_x() > 100.0);
+        assert!(h.app.model.max_offset_y() > 0.0);
+        h.frame(&FrameInput {
+            mouse: Some(Point::new(15.0, 6.0)),
+            scroll_x: 40.0,
+            ..Default::default()
+        });
+        let after = h.app.find_rect("Wide").unwrap();
+        assert_eq!(h.app.model.offset_x, 40.0);
+        assert_eq!(after.x, before.x - 40.0);
+    }
+
+    #[test]
+    fn scroll_area_scrolls_clamps_clips_and_hit_tests_children() {
+        #[derive(Default)]
+        struct ScrollModel {
+            scroll: ScrollAreaState,
+            clicked: Vec<usize>,
+            below_clicks: u32,
+        }
+        struct ScrollApp;
+        impl Program for ScrollApp {
+            type Model = ScrollModel;
+            type Msg = ();
+            fn update(_: &mut ScrollModel, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view(m: &mut ScrollModel, ui: &mut Ui<'_, ()>) {
+                ui.scroll_area(&mut m.scroll, Style::default().size(200.0, 100.0), |ui| {
+                    for i in 0..20 {
+                        ui.key(i as u64);
+                        if ui
+                            .add(
+                                Button::new(format!("Item {i}"))
+                                    .style(Style::default().height(30.0)),
+                            )
+                            .clicked()
+                        {
+                            m.clicked.push(i);
+                        }
+                    }
+                });
+                if ui.button("Below") {
+                    m.below_clicks += 1;
+                }
+            }
+        }
+
+        let mut h = TestHarness::<ScrollApp>::new(ScrollModel::default(), Size::new(300.0, 220.0));
+        // Second frame populates viewport_size and content_size from prev_rect.
+        h.frame(&FrameInput::default());
+        assert!(h.app.model.scroll.viewport_size.h > 90.0);
+        assert!(h.app.model.scroll.content_size.h >= 600.0);
+        assert!(h
+            .app
+            .scene()
+            .iter()
+            .any(|i| matches!(i, DisplayItem::PushClip { .. })));
+
+        // Wheel scroll down by 120px over the scroll area.
+        h.frame(&FrameInput {
+            mouse: Some(Point::new(50.0, 50.0)),
+            scroll_y: 120.0,
+            ..Default::default()
+        });
+        h.frame(&FrameInput::default());
+        assert!((h.app.model.scroll.offset_y - 120.0).abs() < 1.0);
+
+        // Item 5 is now inside the viewport (5 * 30 - 120 = 30px from top).
+        let r5 = h.app.find_rect("Item 5").unwrap();
+        assert!(r5.y >= 0.0 && r5.y < 100.0);
+        h.click_at(center(r5));
+        h.frame(&FrameInput::default());
+        assert_eq!(h.app.model.clicked, vec![5]);
+
+        // Clicking "Below" (outside the scroll area) must not trigger clipped items.
+        assert!(h.click_text("Below"));
+        assert_eq!(h.app.model.below_clicks, 1);
+        assert_eq!(h.app.model.clicked, vec![5]);
+
+        // Extreme wheel scroll clamps at max_offset_y and 0.0.
+        h.frame(&FrameInput {
+            mouse: Some(Point::new(50.0, 50.0)),
+            scroll_y: 99_999.0,
+            ..Default::default()
+        });
+        assert!((h.app.model.scroll.offset_y - h.app.model.scroll.max_offset_y()).abs() < 0.5);
+        h.frame(&FrameInput {
+            mouse: Some(Point::new(50.0, 50.0)),
+            scroll_y: -99_999.0,
+            ..Default::default()
+        });
+        assert_eq!(h.app.model.scroll.offset_y, 0.0);
     }
 }

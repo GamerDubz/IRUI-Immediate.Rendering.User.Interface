@@ -38,6 +38,7 @@ pub fn event_to_frame(ev: &Event, cell_w: f32, cell_h: f32) -> Option<FrameInput
                 KeyCode::Delete => f.key = Some(KeyAction::Delete),
                 KeyCode::Tab => f.key = Some(KeyAction::Tab),
                 KeyCode::BackTab => f.key = Some(KeyAction::BackTab),
+                KeyCode::Esc => f.key = Some(KeyAction::Escape),
                 _ => return None,
             }
             Some(f)
@@ -67,7 +68,7 @@ pub fn event_to_frame(ev: &Event, cell_w: f32, cell_h: f32) -> Option<FrameInput
 
 fn is_quit(ev: &Event) -> bool {
     matches!(ev, Event::Key(k) if k.kind != KeyEventKind::Release
-        && (k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))))
+        && k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
 }
 
 #[derive(Default)]
@@ -102,8 +103,7 @@ impl Drop for RawModeGuard {
     }
 }
 
-/// Run the Elm loop in the terminal until Esc or Ctrl-C (matching
-/// the windowed runner's Esc handling). Errors when stdin/stdout
+/// Run the Elm loop in the terminal until Ctrl-C. Errors when stdin/stdout
 /// is not a terminal (raw mode setup).
 pub fn run_tui<P: Program>(model: P::Model) -> Result<(), Box<dyn std::error::Error>> {
     crossterm::terminal::enable_raw_mode()?;
@@ -177,7 +177,9 @@ mod tests {
             assert_eq!(ev(&key(c)).unwrap().key, Some(act));
         }
         let ctrl_c = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
-        assert!(ev(&ctrl_c).is_none() && is_quit(&ctrl_c) && is_quit(&key(KeyCode::Esc)));
+        assert!(ev(&ctrl_c).is_none() && is_quit(&ctrl_c));
+        assert_eq!(ev(&key(KeyCode::Esc)).unwrap().key, Some(KeyAction::Escape));
+        assert!(!is_quit(&key(KeyCode::Esc)));
         for (c, act, txt) in [
             (KeyCode::Enter, KeyAction::Enter, "\n"),
             (KeyCode::Char(' '), KeyAction::Space, " "),

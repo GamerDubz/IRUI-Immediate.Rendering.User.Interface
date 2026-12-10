@@ -15,15 +15,89 @@ use core::hash::{BuildHasher, Hasher};
 
 pub use crate::geom::*;
 
-macro_rules! fwd {
-    ($($(#[$m:meta])* $vis:vis fn $name:ident(&$s:ident $(, $a:ident: $at:ty)*) -> $ret:ty => $body:expr;)*) => {
-        $($(#[$m])* $vis fn $name(&$s $(, $a: $at)*) -> $ret { $body })*
-    };
+/// Deduplicating table of [`Style`] values addressed by compact [`StyleId`]s.
+///
+/// Slot `0` ([`StyleId::DEFAULT`]) is always [`Style::default()`]. Every
+/// distinct style is hashed once on insertion so per-frame node hashing reads
+/// a precomputed `u64` in O(1) without touching the style fields.
+#[derive(Debug, Clone)]
+pub struct StyleTable {
+    styles: Vec<Style>,
+    hashes: Vec<u64>,
+    by_hash: FastMap<u64, u32>,
 }
-macro_rules! fwd_mut {
-    ($($(#[$m:meta])* $vis:vis fn $name:ident(&mut $s:ident $(, $a:ident: $at:ty)*) $(-> $ret:ty)? => $body:expr;)*) => {
-        $($(#[$m])* $vis fn $name(&mut $s $(, $a: $at)*) $(-> $ret)? { $body })*
-    };
+
+impl Default for StyleTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StyleTable {
+    /// Creates a table pre-populated with [`StyleId::DEFAULT`].
+    pub fn new() -> Self {
+        let def = Style::default();
+        let h = def.hash();
+        let mut by_hash = FastMap::default();
+        by_hash.insert(h, 0);
+        Self {
+            styles: alloc::vec![def],
+            hashes: alloc::vec![h],
+            by_hash,
+        }
+    }
+
+    /// Interns `style`, returning a compact [`StyleId`]. Equal styles reuse the
+    /// same handle.
+    #[inline]
+    pub fn intern(&mut self, style: Style) -> StyleId {
+        let h = style.hash();
+        if let Some(&idx) = self.by_hash.get(&h) {
+            if self.styles[idx as usize] == style {
+                return StyleId(idx);
+            }
+        }
+        let idx = self.styles.len() as u32;
+        self.styles.push(style);
+        self.hashes.push(h);
+        self.by_hash.entry(h).or_insert(idx);
+        StyleId(idx)
+    }
+
+    /// Resolves `id` to its [`Style`]. Falls back to [`StyleId::DEFAULT`] if out of bounds.
+    #[inline(always)]
+    pub fn get(&self, id: StyleId) -> &Style {
+        self.styles.get(id.0 as usize).unwrap_or(&self.styles[0])
+    }
+
+    /// Returns the precomputed [`Style::hash`] for `id` in O(1).
+    #[inline(always)]
+    pub fn hash_of(&self, id: StyleId) -> u64 {
+        self.hashes
+            .get(id.0 as usize)
+            .copied()
+            .unwrap_or(self.hashes[0])
+    }
+
+    /// Number of unique styles currently interned (at least 1 for [`StyleId::DEFAULT`]).
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.styles.len()
+    }
+
+    /// Returns `true` only if the table has no styles (never true after construction).
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty()
+    }
+
+    /// Resets the table back to just [`StyleId::DEFAULT`], keeping allocated capacity.
+    pub fn clear(&mut self) {
+        self.styles.truncate(1);
+        self.hashes.truncate(1);
+        self.by_hash.clear();
+        self.by_hash.insert(self.hashes[0], 0);
+    }
 }
 
 /// FxHash-style hasher: std SipHash is needlessly slow for our integer-keyed
@@ -105,33 +179,75 @@ impl<T> Default for Arena<T> {
     }
 }
 impl<T> Arena<T> {
-    fwd! {
-        /// A handle to slot `i` in the current generation, or `None` if out of range.
-        #[inline] pub fn handle(&self, i: usize) -> Option<GenHandle> => (i < self.slots.len()).then_some(GenHandle { idx: i as u32, gen: self.generation });
-        /// The value behind `h`, or `None` if the arena was reset since `h` was issued.
-        #[inline] pub fn get_gen(&self, h: GenHandle) -> Option<&T> => (h.gen == self.generation).then(|| self.slots.get(h.idx as usize)).flatten();
-        /// The value in slot `i`. Panics if out of range.
-        #[inline(always)] pub fn get(&self, i: usize) -> &T => &self.slots[i];
-        /// Every live value, by slot.
-        #[inline(always)] pub fn as_slice(&self) -> &[T] => &self.slots;
-        /// Number of live values.
-        #[inline] pub fn alive(&self) -> usize => self.slots.len();
-        /// Live values with their slot indices.
-        #[inline] pub fn iter_alive(&self) -> impl Iterator<Item = (usize, &T)> => self.slots.iter().enumerate();
-        /// Slots the arena can hold before reallocating.
-        #[inline] pub fn capacity(&self) -> usize => self.slots.capacity();
+    /// A handle to slot `i` in the current generation, or `None` if out of range.
+    #[inline]
+    pub fn handle(&self, i: usize) -> Option<GenHandle> {
+        (i < self.slots.len()).then_some(GenHandle {
+            idx: i as u32,
+            gen: self.generation,
+        })
     }
-    fwd_mut! {
-        /// Stores `v` and returns its slot index.
-        #[inline] pub fn alloc(&mut self, v: T) -> usize => { let i = self.slots.len(); self.slots.push(v); i };
-        /// Mutable access through a handle; `None` if the handle is stale.
-        #[inline] pub fn get_gen_mut(&mut self, h: GenHandle) -> Option<&mut T> => (h.gen == self.generation).then(|| self.slots.get_mut(h.idx as usize)).flatten();
-        /// Mutable access to slot `i`. Panics if out of range.
-        #[inline(always)] pub fn get_mut(&mut self, i: usize) -> &mut T => &mut self.slots[i];
-        /// Every live value, mutably.
-        #[inline(always)] pub fn as_mut_slice(&mut self) -> &mut [T] => &mut self.slots;
-        /// Drops every value and starts a new generation, keeping the capacity. Old handles stop resolving.
-        #[inline] pub fn reset(&mut self) => { self.slots.clear(); self.generation = self.generation.wrapping_add(1); };
+    /// The value behind `h`, or `None` if the arena was reset since `h` was issued.
+    #[inline]
+    pub fn get_gen(&self, h: GenHandle) -> Option<&T> {
+        (h.gen == self.generation)
+            .then(|| self.slots.get(h.idx as usize))
+            .flatten()
+    }
+    /// The value in slot `i`. Panics if out of range.
+    #[inline(always)]
+    pub fn get(&self, i: usize) -> &T {
+        &self.slots[i]
+    }
+    /// Every live value, by slot.
+    #[inline(always)]
+    pub fn as_slice(&self) -> &[T] {
+        &self.slots
+    }
+    /// Number of live values.
+    #[inline]
+    pub fn alive(&self) -> usize {
+        self.slots.len()
+    }
+    /// Live values with their slot indices.
+    #[inline]
+    pub fn iter_alive(&self) -> impl Iterator<Item = (usize, &T)> {
+        self.slots.iter().enumerate()
+    }
+    /// Slots the arena can hold before reallocating.
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.slots.capacity()
+    }
+    /// Stores `v` and returns its slot index.
+    #[inline]
+    pub fn alloc(&mut self, v: T) -> usize {
+        let i = self.slots.len();
+        self.slots.push(v);
+        i
+    }
+    /// Mutable access through a handle; `None` if the handle is stale.
+    #[inline]
+    pub fn get_gen_mut(&mut self, h: GenHandle) -> Option<&mut T> {
+        (h.gen == self.generation)
+            .then(|| self.slots.get_mut(h.idx as usize))
+            .flatten()
+    }
+    /// Mutable access to slot `i`. Panics if out of range.
+    #[inline(always)]
+    pub fn get_mut(&mut self, i: usize) -> &mut T {
+        &mut self.slots[i]
+    }
+    /// Every live value, mutably.
+    #[inline(always)]
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.slots
+    }
+    /// Drops every value and starts a new generation, keeping the capacity. Old handles stop resolving.
+    #[inline]
+    pub fn reset(&mut self) {
+        self.slots.clear();
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -294,20 +410,34 @@ impl Interner {
         self.last_seq = id;
         InternId(id)
     }
-    fwd! {
-        /// The string for `id`. Panics if `id` came from another interner.
-        #[inline(always)] pub fn resolve(&self, id: InternId) -> &str => { let e = self.entries[id.0 as usize]; &self.buf[e.start as usize..e.end as usize] };
-        /// The ID for `s` if it has been interned.
-        #[inline] pub fn find(&self, s: &str) -> Option<InternId> => {
-            if s.is_empty() && self.entries.first().is_some_and(|e| e.start == e.end) { return Some(InternId(0)); }
-            self.probe(s.as_bytes(), hash_str(s)).ok().map(InternId)
-        };
-        /// The ID `s` has, or would get if interned next.
-        #[inline] pub fn peek_id(&self, s: &str) -> InternId => self.find(s).unwrap_or(InternId(self.entries.len() as u32));
-        /// Number of interned strings.
-        #[inline] pub fn len(&self) -> usize => self.entries.len();
-        /// Whether nothing has been interned.
-        #[inline] pub fn is_empty(&self) -> bool => self.entries.is_empty();
+    /// The string for `id`. Panics if `id` came from another interner.
+    #[inline(always)]
+    pub fn resolve(&self, id: InternId) -> &str {
+        let e = self.entries[id.0 as usize];
+        &self.buf[e.start as usize..e.end as usize]
+    }
+    /// The ID for `s` if it has been interned.
+    #[inline]
+    pub fn find(&self, s: &str) -> Option<InternId> {
+        if s.is_empty() && self.entries.first().is_some_and(|e| e.start == e.end) {
+            return Some(InternId(0));
+        }
+        self.probe(s.as_bytes(), hash_str(s)).ok().map(InternId)
+    }
+    /// The ID `s` has, or would get if interned next.
+    #[inline]
+    pub fn peek_id(&self, s: &str) -> InternId {
+        self.find(s).unwrap_or(InternId(self.entries.len() as u32))
+    }
+    /// Number of interned strings.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    /// Whether nothing has been interned.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }
 
@@ -751,22 +881,35 @@ impl TextCache {
     pub(crate) fn active_system(&self) -> &dyn TextSystem {
         self.sys.as_deref().unwrap_or(&DefaultTextSystem)
     }
-    fwd! {
-        /// The installed text system, if any.
-        pub fn system(&self) -> Option<&dyn TextSystem> => self.sys.as_deref();
-        /// Width of `s` at size `fs`, measured directly (not cached).
-        #[inline] pub fn measure_any(&self, s: &str, fs: f32) -> f32 => self.active_system().measure(s, fs).w;
-        /// Number of cached entries.
-        pub fn len(&self) -> usize => (self.sizes.len() + self.fast_len).max(self.map.len());
-        /// Whether the cache is empty.
-        pub fn is_empty(&self) -> bool => self.sizes.is_empty() && self.fast_len == 0 && self.map.is_empty();
+    /// The installed text system, if any.
+    pub fn system(&self) -> Option<&dyn TextSystem> {
+        self.sys.as_deref()
     }
-    fwd_mut! {
-        /// Use a custom shaping backend for measurement (and glyph rasterization
-        /// where the backend provides it). Clears cached measurements.
-        pub fn set_system(&mut self, sys: Rc<dyn TextSystem>) => { self.sys = Some(sys); self.clear(); };
-        /// Drops every cached measurement.
-        pub fn clear(&mut self) => { self.map.clear(); self.sizes.clear(); self.fast_sizes.clear(); self.fast_len = 0; };
+    /// Width of `s` at size `fs`, measured directly (not cached).
+    #[inline]
+    pub fn measure_any(&self, s: &str, fs: f32) -> f32 {
+        self.active_system().measure(s, fs).w
+    }
+    /// Number of cached entries.
+    pub fn len(&self) -> usize {
+        (self.sizes.len() + self.fast_len).max(self.map.len())
+    }
+    /// Whether the cache is empty.
+    pub fn is_empty(&self) -> bool {
+        self.sizes.is_empty() && self.fast_len == 0 && self.map.is_empty()
+    }
+    /// Use a custom shaping backend for measurement (and glyph rasterization
+    /// where the backend provides it). Clears cached measurements.
+    pub fn set_system(&mut self, sys: Rc<dyn TextSystem>) {
+        self.sys = Some(sys);
+        self.clear();
+    }
+    /// Drops every cached measurement.
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.sizes.clear();
+        self.fast_sizes.clear();
+        self.fast_len = 0;
     }
     #[inline]
     fn cached(
@@ -903,6 +1046,90 @@ pub enum KeyAction {
     Up,
     /// Cursor down a line (multi-line fields, lists).
     Down,
+    /// Escape key (dismisses popups, menus, dialogs, or command palettes).
+    Escape,
+}
+
+/// Full keyboard modifier flags for application shortcuts (`Ctrl+S`, `Cmd+K`, etc.).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct KeyModifiers {
+    /// Control key held.
+    pub ctrl: bool,
+    /// Alt / Option key held.
+    pub alt: bool,
+    /// Shift key held.
+    pub shift: bool,
+    /// Super / Command / Windows key held.
+    pub meta: bool,
+}
+
+impl KeyModifiers {
+    /// No modifiers held.
+    pub const NONE: Self = Self {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+    };
+    /// Control key only.
+    pub const CTRL: Self = Self {
+        ctrl: true,
+        alt: false,
+        shift: false,
+        meta: false,
+    };
+    /// Alt / Option key only.
+    pub const ALT: Self = Self {
+        ctrl: false,
+        alt: true,
+        shift: false,
+        meta: false,
+    };
+    /// Shift key only.
+    pub const SHIFT: Self = Self {
+        ctrl: false,
+        alt: false,
+        shift: true,
+        meta: false,
+    };
+    /// Super / Command / Windows key only.
+    pub const META: Self = Self {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: true,
+    };
+    /// Primary platform shortcut modifier: Command on macOS, Control elsewhere.
+    pub const COMMAND: Self = if cfg!(target_os = "macos") {
+        Self::META
+    } else {
+        Self::CTRL
+    };
+
+    /// Returns a copy with `shift` set.
+    #[inline]
+    pub const fn with_shift(mut self) -> Self {
+        self.shift = true;
+        self
+    }
+
+    /// Returns a copy with `alt` set.
+    #[inline]
+    pub const fn with_alt(mut self) -> Self {
+        self.alt = true;
+        self
+    }
+
+    /// True when the platform primary shortcut modifier (Cmd on macOS, Ctrl
+    /// without AltGr elsewhere) is held.
+    #[inline]
+    pub const fn command(self) -> bool {
+        if cfg!(target_os = "macos") {
+            self.meta
+        } else {
+            self.ctrl && !self.alt
+        }
+    }
 }
 
 /// Cursor-based multi-line text buffer for editor widgets (a `String` with a
@@ -939,21 +1166,50 @@ impl TextEditor {
     pub fn line_count(&self) -> usize {
         self.text.matches('\n').count() + 1
     }
-    fwd_mut! {
-        /// Inserts `s` at the cursor and moves the cursor past it.
-        pub fn insert_str(&mut self, s: &str) => { self.clamp(); self.text.insert_str(self.cursor, s); self.cursor += s.len(); };
-        /// Deletes the character before the cursor.
-        pub fn backspace(&mut self) => { self.clamp(); let n = self.prev_len(); if n > 0 { self.cursor -= n; self.text.drain(self.cursor..self.cursor + n); } };
-        /// Deletes the character after the cursor.
-        pub fn delete(&mut self) => { self.clamp(); let n = self.next_len(); if n > 0 { self.text.drain(self.cursor..self.cursor + n); } };
-        /// Moves the cursor one character left.
-        pub fn move_left(&mut self) => { self.clamp(); self.cursor -= self.prev_len(); };
-        /// Moves the cursor one character right.
-        pub fn move_right(&mut self) => { self.clamp(); self.cursor += self.next_len(); };
-        /// Moves the cursor to the start of its line.
-        pub fn move_home(&mut self) => { self.clamp(); self.cursor = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1); };
-        /// Moves the cursor to the end of its line.
-        pub fn move_end(&mut self) => { self.clamp(); self.cursor = self.text[self.cursor..].find('\n').map_or(self.text.len(), |i| self.cursor + i); };
+    /// Inserts `s` at the cursor and moves the cursor past it.
+    pub fn insert_str(&mut self, s: &str) {
+        self.clamp();
+        self.text.insert_str(self.cursor, s);
+        self.cursor += s.len();
+    }
+    /// Deletes the character before the cursor.
+    pub fn backspace(&mut self) {
+        self.clamp();
+        let n = self.prev_len();
+        if n > 0 {
+            self.cursor -= n;
+            self.text.drain(self.cursor..self.cursor + n);
+        }
+    }
+    /// Deletes the character after the cursor.
+    pub fn delete(&mut self) {
+        self.clamp();
+        let n = self.next_len();
+        if n > 0 {
+            self.text.drain(self.cursor..self.cursor + n);
+        }
+    }
+    /// Moves the cursor one character left.
+    pub fn move_left(&mut self) {
+        self.clamp();
+        self.cursor -= self.prev_len();
+    }
+    /// Moves the cursor one character right.
+    pub fn move_right(&mut self) {
+        self.clamp();
+        self.cursor += self.next_len();
+    }
+    /// Moves the cursor to the start of its line.
+    pub fn move_home(&mut self) {
+        self.clamp();
+        self.cursor = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
+    }
+    /// Moves the cursor to the end of its line.
+    pub fn move_end(&mut self) {
+        self.clamp();
+        self.cursor = self.text[self.cursor..]
+            .find('\n')
+            .map_or(self.text.len(), |i| self.cursor + i);
     }
     /// Applies a navigation or delete key. Other keys are ignored.
     pub fn apply_key(&mut self, key: KeyAction) {

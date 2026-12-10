@@ -25,7 +25,7 @@ fn main() {
                     ui.add(Button::new("-").on_press(Msg::Dec));
                     ui.add(Button::new("+").on_press(Msg::Inc));
                 });
-                ui.label("softbuffer · no GPU · Esc closes");
+                ui.label("softbuffer · CPU rendering");
             });
         }
     }
