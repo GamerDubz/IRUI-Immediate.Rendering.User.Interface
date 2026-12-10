@@ -1,15 +1,15 @@
 //! # irui-layout — IRUI Layer 3, swappable solver plugins
 //!
 //! Text/layout engines behind the `irui-core` seams: cosmic-text shaping
-//! (`shaped-text`), parley measurement (`parley-text`), the ropey editor
-//! buffer (`rope`) and the taffy whole-tree solver (`taffy-layout`).
+//! (`shaped-text`), the ropey editor buffer (`rope`), grapheme cursoring
+//! (`grapheme`) and the taffy whole-tree solver (`taffy-layout`).
 //! The `irui` facade re-exports the optional plugins. The built-in flex/grid
 //! solver in `irui-core` is the dependency-free default.
 //!
 //! The one core-facing layout seam is [`arrange`]: front-ends
 //! call it once and never know which solver ran — taffy under
 //! `taffy-layout`, the built-in solver otherwise. Text goes through
-//! core's `TextSystem` trait; cosmic/parley above are its plugins
+//! core's `TextSystem` trait; cosmic-text above is its plugin
 //! (selected via `App::set_text_system`, default = core bitmap).
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
@@ -19,10 +19,6 @@ use irui_core::tree::{LayoutCache, Node, WidgetRegistry};
 
 #[cfg(feature = "grapheme")]
 pub mod grapheme;
-#[cfg(feature = "kasuari-layout")]
-pub mod kasuari_layout;
-#[cfg(feature = "parley-text")]
-pub mod parley_text;
 #[cfg(feature = "rope")]
 pub mod rope_editor;
 #[cfg(feature = "shaped-text")]
@@ -31,8 +27,7 @@ pub mod shaping;
 pub mod taffy_layout;
 
 /// Whether this build uses the built-in layout solver.
-pub const USES_BUILT_IN_LAYOUT: bool =
-    !cfg!(any(feature = "taffy-layout", feature = "kasuari-layout"));
+pub const USES_BUILT_IN_LAYOUT: bool = !cfg!(feature = "taffy-layout");
 
 /// Arrange the subtree at `idx` into absolute `rects`/`order` (DFS paint
 /// order). The single layout entry point for front-ends: taffy
@@ -56,11 +51,7 @@ pub fn arrange(
     taffy_layout::arrange_taffy(
         arena, interner, text, cache, idx, rect, rects, order, customs,
     );
-    #[cfg(all(feature = "kasuari-layout", not(feature = "taffy-layout")))]
-    kasuari_layout::arrange_kasuari(
-        arena, interner, text, cache, idx, rect, rects, order, customs,
-    );
-    #[cfg(not(any(feature = "taffy-layout", feature = "kasuari-layout")))]
+    #[cfg(not(feature = "taffy-layout"))]
     irui_core::tree::arrange_ex(
         arena, interner, text, cache, idx, rect, rects, order, customs,
     );

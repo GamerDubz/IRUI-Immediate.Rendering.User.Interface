@@ -8,7 +8,7 @@
 //!
 //! The resulting batched scene is backend-neutral: the built-in CPU
 //! rasterizer, the wgpu renderer (`window`), the terminal device and the
-//! optional Vello, vello_cpu and tiny-skia devices all draw the same items.
+//! optional `vello-cpu` and `tiny-skia` devices all draw the same items.
 //!
 //! State can flow three ways, freely mixed in one view:
 //!
@@ -65,9 +65,7 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("accesskit-winit", cfg!(feature = "accesskit-winit")),
     ("rope", cfg!(feature = "rope")),
     ("ui-events", cfg!(feature = "ui-events")),
-    ("parley-text", cfg!(feature = "parley-text")),
     ("vello-cpu", cfg!(feature = "vello-cpu")),
-    ("vello", cfg!(feature = "vello")),
     ("tiny-skia", cfg!(feature = "tiny-skia")),
     ("ui-events-winit", cfg!(feature = "ui-events-winit")),
     ("taffy-layout", cfg!(feature = "taffy-layout")),
@@ -108,12 +106,8 @@ pub mod svg;
 pub use irui_backend_cpu::tiny_skia_backend;
 #[cfg(feature = "vello-cpu")]
 pub use irui_backend_cpu::vello_backend;
-#[cfg(feature = "vello")]
-pub use irui_backend_gpu::vello_gpu_backend;
 #[cfg(feature = "ui-events")]
 pub use irui_frontends::input;
-#[cfg(feature = "parley-text")]
-pub use irui_layout::parley_text;
 #[cfg(feature = "rope")]
 pub use irui_layout::rope_editor;
 #[cfg(feature = "shaped-text")]
@@ -174,8 +168,6 @@ pub use gpu::{run_windowed, IruiWake, WgpuRenderer};
 pub use irui_backend_cpu::tiny_skia_backend::TinySkiaDevice;
 #[cfg(feature = "vello-cpu")]
 pub use irui_backend_cpu::vello_backend::VelloCpuDevice;
-#[cfg(feature = "vello")]
-pub use irui_backend_gpu::vello_gpu_backend::{vello_wgpu, VelloDevice};
 #[cfg(feature = "tui")]
 pub use irui_backend_tui::run_tui;
 pub use irui_backend_tui::TerminalDevice;
@@ -215,8 +207,6 @@ pub use irui_frontends::ui::{
     ScrollController, Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES, ROOT_ID,
 };
 pub use irui_frontends::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
-#[cfg(feature = "parley-text")]
-pub use irui_layout::parley_text::ParleyTextSystem;
 #[cfg(feature = "rope")]
 pub use irui_layout::rope_editor::RopeEditor;
 #[cfg(feature = "shaped-text")]

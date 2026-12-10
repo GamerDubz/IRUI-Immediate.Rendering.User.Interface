@@ -1,12 +1,11 @@
-//! Error type for the GPU backends.
+//! Error type for the GPU backend.
 
 use std::fmt;
 
 /// Why a GPU renderer could not be created or read back.
 ///
-/// Returned by [`WgpuRenderer`](crate::gpu::WgpuRenderer) and, with the
-/// `vello` feature, `VelloDevice`. The underlying wgpu or vello error is
-/// kept as the [`source`](std::error::Error::source) where there is one.
+/// Returned by [`WgpuRenderer`](crate::gpu::WgpuRenderer). The underlying wgpu
+/// error is kept as the [`source`](std::error::Error::source) where there is one.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum GpuError {
@@ -26,9 +25,6 @@ pub enum GpuError {
     ReadbackTimedOut,
     /// The readback callback was dropped before it reported a result.
     ReadbackCancelled,
-    /// Vello could not build its renderer.
-    #[cfg(feature = "vello")]
-    Vello(vello::Error),
 }
 
 impl fmt::Display for GpuError {
@@ -42,8 +38,6 @@ impl fmt::Display for GpuError {
             Self::BufferMap(e) => write!(f, "readback buffer map failed: {e}"),
             Self::ReadbackTimedOut => f.write_str("GPU readback timed out"),
             Self::ReadbackCancelled => f.write_str("GPU readback was cancelled"),
-            #[cfg(feature = "vello")]
-            Self::Vello(e) => write!(f, "vello renderer failed: {e}"),
         }
     }
 }
@@ -55,8 +49,6 @@ impl std::error::Error for GpuError {
             Self::RequestDevice(e) => Some(e.as_ref()),
             Self::CreateSurface(e) => Some(e),
             Self::BufferMap(e) => Some(e.as_ref()),
-            #[cfg(feature = "vello")]
-            Self::Vello(e) => Some(e),
             _ => None,
         }
     }

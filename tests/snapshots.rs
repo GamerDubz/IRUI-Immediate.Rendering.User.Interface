@@ -6,7 +6,7 @@
 
 use irui::kit::{show_toasts, tree_view, CommandPalette, Toasts, TreeEvent, TreeState};
 use irui::snapshot::SnapshotExt;
-#[cfg(not(any(feature = "taffy-layout", feature = "kasuari-layout")))]
+#[cfg(not(feature = "taffy-layout"))]
 use irui::snapshot::Tolerance;
 use irui::*;
 
@@ -105,7 +105,7 @@ fn palette_snapshot() {
 
 // Layout, pixels and the visible (unculled) texts depend on the layout
 // solver; these files record the default flex solver.
-#[cfg(not(any(feature = "taffy-layout", feature = "kasuari-layout")))]
+#[cfg(not(feature = "taffy-layout"))]
 #[test]
 fn explorer_layout_text_and_pixel_snapshots() {
     let h = explorer();

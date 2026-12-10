@@ -145,7 +145,7 @@ jobs:
       - name: Remove the patch section
         run: python3 -c "import pathlib; p = pathlib.Path('Cargo.toml'); s = p.read_text(); p.write_text(s[:s.index('[patch.crates-io]')])"
       - run: cargo +stable test --workspace --all-features --exclude irui-backend-os --exclude irui-backend-gpu
-      # GPU tests skip themselves without an adapter, except the vello one.
+      # GPU tests skip themselves without an adapter.
       - run: cargo +stable test -p irui-backend-gpu --features renderer,shaped-text
 
   appkit-runtime:
