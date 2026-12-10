@@ -210,13 +210,19 @@ impl<M> Ui<'_, M> {
     }
 }
 
+pub(crate) enum ButtonFocus {
+    None,
+    Passive,
+    Active,
+}
+
 /// A clickable button. egui: `Button::new("Save")`; Iced: [`button`]`("Save")`.
 #[must_use = "add the button with `ui.add(..)`"]
 pub struct Button<'a, M> {
     text: Cow<'a, str>,
     style: Style,
     enabled: bool,
-    focusable: bool,
+    focus: ButtonFocus,
     on_press: Option<M>,
 }
 
@@ -229,7 +235,7 @@ impl<'a, M> Button<'a, M> {
             text: text.into(),
             style: Style::default(),
             enabled: true,
-            focusable: true,
+            focus: ButtonFocus::Passive,
             on_press: None,
         }
     }
@@ -256,11 +262,15 @@ impl<'a, M> Button<'a, M> {
         self
     }
 
-    /// Lets the button take keyboard focus (Tab) and activate with Enter or
-    /// Space. On by default for [`Button`]; buttons register passively so
-    /// they do not steal initial focus from text inputs on launch.
+    /// Explicitly opts into pointer and keyboard focus, or disables focus.
+    /// The default button participates in Tab navigation and preserves the
+    /// current keyboard focus when clicked.
     pub fn focusable(mut self, focusable: bool) -> Self {
-        self.focusable = focusable;
+        self.focus = if focusable {
+            ButtonFocus::Active
+        } else {
+            ButtonFocus::None
+        };
         self
     }
 
@@ -274,8 +284,7 @@ impl<'a, M> Button<'a, M> {
 impl<M> Widget<M> for Button<'_, M> {
     #[track_caller]
     fn ui(self, ui: &mut Ui<'_, M>) -> Response {
-        let keyboard = self.focusable || !self.enabled;
-        let clicked = ui.button_impl(&self.text, self.enabled, keyboard, self.style);
+        let clicked = ui.button_impl(&self.text, self.enabled, self.focus, self.style);
         if clicked {
             if let Some(msg) = self.on_press {
                 ui.pending.push(msg);

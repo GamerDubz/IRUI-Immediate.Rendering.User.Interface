@@ -4,6 +4,7 @@
 //! scene -> batched GPU calls + CPU rasterizer.
 
 use crate::effect::{Runtime, Subscription, Task};
+use crate::widget::ButtonFocus;
 use irui_core::anim::Spring;
 use irui_core::core::*;
 use irui_core::executor::{Executor, TaskId};
@@ -1044,7 +1045,7 @@ impl<'a, M> Ui<'a, M> {
     /// builder: `ui.add(Button::new("Save").style(s).enabled(ok).on_press(Msg::Save))`.
     #[track_caller]
     pub fn button(&mut self, text: &str) -> bool {
-        self.button_impl(text, true, false, Style::default())
+        self.button_impl(text, true, ButtonFocus::None, Style::default())
     }
     /// A styled button. Returns `true` on the frame it is clicked.
     #[deprecated(
@@ -1054,7 +1055,7 @@ impl<'a, M> Ui<'a, M> {
     #[track_caller]
     #[inline]
     pub fn button_styled(&mut self, text: &str, s: Style) -> bool {
-        self.button_impl(text, true, false, s)
+        self.button_impl(text, true, ButtonFocus::None, s)
     }
     /// A button that can be disabled and takes keyboard focus. Returns `true` when activated while enabled.
     #[deprecated(
@@ -1063,7 +1064,7 @@ impl<'a, M> Ui<'a, M> {
     )]
     #[track_caller]
     pub fn button_enabled(&mut self, text: &str, en: bool) -> bool {
-        self.button_impl(text, en, true, Style::default())
+        self.button_impl(text, en, ButtonFocus::Active, Style::default())
     }
     /// A styled button that can be disabled and takes keyboard focus.
     #[deprecated(
@@ -1072,7 +1073,7 @@ impl<'a, M> Ui<'a, M> {
     )]
     #[track_caller]
     pub fn button_enabled_styled(&mut self, text: &str, en: bool, s: Style) -> bool {
-        self.button_impl(text, en, true, s)
+        self.button_impl(text, en, ButtonFocus::Active, s)
     }
     /// A button that queues `msg` when clicked. Also returns whether it was clicked.
     #[deprecated(
@@ -1097,7 +1098,7 @@ impl<'a, M> Ui<'a, M> {
     where
         M: Clone,
     {
-        let hit = self.button_impl(text, true, false, s);
+        let hit = self.button_impl(text, true, ButtonFocus::None, s);
         if hit {
             self.pending.push(msg);
         }
@@ -1921,7 +1922,7 @@ impl<'a, M> Ui<'a, M> {
         &mut self,
         text: &str,
         enabled: bool,
-        keyboard: bool,
+        focus: ButtonFocus,
         mut s: Style,
     ) -> bool {
         if s.padding == Edges::ZERO {
@@ -1939,13 +1940,23 @@ impl<'a, M> Ui<'a, M> {
         let idx = self.push_node(Kind::Button, text, s, 0.0, false);
         let n = self.arena.get_mut(idx);
         n.set_disabled(!enabled);
-        n.set_keyboard_button(enabled && keyboard);
+        n.set_keyboard_button(enabled && !matches!(focus, ButtonFocus::None));
         let id = n.id;
         if !enabled {
             return false;
         }
-        let key_hit = keyboard && self.key_activated(id);
-        if keyboard && *self.focus == Some(id) {
+        let key_hit = match focus {
+            ButtonFocus::None => false,
+            ButtonFocus::Passive => self.key_activated(id),
+            ButtonFocus::Active => {
+                let target = self.focus_target == Some(id);
+                let focused = self.focus_register(id);
+                target
+                    && focused
+                    && matches!(self.input.key, Some(KeyAction::Enter | KeyAction::Space))
+            }
+        };
+        if !matches!(focus, ButtonFocus::None) && *self.focus == Some(id) {
             self.focused_button = Some(idx);
         }
         self.activated(id) || key_hit
@@ -5217,6 +5228,34 @@ mod tests {
         assert_eq!(app.renderer.fb.len(), 320 * 9000);
         app.frame(&FrameInput::default());
         assert!(app.renderer.pixels_written > 0);
+    }
+
+    #[test]
+    fn default_and_explicit_button_focus_handle_clicks_differently() {
+        use crate::widget::Button;
+        struct Buttons(String);
+        impl ImmediateApp for Buttons {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.text_input(&mut self.0, "Name", Style::default());
+                ui.add(Button::new("Passive"));
+                ui.add(Button::new("Explicit").focusable(true));
+            }
+        }
+
+        let mut h =
+            TestHarness::<Immediate<Buttons>>::new(Buttons(String::new()), Size::new(180.0, 160.0));
+        assert!(h.click_text("Passive"));
+        assert!(
+            h.find_access(AccessRole::TextInput, "Name")
+                .unwrap()
+                .focused
+        );
+        assert!(h.click_text("Explicit"));
+        assert!(
+            h.find_access(AccessRole::Button, "Explicit")
+                .unwrap()
+                .focused
+        );
     }
 
     #[test]
