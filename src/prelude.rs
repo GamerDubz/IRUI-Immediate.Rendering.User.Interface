@@ -14,11 +14,12 @@
 
 pub use crate::anim::{Easing, Spring};
 pub use crate::core::{
-    Align, Color, Direction, Edges, Justify, KeyAction, NodeId, Point, Rect, Signal, Size, Style,
-    TextEditor,
+    Align, Color, Direction, Edges, Justify, KeyAction, NodeId, Point, Rect, Shadow, Signal, Size,
+    Style, TextEditor,
 };
 pub use crate::effect::{AbortHandle, Subscription, Task};
 pub use crate::extend::{Immediate, ImmediateApp, NoMsg};
+pub use crate::render::ImageData;
 pub use crate::text_doc::Lines;
 pub use crate::text_edit::EditCommand;
 pub use crate::theme::{Theme, ThemeMode};

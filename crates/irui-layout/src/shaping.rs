@@ -7,10 +7,20 @@
 //! `FontSystem::new()` scans system fonts (up to ~1s) — create once, share.
 
 use cosmic_text::{Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache, Wrap};
-use irui_core::core::{FastMap, GlyphImage, GlyphRef, OutlineCmd, Size, TextSystem};
+use irui_core::core::{fnv1a, FastMap, GlyphImage, GlyphRef, OutlineCmd, Size, TextSystem};
 use std::sync::Mutex;
 
 const MAX_RASTER_KEYS: usize = 4096;
+const MAX_SHAPED_RUNS: usize = 2048;
+
+#[derive(Clone, Copy)]
+struct ShapedGlyphSlot {
+    x: f32,
+    y: f32,
+    key: CacheKey,
+    key_u64: u64,
+    ch: char,
+}
 
 #[derive(Clone)]
 struct CachedAsciiGlyph {
@@ -27,6 +37,7 @@ struct Inner {
     cache: SwashCache,
     scratch_buf: Buffer,
     glyph_keys: FastMap<(char, u32), Option<(CacheKey, f32)>>,
+    run_cache: FastMap<(u64, u32), (String, Vec<ShapedGlyphSlot>)>,
     scratch_alpha: Vec<u8>,
     ascii_caches: Vec<(u32, Vec<Option<Option<CachedAsciiGlyph>>>)>,
 }
@@ -47,6 +58,7 @@ impl CosmicTextSystem {
                 cache: SwashCache::new(),
                 scratch_buf,
                 glyph_keys: FastMap::default(),
+                run_cache: FastMap::default(),
                 scratch_alpha: Vec::new(),
                 ascii_caches: Vec::new(),
             }),
@@ -136,6 +148,109 @@ impl Default for CosmicTextSystem {
 impl TextSystem for CosmicTextSystem {
     fn stable_glyphs(&self) -> bool {
         true
+    }
+
+    fn has_shaped_runs(&self) -> bool {
+        true
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn for_each_shaped_glyph(
+        &self,
+        text: &str,
+        px: f32,
+        f: &mut dyn FnMut(f32, f32, u64, Option<GlyphRef<'_>>, char),
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let mut inner = self.lock();
+        let px_bits = px.to_bits();
+        let run_key = (fnv1a(0xcbf2_9ce4_8422_2325, text.as_bytes()), px_bits);
+        let hit = inner
+            .run_cache
+            .get(&run_key)
+            .is_some_and(|(cached_text, _)| cached_text == text);
+        if !hit {
+            Self::shape_into_scratch(&mut inner, text, px, Wrap::None, 1_000_000.0);
+            let mut slots = Vec::new();
+            for run in inner.scratch_buf.layout_runs() {
+                for g in run.glyphs {
+                    let phys = g.physical((0.0, 0.0), 1.0);
+                    let key = phys.cache_key;
+                    use std::hash::{Hash, Hasher};
+                    let mut fh = irui_core::core::FastHasher::default();
+                    key.hash(&mut fh);
+                    let key_u64 = fh.finish();
+                    let ch = text
+                        .get(g.start..g.end)
+                        .and_then(|s| s.chars().next())
+                        .unwrap_or(' ');
+                    slots.push(ShapedGlyphSlot {
+                        x: phys.x as f32,
+                        y: phys.y as f32,
+                        key,
+                        key_u64,
+                        ch,
+                    });
+                }
+            }
+            if inner.run_cache.len() >= MAX_SHAPED_RUNS {
+                inner.run_cache.clear();
+            }
+            inner.run_cache.insert(run_key, (text.to_owned(), slots));
+        }
+        let Inner {
+            fs,
+            cache,
+            scratch_alpha,
+            run_cache,
+            ..
+        } = &mut *inner;
+        let slots = &run_cache[&run_key].1;
+        for slot in slots {
+            if cache.image_cache.len() >= MAX_RASTER_KEYS
+                && !cache.image_cache.contains_key(&slot.key)
+            {
+                cache.image_cache.clear();
+            }
+            let Some(img) = cache.get_image(fs, slot.key).as_ref() else {
+                f(slot.x, slot.y, slot.key_u64, None, slot.ch);
+                continue;
+            };
+            let (w, h) = (img.placement.width, img.placement.height);
+            let n = (w * h) as usize;
+            let alpha: &[u8] = if img.data.len() == n {
+                &img.data
+            } else if img.data.len() == n * 4 {
+                scratch_alpha.clear();
+                scratch_alpha.extend(
+                    img.data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| p[0].max(p[1]).max(p[2])),
+                );
+                scratch_alpha.as_slice()
+            } else {
+                f(slot.x, slot.y, slot.key_u64, None, slot.ch);
+                continue;
+            };
+            f(
+                slot.x,
+                slot.y,
+                slot.key_u64,
+                Some(GlyphRef {
+                    width: w,
+                    height: h,
+                    left: img.placement.left,
+                    top: img.placement.top,
+                    advance: 0.0,
+                    alpha,
+                }),
+                slot.ch,
+            );
+        }
     }
 
     fn for_each_glyph(&self, text: &str, px: f32, f: &mut dyn FnMut(char, Option<GlyphRef<'_>>)) {

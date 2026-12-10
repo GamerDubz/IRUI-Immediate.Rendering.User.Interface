@@ -98,6 +98,25 @@ impl TinySkiaDevice {
                         fill(pm, x - ox, y - oy, w, h, t.color)
                     })
                 }
+                DisplayItem::Border { rect, color, .. } => {
+                    if !rect.intersect(clip).is_empty() {
+                        for br in border_rects(*rect) {
+                            fill(pm, br.x - ox, br.y - oy, br.w, br.h, *color);
+                        }
+                    }
+                }
+                DisplayItem::Line { a, b, width, color } => {
+                    let x = a.x.min(b.x);
+                    let y = a.y.min(b.y);
+                    let w = (a.x - b.x).abs().max(*width);
+                    let h = (a.y - b.y).abs().max(*width);
+                    if !Rect::new(x, y, w, h).intersect(clip).is_empty() {
+                        fill(pm, x - ox, y - oy, w, h, *color);
+                    }
+                }
+                DisplayItem::Shadow { .. }
+                | DisplayItem::PushClip { .. }
+                | DisplayItem::PopClip => {}
             }
         }
     }

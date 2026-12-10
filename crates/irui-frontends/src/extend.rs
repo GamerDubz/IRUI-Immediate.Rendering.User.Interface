@@ -99,7 +99,7 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
     }
     let mut root = accesskit::Node::default();
     root.set_role(accesskit::Role::Window);
-    root.set_label("IRUI".to_owned());
+    root.set_label(app.title().to_owned());
     root.set_bounds(accesskit::Rect {
         x0: 0.0,
         y0: 0.0,

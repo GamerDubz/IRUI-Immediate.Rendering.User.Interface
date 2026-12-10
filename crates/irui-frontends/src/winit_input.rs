@@ -597,6 +597,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                 self.model.take().expect("model set once"),
                 logical_size(phys.width, phys.height, scale),
             );
+            app.set_title(self.title.clone());
             app.set_scale_factor(scale as f32);
             if let Some(p) = self.proxy.clone() {
                 // Effects finishing on other threads wake the loop to run a frame.

@@ -68,7 +68,16 @@ impl GpuDevice for VelloCpuDevice {
                 DisplayItem::Image { rect, path, .. } => {
                     Self::fill(&mut ctx, image_tint(inr.resolve(*path)), *rect)
                 }
-                DisplayItem::Text(_) => {}
+                DisplayItem::Border { rect, color, .. } => {
+                    for br in border_rects(*rect) {
+                        Self::fill(&mut ctx, *color, br);
+                    }
+                }
+                DisplayItem::Text(_)
+                | DisplayItem::Shadow { .. }
+                | DisplayItem::Line { .. }
+                | DisplayItem::PushClip { .. }
+                | DisplayItem::PopClip => {}
             }
         }
         ctx.flush();

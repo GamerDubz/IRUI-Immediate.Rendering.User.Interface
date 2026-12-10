@@ -77,6 +77,7 @@ fn card(ui: &mut Ui<'_, ()>, title: &str, f: impl FnOnce(&mut Ui<'_, ()>)) {
         .bg(t.surface)
         .border(t.border)
         .radius(t.radius_lg)
+        .shadow(Shadow::soft())
         .padding_all(t.space_lg - 4.0)
         .gap(t.space_md);
     ui.column(s, |ui| {
@@ -97,7 +98,7 @@ fn pill(ui: &mut Ui<'_, ()>, status: &str) {
         .border(color)
         .radius(9.0)
         .padding(Edges::symmetric(8.0, 2.0));
-    ui.row(Style::default().width(72.0), |ui| {
+    ui.row(Style::default().width(82.0), |ui| {
         ui.row(box_style, |ui| {
             ui.label_styled(status, Style::default().fg(color).font_size(t.font_size_sm));
         });
@@ -261,14 +262,10 @@ impl Program for Demo {
     }
 }
 
-#[cfg(feature = "window")]
-fn main() {
-    run_windowed::<Demo>(Gallery::default(), "IRUI widgets", SIZE).expect("open widget gallery");
-}
-
-#[cfg(not(feature = "window"))]
-fn main() -> std::io::Result<()> {
+fn screenshots() -> std::io::Result<()> {
     std::fs::create_dir_all("target")?;
+    #[cfg(feature = "shaped-text")]
+    let text_sys = std::rc::Rc::new(CosmicTextSystem::new());
     for light in [false, true] {
         let mut app = App::<Demo>::new(
             Gallery {
@@ -277,6 +274,9 @@ fn main() -> std::io::Result<()> {
             },
             SIZE,
         );
+        #[cfg(feature = "shaped-text")]
+        app.set_text_system(text_sys.clone());
+        app.set_scale_factor(2.0);
         app.frame(&FrameInput::default());
         app.frame(&FrameInput::default());
         let path = format!(
@@ -286,6 +286,22 @@ fn main() -> std::io::Result<()> {
         app.write_ppm(&path)?;
         println!("Wrote {path}");
     }
+    Ok(())
+}
+
+#[cfg(feature = "window")]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().skip(1).any(|a| a == "--screenshots") {
+        screenshots()?;
+        return Ok(());
+    }
+    run_windowed::<Demo>(Gallery::default(), "IRUI widgets", SIZE)?;
+    Ok(())
+}
+
+#[cfg(not(feature = "window"))]
+fn main() -> std::io::Result<()> {
+    screenshots()?;
     println!("Add --features window to interact.");
     Ok(())
 }

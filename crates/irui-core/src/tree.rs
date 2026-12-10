@@ -1488,6 +1488,13 @@ pub fn build_scene_flat<F>(
                 };
                 sc.emit_node(node, rect);
             }
+            let pushed_clip = node.style.clip && node.first_child.is_some();
+            if pushed_clip {
+                self.items.push(DisplayItem::PushClip {
+                    rect,
+                    radius: node.style.radius,
+                });
+            }
             let mut cur = node.first_child;
             while let Some(c) = cur {
                 cur = self.arena.get(c).next_sibling;
@@ -1515,6 +1522,9 @@ pub fn build_scene_flat<F>(
                 } else {
                     self.walk(c);
                 }
+            }
+            if pushed_clip {
+                self.items.push(DisplayItem::PopClip);
             }
         }
     }
@@ -1954,8 +1964,18 @@ impl SceneCtx<'_> {
         if vis {
             self.emit_node(node, rect);
         }
+        let pushed_clip = node.style.clip && node.first_child.is_some();
+        if pushed_clip {
+            self.items.push(DisplayItem::PushClip {
+                rect,
+                radius: node.style.radius,
+            });
+        }
         for c in child_iter(self.arena, idx) {
             self.walk(c);
+        }
+        if pushed_clip {
+            self.items.push(DisplayItem::PopClip);
         }
     }
 
@@ -2049,12 +2069,48 @@ impl SceneCtx<'_> {
         }
     }
 
+    fn emit_shadow(&mut self, rect: Rect, st: &Style) {
+        if let Some(sh) = st.shadow {
+            let sr = Rect::new(
+                rect.x + sh.offset.x - sh.spread,
+                rect.y + sh.offset.y - sh.spread,
+                (rect.w + 2.0 * sh.spread).max(0.0),
+                (rect.h + 2.0 * sh.spread).max(0.0),
+            );
+            self.items.push(DisplayItem::Shadow {
+                rect: sr,
+                radius: (st.radius + sh.spread).max(0.0),
+                blur: sh.blur,
+                color: sh.color,
+            });
+        }
+    }
+
     fn emit_node(&mut self, node: &Node, rect: Rect) {
         let (st, r, hex) = (&node.style, Rect::new, Color::from_hex);
         match node.kind {
             Kind::Container => {
+                self.emit_shadow(rect, st);
                 if let Some(bg) = st.bg {
-                    self.push_rect(rect, bg, st.radius, st.border);
+                    let inline_border = (st.border_width == 1.0).then_some(st.border).flatten();
+                    self.push_rect(rect, bg, st.radius, inline_border);
+                    if st.border_width != 1.0 {
+                        if let Some(bc) = st.border {
+                            self.items.push(DisplayItem::Border {
+                                rect,
+                                color: bc,
+                                radius: st.radius,
+                                width: st.border_width,
+                            });
+                        }
+                    }
+                } else if let Some(bc) = st.border {
+                    self.items.push(DisplayItem::Border {
+                        rect,
+                        color: bc,
+                        radius: st.radius,
+                        width: st.border_width.max(1.0),
+                    });
                 }
             }
             Kind::Label => {
@@ -2115,11 +2171,29 @@ impl SceneCtx<'_> {
                 }
             }
             Kind::Button => {
+                self.emit_shadow(rect, st);
                 let mut bg = st.bg.unwrap_or(hex(0x2e8bff));
                 if !node.disabled && self.hover.is_some_and(|p| rect.contains(p)) {
-                    bg = bg.lerp(Color::WHITE, 0.18);
+                    let luma = (bg.r as u32 * 299 + bg.g as u32 * 587 + bg.b as u32 * 114) / 1000;
+                    bg = if luma > 165 {
+                        bg.lerp(Color::BLACK, 0.10)
+                    } else {
+                        bg.lerp(Color::WHITE, 0.16)
+                    };
                 }
-                self.push_rect(rect, bg, st.radius.max(6.0), st.border);
+                let rad = st.radius.max(6.0);
+                let inline_border = (st.border_width == 1.0).then_some(st.border).flatten();
+                self.push_rect(rect, bg, rad, inline_border);
+                if st.border_width != 1.0 {
+                    if let Some(bc) = st.border {
+                        self.items.push(DisplayItem::Border {
+                            rect,
+                            color: bc,
+                            radius: rad,
+                            width: st.border_width,
+                        });
+                    }
+                }
                 let ts = self
                     .text
                     .measure_size(self.interner, node.text, st.font_size);
@@ -2131,36 +2205,69 @@ impl SceneCtx<'_> {
                 );
             }
             Kind::TextInput => {
+                self.emit_shadow(rect, st);
                 let border = if node.caret.is_some() {
                     hex(0x2e8bff)
                 } else {
                     st.border.unwrap_or(hex(0x55555f))
                 };
-                self.push_rect(
-                    rect,
-                    st.bg.unwrap_or(hex(0x1b1b22)),
-                    st.radius.max(4.0),
-                    Some(border),
-                );
+                let rad = st.radius.max(4.0);
+                let bw = if node.caret.is_some() {
+                    st.border_width.max(1.5)
+                } else {
+                    st.border_width
+                };
+                if bw == 1.0 {
+                    self.push_rect(rect, st.bg.unwrap_or(hex(0x1b1b22)), rad, Some(border));
+                } else {
+                    self.push_rect(rect, st.bg.unwrap_or(hex(0x1b1b22)), rad, None);
+                    self.items.push(DisplayItem::Border {
+                        rect,
+                        color: border,
+                        radius: rad,
+                        width: bw,
+                    });
+                }
                 self.emit_field_text(node, rect);
             }
             Kind::Checkbox => {
                 let b = r(rect.x, rect.y + (rect.h - 18.0) / 2.0, 18.0, 18.0);
-                let fill = if node.checked {
-                    st.fg
-                } else {
-                    st.bg.unwrap_or(hex(0x2a2a33))
-                };
-                // `radius` >= 9 turns the 18px box into a circle (radio).
+                let accent = st.border.unwrap_or(st.fg);
                 let round = st.radius >= 9.0;
-                self.push_rect(b, fill, st.radius.max(4.0), Some(st.fg));
+                let rad = st.radius.max(4.0);
                 if node.checked {
-                    self.push_rect(
-                        r(b.x + 5.0, b.y + 5.0, 8.0, 8.0),
-                        st.bg.unwrap_or(hex(0x111116)),
-                        if round { 4.0 } else { 2.0 },
-                        None,
-                    );
+                    self.push_rect(b, accent, rad, None);
+                    let mark =
+                        if (accent.r as u32 * 299 + accent.g as u32 * 587 + accent.b as u32 * 114)
+                            / 1000
+                            > 165
+                        {
+                            hex(0x111116)
+                        } else {
+                            Color::WHITE
+                        };
+                    if round {
+                        self.push_rect(r(b.x + 5.0, b.y + 5.0, 8.0, 8.0), mark, 4.0, None);
+                    } else {
+                        let p0 = Point::new(b.x + 4.5, b.y + 9.2);
+                        let p1 = Point::new(b.x + 7.6, b.y + 12.5);
+                        let p2 = Point::new(b.x + 13.6, b.y + 5.6);
+                        self.items.push(DisplayItem::Line {
+                            a: p0,
+                            b: p1,
+                            width: 2.0,
+                            color: mark,
+                        });
+                        self.items.push(DisplayItem::Line {
+                            a: p1,
+                            b: p2,
+                            width: 2.0,
+                            color: mark,
+                        });
+                    }
+                } else {
+                    let outline = st.fg.with_alpha(150);
+                    self.push_rect(b, st.bg.unwrap_or(hex(0x2a2a33)), rad, Some(outline));
                 }
                 let ts = self
                     .text

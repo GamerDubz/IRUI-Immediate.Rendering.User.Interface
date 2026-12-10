@@ -33,7 +33,7 @@ use crate::ui::Ui;
 use crate::widget::Button;
 use irui_core::core::{fnv1a, KeyAction};
 use irui_core::fuzzy::{fuzzy_filter, FuzzyMatch};
-use irui_core::geom::{Color, Edges, Style};
+use irui_core::geom::{Color, Edges, Shadow, Style};
 
 /// State of one palette; keep it in your model.
 #[derive(Debug, Clone)]
@@ -195,44 +195,44 @@ impl CommandPalette {
         if chosen.is_some() {
             return chosen;
         }
+        let t = *ui.theme();
         let panel = Style::default()
-            .bg(Color::from_hex(0x1f1f29))
-            .border(Color::from_hex(0x3a3a46))
-            .radius(8.0)
+            .bg(t.surface_raised)
+            .border(t.border)
+            .radius(t.radius_lg)
+            .shadow(Shadow::elevated())
             .padding_all(8.0)
             .gap(4.0);
         ui.scope("irui-palette", |ui| {
             ui.column(panel, |ui| {
                 let field = Style::default()
-                    .bg(Color::from_hex(0x14141a))
+                    .bg(t.field)
+                    .border(t.border)
                     .padding(Edges::symmetric(8.0, 6.0))
-                    .radius(4.0);
+                    .radius(t.radius_sm);
                 let (label, fg) = if self.query.is_empty() {
-                    (
-                        self.placeholder.as_str(),
-                        Color::from_hex(crate::ui::PLACEHOLDER_FG),
-                    )
+                    (self.placeholder.as_str(), t.text_muted)
                 } else {
-                    (self.query.as_str(), Color::WHITE)
+                    (self.query.as_str(), t.text)
                 };
                 ui.label_styled(label, field.fg(fg));
                 if self.hits.is_empty() {
                     ui.label_styled(
                         "No matching commands",
                         Style::default()
-                            .fg(Color::from_hex(crate::ui::PLACEHOLDER_FG))
+                            .fg(t.text_muted)
                             .padding(Edges::symmetric(8.0, 4.0)),
                     );
                 }
                 for (row, (i, _)) in self.hits.iter().take(self.max_rows).enumerate() {
-                    let bg = if row == self.selected {
-                        Color::from_hex(0x2e8bff)
+                    let row_style = if row == self.selected {
+                        Style::default().bg(t.accent).fg(t.on_accent)
                     } else {
-                        Color::from_hex(0x1f1f29)
+                        Style::default().bg(Color::TRANSPARENT).fg(t.text)
                     };
                     ui.key(*i as u64);
                     if ui
-                        .add(Button::new(items[*i].as_ref()).style(Style::default().bg(bg)))
+                        .add(Button::new(items[*i].as_ref()).style(row_style))
                         .clicked()
                     {
                         chosen = Some(*i);

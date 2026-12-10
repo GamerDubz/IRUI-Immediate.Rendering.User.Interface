@@ -79,6 +79,8 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
     }
     fn on_redraw(&mut self, app: &mut App<P>, input: &mut WinitInput) {
         let Some(r) = &mut self.renderer else { return };
+        r.set_clear_color(app.renderer.clear);
+        r.sync_images(app.images());
         let stats = app.frame_with(&self.extras.take_frame(input), r);
         if !stats.skipped {
             self.extras.after_frame(app);
@@ -93,8 +95,8 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
 }
 
 /// Open a real window and run the Elm loop until closed. Coordinates are
-/// physical pixels (text sizes are in device pixels; scale-factor handling is
-/// the caller's `App::resize`).
+/// logical pixels; the runner tracks window scale-factor changes and updates
+/// the viewport automatically.
 pub fn run_windowed<P: Program>(
     model: P::Model,
     title: &str,

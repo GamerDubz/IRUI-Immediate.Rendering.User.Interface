@@ -176,7 +176,7 @@ pub use irui_core::core::{
     char_advance, deps_changed, fnv1a, mix_u64, register_wakeup, report_deps, shape_text,
     signal_version, track, visual_order, wrap_lines, Align, Arena, BuildFastHasher, Clipboard,
     Color, DefaultTextSystem, Direction, Edges, FastHasher, FastMap, FileDialog, GenHandle, Glyph,
-    GlyphImage, InternId, Interner, Justify, KeyAction, NodeId, OutlineCmd, Point, Rect,
+    GlyphImage, InternId, Interner, Justify, KeyAction, NodeId, OutlineCmd, Point, Rect, Shadow,
     ShapedText, Signal, Size, Style, TextCache, TextEditor, TextSystem,
 };
 pub use irui_core::executor::{Executor, TaskId};
@@ -184,7 +184,8 @@ pub use irui_core::fuzzy::{fuzzy_filter, fuzzy_match, FuzzyMatch};
 pub use irui_core::history::History;
 pub use irui_core::i18n::{Arg, Catalog, Localizer};
 pub use irui_core::render::{
-    batch, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, NullGpu, TextItem,
+    batch, image_key, Batch, BatchKind, CpuRenderer, DisplayItem, GpuDevice, ImageData, ImageStore,
+    NullGpu, TextItem,
 };
 pub use irui_core::text_doc::{DocEdit, Document, Lines, Pos};
 pub use irui_core::text_edit::{EditCommand, EditState, KeyMods, TextBuffer};

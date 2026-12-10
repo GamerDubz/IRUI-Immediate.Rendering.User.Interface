@@ -3,11 +3,49 @@
 //! Damaged regions only are repainted; everything else keeps its pixels.
 
 use crate::core::*;
-use crate::geom::{ceilf, floorf};
+use crate::geom::{ceilf, floorf, sqrtf};
 use crate::tree::Damage;
 use alloc::vec::Vec;
 #[cfg(feature = "std")]
 use std::io::Write;
+
+/// Tightly packed, straight-alpha RGBA8 raster image registered for [`DisplayItem::Image`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageData {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Tightly packed RGBA8 pixel bytes (`width * height * 4`).
+    pub rgba: Vec<u8>,
+}
+
+impl ImageData {
+    /// Creates an image after checking that `rgba.len() == width * height * 4`.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        let pixels = width.checked_mul(height)?;
+        if pixels == 0 || pixels > CpuRenderer::<Vec<u32>>::MAX_RGBA8_PIXELS {
+            return None;
+        }
+        if usize::try_from(pixels).ok()?.checked_mul(4)? != rgba.len() {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+/// Hash key for looking up registered [`ImageData`] by path without allocating.
+#[inline]
+pub fn image_key(path: &str) -> u64 {
+    fnv1a(0x811c_9dc5, path.as_bytes())
+}
+
+/// Optional lookup of registered raster images for [`DisplayItem::Image`].
+pub type ImageStore = FastMap<u64, ImageData>;
 
 /// One run of text in the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,13 +85,68 @@ pub enum DisplayItem {
         /// Corner radius used to clip the image.
         radius: f32,
     },
+    /// A rounded-rectangle outline stroke (follows curved corners cleanly).
+    Border {
+        /// Outer bounds of the border.
+        rect: Rect,
+        /// Stroke colour.
+        color: Color,
+        /// Corner radius.
+        radius: f32,
+        /// Border thickness in pixels.
+        width: f32,
+    },
+    /// An analytic soft drop shadow drawn behind a rounded rectangle.
+    Shadow {
+        /// Base box casting the shadow.
+        rect: Rect,
+        /// Corner radius of the casting box.
+        radius: f32,
+        /// Blur radius in pixels.
+        blur: f32,
+        /// Shadow tint.
+        color: Color,
+    },
+    /// An anti-aliased rounded line segment (checkmarks, chevrons, charts).
+    Line {
+        /// Start point.
+        a: Point,
+        /// End point.
+        b: Point,
+        /// Stroke width in pixels.
+        width: f32,
+        /// Stroke colour.
+        color: Color,
+    },
+    /// Push a clipping rectangle onto the render clip stack.
+    PushClip {
+        /// Clip rectangle.
+        rect: Rect,
+        /// Corner radius of the clip region.
+        radius: f32,
+    },
+    /// Pop the most recently pushed clipping rectangle.
+    PopClip,
 }
 impl DisplayItem {
     /// Area the item may paint, for damage tests. Text uses a conservative box, since its width depends on the text system.
     pub fn bounds(&self) -> Rect {
         match self {
-            Self::Rect { rect, .. } | Self::Image { rect, .. } => *rect,
+            Self::Rect { rect, .. }
+            | Self::Image { rect, .. }
+            | Self::Border { rect, .. }
+            | Self::PushClip { rect, .. } => *rect,
+            Self::Shadow { rect, blur, .. } => rect.inflate((*blur).max(0.0)),
+            Self::Line { a, b, width, .. } => {
+                let pad = (*width * 0.5 + 1.0).max(1.0);
+                let x0 = a.x.min(b.x) - pad;
+                let y0 = a.y.min(b.y) - pad;
+                let x1 = a.x.max(b.x) + pad;
+                let y1 = a.y.max(b.y) + pad;
+                Rect::new(x0, y0, x1 - x0, y1 - y0)
+            }
             Self::Text(t) => Rect::new(t.origin.x, t.origin.y, 400.0, t.size * 1.25),
+            Self::PopClip => Rect::EMPTY,
         }
     }
 }
@@ -216,27 +309,24 @@ impl InkDamage {
 }
 
 fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem, stable: bool) -> InkMetrics {
-    let (mut bounds, mut rows, mut x, base) =
-        (Rect::EMPTY, None::<(i32, i32, u32)>, 0.0, size * 0.9);
-    let vis = visual_order(text);
-    sys.for_each_glyph(&vis, size, &mut |ch, g| {
+    let (mut bounds, mut rows, base) = (Rect::EMPTY, None::<(i32, i32, u32)>, size * 0.9);
+    sys.for_each_shaped_glyph(text, size, &mut |x, y_off, _key, g, ch| {
         if let Some(g) = g {
             bounds = bounds.union(Rect::new(
                 x + g.left as f32,
-                base - g.top as f32,
+                base + y_off - g.top as f32,
                 g.width as f32,
                 g.height as f32,
             ));
             if stable && g.width != 0 && g.height != 0 {
-                rows = Some(rows.map_or((g.top, g.top, g.height - 1), |(lo, hi, l)| {
-                    (lo.min(g.top), hi.max(g.top), l.max(g.height - 1))
+                let top_i = g.top - y_off as i32;
+                rows = Some(rows.map_or((top_i, top_i, g.height - 1), |(lo, hi, l)| {
+                    (lo.min(top_i), hi.max(top_i), l.max(g.height - 1))
                 }));
             }
-            x += g.advance;
         } else {
             let adv = char_advance(ch, size);
-            bounds = bounds.union(Rect::new(x, 0.0, adv, size * 1.25));
-            x += adv;
+            bounds = bounds.union(Rect::new(x, y_off, adv, size * 1.25));
         }
     });
     InkMetrics { rect: bounds, rows }
@@ -251,6 +341,10 @@ pub enum BatchKind {
     Text,
     /// Images.
     Image,
+    /// Stroked borders, shadows, and vector lines.
+    Vector,
+    /// Clip stack transitions.
+    Clip,
 }
 
 /// A run of consecutive scene items that share one material, so a GPU backend can draw them in one call.
@@ -281,6 +375,19 @@ pub fn batch_into(items: &[DisplayItem], out: &mut Vec<Batch>) {
                 mix_u64(t.color.to_argb() as u64, t.size.to_bits() as u64),
             ),
             DisplayItem::Image { path, .. } => (BatchKind::Image, path.0 as u64),
+            DisplayItem::Border { color, radius, .. } => (
+                BatchKind::Vector,
+                mix_u64(color.to_argb() as u64, radius.to_bits() as u64),
+            ),
+            DisplayItem::Shadow { color, blur, .. } => (
+                BatchKind::Vector,
+                mix_u64(color.to_argb() as u64, blur.to_bits() as u64),
+            ),
+            DisplayItem::Line { color, width, .. } => (
+                BatchKind::Vector,
+                mix_u64(color.to_argb() as u64, width.to_bits() as u64),
+            ),
+            DisplayItem::PushClip { .. } | DisplayItem::PopClip => (BatchKind::Clip, 0),
         };
         match out.last_mut() {
             Some(b) if b.kind == kind && b.key == key && b.end == i => b.end = i + 1,
@@ -309,12 +416,18 @@ pub fn batch(items: &[DisplayItem]) -> Vec<Batch> {
 /// time instead, since batches and incremental ranges index into it.
 pub fn cull_to_viewport(items: &mut Vec<DisplayItem>, vp: Rect) -> usize {
     let before = items.len();
-    items.retain(|it| matches!(it, DisplayItem::Text(_)) || !it.bounds().intersect(vp).is_empty());
+    items.retain(|it| {
+        matches!(
+            it,
+            DisplayItem::Text(_) | DisplayItem::PushClip { .. } | DisplayItem::PopClip
+        ) || !it.bounds().intersect(vp).is_empty()
+    });
     before - items.len()
 }
 
 fn transform_item(it: &DisplayItem, scale: f32, dx: f32, dy: f32) -> DisplayItem {
     let tr = |r: &Rect| Rect::new(r.x * scale + dx, r.y * scale + dy, r.w * scale, r.h * scale);
+    let tp = |p: Point| Point::new(p.x * scale + dx, p.y * scale + dy);
     match it {
         DisplayItem::Rect {
             rect,
@@ -328,7 +441,7 @@ fn transform_item(it: &DisplayItem, scale: f32, dx: f32, dy: f32) -> DisplayItem
             border: *border,
         },
         DisplayItem::Text(t) => DisplayItem::Text(TextItem {
-            origin: Point::new(t.origin.x * scale + dx, t.origin.y * scale + dy),
+            origin: tp(t.origin),
             size: t.size * scale,
             ..*t
         }),
@@ -337,6 +450,39 @@ fn transform_item(it: &DisplayItem, scale: f32, dx: f32, dy: f32) -> DisplayItem
             path: *path,
             radius: radius * scale,
         },
+        DisplayItem::Border {
+            rect,
+            color,
+            radius,
+            width,
+        } => DisplayItem::Border {
+            rect: tr(rect),
+            color: *color,
+            radius: radius * scale,
+            width: width * scale,
+        },
+        DisplayItem::Shadow {
+            rect,
+            radius,
+            blur,
+            color,
+        } => DisplayItem::Shadow {
+            rect: tr(rect),
+            radius: radius * scale,
+            blur: blur * scale,
+            color: *color,
+        },
+        DisplayItem::Line { a, b, width, color } => DisplayItem::Line {
+            a: tp(*a),
+            b: tp(*b),
+            width: width * scale,
+            color: *color,
+        },
+        DisplayItem::PushClip { rect, radius } => DisplayItem::PushClip {
+            rect: tr(rect),
+            radius: radius * scale,
+        },
+        DisplayItem::PopClip => DisplayItem::PopClip,
     }
 }
 
@@ -376,6 +522,10 @@ pub fn scale_items_into(items: &[DisplayItem], scale: f32, out: &mut Vec<Display
 pub trait GpuDevice {
     /// Draws the whole batched scene.
     fn draw(&mut self, batches: &[Batch], items: &[DisplayItem], interner: &Interner);
+    /// Updates the clear/background color before the next [`draw`](Self::draw).
+    fn set_clear(&mut self, _color: Color) {}
+    /// Synchronizes registered RGBA8 images with the device before [`draw`](Self::draw).
+    fn sync_images(&mut self, _images: &ImageStore) {}
 }
 
 /// A [`GpuDevice`] that draws nothing and counts calls, for tests.
@@ -482,7 +632,7 @@ impl CpuRenderer {
             }
             let mut strip = CpuRenderer::with_fb(w, h, clear, px);
             let clip = Rect::new(ax as f32, first as f32, (ax1 - ax) as f32, rows as f32);
-            strip.render_rects_at::<true>(items, inr, &[clip], None, None, first);
+            strip.render_rects_at::<true>(items, inr, &[clip], None, None, None, first);
             emit(first, strip.fb);
             first += rows;
         }
@@ -642,7 +792,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         first: u32,
     ) {
         let r = rect.intersect(clip);
-        if r.is_empty() || color.a == 0 {
+        if r.is_empty() || (color.a == 0 && border.is_none()) {
             return;
         }
         let (x0, y0) = (r.x.max(0.0) as i32, r.y.max(0.0) as i32);
@@ -816,6 +966,285 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         self.pixels_written += written;
     }
 
+    /// Anti-aliased SDF rounded border ring that follows corner curvature cleanly.
+    fn draw_border_at<const STRIP: bool>(
+        &mut self,
+        rect: Rect,
+        color: Color,
+        radius: f32,
+        width: f32,
+        clip: Rect,
+        first: u32,
+    ) {
+        if color.a == 0 || width <= 0.0 {
+            return;
+        }
+        let r = rect.intersect(clip);
+        if r.is_empty() {
+            return;
+        }
+        let (x0, y0) = (r.x.max(0.0) as i32, r.y.max(0.0) as i32);
+        let (x1, y1) = (
+            (ceilf(r.right()) as i32).min(self.w as i32),
+            (ceilf(r.bottom()) as i32).min(self.h as i32),
+        );
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let rad = radius.max(0.0).min(rect.w * 0.5).min(rect.h * 0.5);
+        let (hx, hy) = (rect.w * 0.5, rect.h * 0.5);
+        let (cx, cy) = (rect.x + hx, rect.y + hy);
+        let (bx, by) = (hx - rad, hy - rad);
+        let stride = self.w as usize;
+        let fb = self.fb.as_mut();
+        let src_rb = ((color.r as u32) << 16) | (color.b as u32);
+        let src_g = color.g as u32;
+        let base_a = color.a as f32;
+        let mut written = 0u64;
+        // Skip interior rows where only left/right vertical strokes can exist.
+        let inner_l = (rect.x + width + 1.0) as i32;
+        let inner_r = (ceilf(rect.right() - width - 1.0) as i32).max(inner_l);
+        let band_t = (rect.y + rad.max(width) + 1.0) as i32;
+        let band_b = (ceilf(rect.bottom() - rad.max(width) - 1.0) as i32).max(band_t);
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let dy = (py - cy).abs() - by;
+            let row = strip_row::<STRIP>(y as usize, first) * stride;
+            let middle_y = y >= band_t && y < band_b && inner_l < inner_r;
+            let mut paint_px = |x: i32| {
+                let px = x as f32 + 0.5;
+                let dx = (px - cx).abs() - bx;
+                let ox = dx.max(0.0);
+                let oy = dy.max(0.0);
+                let dist = sqrtf(ox * ox + oy * oy) + dx.max(dy).min(0.0) - rad;
+                let outer = (0.5 - dist).clamp(0.0, 1.0);
+                let inner = (0.5 - (dist + width)).clamp(0.0, 1.0);
+                let cov = (outer - inner).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    let a = (cov * base_a + 0.5) as u32;
+                    if a > 0 {
+                        let p = &mut fb[row + x as usize];
+                        *p = if a >= 255 {
+                            color.to_argb()
+                        } else {
+                            Self::blend_swar(*p, src_rb, src_g, a)
+                        };
+                        written += 1;
+                    }
+                }
+            };
+            if middle_y {
+                for x in x0..inner_l.min(x1) {
+                    paint_px(x);
+                }
+                for x in inner_r.max(x0)..x1 {
+                    paint_px(x);
+                }
+            } else {
+                for x in x0..x1 {
+                    paint_px(x);
+                }
+            }
+        }
+        self.pixels_written += written;
+    }
+
+    /// Analytic rounded-box drop shadow rasterizer.
+    fn draw_shadow_at<const STRIP: bool>(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        blur: f32,
+        color: Color,
+        clip: Rect,
+        first: u32,
+    ) {
+        if color.a == 0 || rect.is_empty() {
+            return;
+        }
+        let blur = blur.max(1.0);
+        let bounds = rect.inflate(blur);
+        let r = bounds.intersect(clip);
+        if r.is_empty() {
+            return;
+        }
+        let (x0, y0) = (r.x.max(0.0) as i32, r.y.max(0.0) as i32);
+        let (x1, y1) = (
+            (ceilf(r.right()) as i32).min(self.w as i32),
+            (ceilf(r.bottom()) as i32).min(self.h as i32),
+        );
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let rad = radius.max(0.0).min(rect.w * 0.5).min(rect.h * 0.5);
+        let (hx, hy) = (rect.w * 0.5, rect.h * 0.5);
+        let (cx, cy) = (rect.x + hx, rect.y + hy);
+        let (bx, by) = (hx - rad, hy - rad);
+        let stride = self.w as usize;
+        let fb = self.fb.as_mut();
+        let src_rb = ((color.r as u32) << 16) | (color.b as u32);
+        let src_g = color.g as u32;
+        let base_a = color.a as f32;
+        let inv_blur = 1.0 / blur;
+        let mut written = 0u64;
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let dy = (py - cy).abs() - by;
+            let row = strip_row::<STRIP>(y as usize, first) * stride;
+            for x in x0..x1 {
+                let px = x as f32 + 0.5;
+                let dx = (px - cx).abs() - bx;
+                let ox = dx.max(0.0);
+                let oy = dy.max(0.0);
+                let dist = sqrtf(ox * ox + oy * oy) + dx.max(dy).min(0.0) - rad;
+                let t = ((blur - dist) * 0.5 * inv_blur).clamp(0.0, 1.0);
+                let falloff = t * t * (3.0 - 2.0 * t);
+                let a = (falloff * base_a + 0.5) as u32;
+                if a > 0 {
+                    let p = &mut fb[row + x as usize];
+                    *p = Self::blend_swar(*p, src_rb, src_g, a.min(255));
+                    written += 1;
+                }
+            }
+        }
+        self.pixels_written += written;
+    }
+
+    /// Anti-aliased SDF capsule line segment rasterizer.
+    fn draw_line_at<const STRIP: bool>(
+        &mut self,
+        a: Point,
+        b: Point,
+        width: f32,
+        color: Color,
+        clip: Rect,
+        first: u32,
+    ) {
+        if color.a == 0 || width <= 0.0 {
+            return;
+        }
+        let hw = width * 0.5;
+        let pad = hw + 1.0;
+        let bounds = Rect::new(
+            a.x.min(b.x) - pad,
+            a.y.min(b.y) - pad,
+            (a.x - b.x).abs() + 2.0 * pad,
+            (a.y - b.y).abs() + 2.0 * pad,
+        );
+        let r = bounds.intersect(clip);
+        if r.is_empty() {
+            return;
+        }
+        let (x0, y0) = (r.x.max(0.0) as i32, r.y.max(0.0) as i32);
+        let (x1, y1) = (
+            (ceilf(r.right()) as i32).min(self.w as i32),
+            (ceilf(r.bottom()) as i32).min(self.h as i32),
+        );
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let (abx, aby) = (b.x - a.x, b.y - a.y);
+        let len2 = abx * abx + aby * aby;
+        let inv_len2 = if len2 > 1e-6 { 1.0 / len2 } else { 0.0 };
+        let stride = self.w as usize;
+        let fb = self.fb.as_mut();
+        let src_rb = ((color.r as u32) << 16) | (color.b as u32);
+        let src_g = color.g as u32;
+        let base_a = color.a as f32;
+        let mut written = 0u64;
+        for y in y0..y1 {
+            let py = y as f32 + 0.5 - a.y;
+            let row = strip_row::<STRIP>(y as usize, first) * stride;
+            for x in x0..x1 {
+                let px = x as f32 + 0.5 - a.x;
+                let h = ((px * abx + py * aby) * inv_len2).clamp(0.0, 1.0);
+                let dx = px - abx * h;
+                let dy = py - aby * h;
+                let dist = sqrtf(dx * dx + dy * dy) - hw;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    let alpha = (cov * base_a + 0.5) as u32;
+                    if alpha > 0 {
+                        let p = &mut fb[row + x as usize];
+                        *p = if alpha >= 255 {
+                            color.to_argb()
+                        } else {
+                            Self::blend_swar(*p, src_rb, src_g, alpha)
+                        };
+                        written += 1;
+                    }
+                }
+            }
+        }
+        self.pixels_written += written;
+    }
+
+    /// Composite a scaled RGBA8 image with optional rounded-corner masking.
+    fn draw_image_at<const STRIP: bool>(
+        &mut self,
+        rect: Rect,
+        img: &ImageData,
+        radius: f32,
+        clip: Rect,
+        first: u32,
+    ) {
+        let r = rect.intersect(clip);
+        if r.is_empty() || img.width == 0 || img.height == 0 {
+            return;
+        }
+        let (x0, y0) = (r.x.max(0.0) as i32, r.y.max(0.0) as i32);
+        let (x1, y1) = (
+            (ceilf(r.right()) as i32).min(self.w as i32),
+            (ceilf(r.bottom()) as i32).min(self.h as i32),
+        );
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let rad = radius.max(0.0).min(rect.w * 0.5).min(rect.h * 0.5);
+        let (hx, hy) = (rect.w * 0.5, rect.h * 0.5);
+        let (cx, cy) = (rect.x + hx, rect.y + hy);
+        let (bx, by) = (hx - rad, hy - rad);
+        let stride = self.w as usize;
+        let fb = self.fb.as_mut();
+        let (sw, sh) = (img.width as f32, img.height as f32);
+        let (iw, ih) = (img.width as usize, img.height as usize);
+        let mut written = 0u64;
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let sy = (((py - rect.y) / rect.h) * sh).clamp(0.0, (ih - 1) as f32) as usize;
+            let dy = (py - cy).abs() - by;
+            let row = strip_row::<STRIP>(y as usize, first) * stride;
+            let src_row = sy * iw * 4;
+            for x in x0..x1 {
+                let px = x as f32 + 0.5;
+                let cov = if rad > 0.0 {
+                    let dx = (px - cx).abs() - bx;
+                    let ox = dx.max(0.0);
+                    let oy = dy.max(0.0);
+                    let dist = sqrtf(ox * ox + oy * oy) + dx.max(dy).min(0.0) - rad;
+                    (0.5 - dist).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                if cov <= 0.002 {
+                    continue;
+                }
+                let sx = (((px - rect.x) / rect.w) * sw).clamp(0.0, (iw - 1) as f32) as usize;
+                let off = src_row + sx * 4;
+                let cr = img.rgba[off];
+                let cg = img.rgba[off + 1];
+                let cb = img.rgba[off + 2];
+                let ca = ((img.rgba[off + 3] as f32) * cov + 0.5) as u8;
+                if ca != 0 {
+                    let p = &mut fb[row + x as usize];
+                    *p = Self::blend(*p, Color::rgba(cr, cg, cb, ca));
+                    written += 1;
+                }
+            }
+        }
+        self.pixels_written += written;
+    }
+
     /// Repaint only damaged rects: clear each to `clear`, redraw clipped items.
     pub fn render(&mut self, items: &[DisplayItem], inr: &Interner, damage: &Damage) {
         self.render_with_sys(items, inr, damage, None);
@@ -828,7 +1257,18 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         damage: &Damage,
         sys: Option<&dyn TextSystem>,
     ) {
-        self.render_rects_at::<false>(items, inr, &damage.rects, sys, None, 0);
+        self.render_rects_at::<false>(items, inr, &damage.rects, sys, None, None, 0);
+    }
+    /// Like [`render_with_sys`](Self::render_with_sys), also resolving [`DisplayItem::Image`] paths through `images`.
+    pub fn render_with_assets(
+        &mut self,
+        items: &[DisplayItem],
+        inr: &Interner,
+        damage: &Damage,
+        sys: Option<&dyn TextSystem>,
+        images: Option<&ImageStore>,
+    ) {
+        self.render_rects_at::<false>(items, inr, &damage.rects, sys, None, images, 0);
     }
     #[doc(hidden)]
     pub fn render_with_ink(
@@ -839,9 +1279,38 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         sys: &dyn TextSystem,
         ink: &InkDamage,
     ) {
-        self.render_rects_at::<false>(items, inr, &damage.rects, Some(sys), Some(&ink.previous), 0);
+        self.render_rects_at::<false>(
+            items,
+            inr,
+            &damage.rects,
+            Some(sys),
+            Some(&ink.previous),
+            None,
+            0,
+        );
+    }
+    #[doc(hidden)]
+    pub fn render_with_ink_and_images(
+        &mut self,
+        items: &[DisplayItem],
+        inr: &Interner,
+        damage: &Damage,
+        sys: &dyn TextSystem,
+        ink: &InkDamage,
+        images: Option<&ImageStore>,
+    ) {
+        self.render_rects_at::<false>(
+            items,
+            inr,
+            &damage.rects,
+            Some(sys),
+            Some(&ink.previous),
+            images,
+            0,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_rects_at<const STRIP: bool>(
         &mut self,
         items: &[DisplayItem],
@@ -849,6 +1318,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         damage: &[Rect],
         sys: Option<&dyn TextSystem>,
         runs_in: Option<&[InkRun]>,
+        images: Option<&ImageStore>,
         first: u32,
     ) {
         if damage.is_empty() {
@@ -862,20 +1332,31 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                     || t.origin.y + t.size * 1.25 <= c.y
                     || t.origin.x >= c.right())
         };
+        let mut clip_stack: Vec<Rect> = Vec::new();
         for &dr in damage {
-            let clip = dr.intersect(fb);
-            if clip.is_empty() {
+            let base_clip = dr.intersect(fb);
+            if base_clip.is_empty() {
                 continue;
             }
             // Repaint every pixel touched by the fractional clear.
-            let clip = if !STRIP && sys.is_none() {
-                let x = floorf(clip.x);
-                let y = floorf(clip.y);
-                Rect::new(x, y, ceilf(clip.right()) - x, ceilf(clip.bottom()) - y)
+            let base_clip = if !STRIP && sys.is_none() {
+                let x = floorf(base_clip.x);
+                let y = floorf(base_clip.y);
+                Rect::new(
+                    x,
+                    y,
+                    ceilf(base_clip.right()) - x,
+                    ceilf(base_clip.bottom()) - y,
+                )
             } else {
-                clip
+                base_clip
             };
-            let (clip_l, clip_t, clip_r, clip_b) = (clip.x, clip.y, clip.right(), clip.bottom());
+            let (base_l, base_t, base_r, base_b) = (
+                base_clip.x,
+                base_clip.y,
+                base_clip.right(),
+                base_clip.bottom(),
+            );
             let mut covered = false;
             for item in items {
                 match item {
@@ -887,30 +1368,30 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                     } => {
                         if rect.w <= 0.0
                             || rect.h <= 0.0
-                            || rect.x >= clip_r
-                            || rect.right() <= clip_l
-                            || rect.y >= clip_b
-                            || rect.bottom() <= clip_t
+                            || rect.x >= base_r
+                            || rect.right() <= base_l
+                            || rect.y >= base_b
+                            || rect.bottom() <= base_t
                         {
                             continue;
                         }
                         covered = color.a == 255
                             && *radius <= 0.0
                             && border.is_none()
-                            && rect.x <= clip_l
-                            && rect.y <= clip_t
-                            && rect.right() >= clip_r
-                            && rect.bottom() >= clip_b;
+                            && rect.x <= base_l
+                            && rect.y <= base_t
+                            && rect.right() >= base_r
+                            && rect.bottom() >= base_b;
                         break;
                     }
-                    DisplayItem::Text(t) if text_out(t, clip) => continue,
+                    DisplayItem::Text(t) if text_out(t, base_clip) => continue,
                     DisplayItem::Image { rect, .. }
                         if rect.w <= 0.0
                             || rect.h <= 0.0
-                            || rect.x >= clip_r
-                            || rect.right() <= clip_l
-                            || rect.y >= clip_b
-                            || rect.bottom() <= clip_t =>
+                            || rect.x >= base_r
+                            || rect.right() <= base_l
+                            || rect.y >= base_b
+                            || rect.bottom() <= base_t =>
                     {
                         continue;
                     }
@@ -918,19 +1399,31 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                 }
             }
             if !covered {
-                self.fill_at::<STRIP>(clip, self.clear, 0.0, None, clip, first);
+                self.fill_at::<STRIP>(base_clip, self.clear, 0.0, None, base_clip, first);
             }
+            clip_stack.clear();
+            let mut clip = base_clip;
             let mut runs = runs_in.map(|r| r.iter());
             for item in items {
                 if let (DisplayItem::Text(t), Some(it)) = (item, runs.as_mut()) {
                     if it.next().is_some_and(|r| {
-                        r.item == *t && r.y.is_some_and(|(lo, hi)| lo >= clip_b || hi < clip_t)
+                        r.item == *t
+                            && r.y
+                                .is_some_and(|(lo, hi)| lo >= clip.bottom() || hi < clip.y)
                     }) {
                         self.items_painted += 1;
                         continue;
                     }
                 }
                 match item {
+                    DisplayItem::PushClip { rect, .. } => {
+                        clip_stack.push(clip);
+                        clip = clip.intersect(*rect);
+                    }
+                    DisplayItem::PopClip => {
+                        clip = clip_stack.pop().unwrap_or(base_clip);
+                    }
+                    _ if clip.is_empty() => {}
                     DisplayItem::Rect {
                         rect,
                         color,
@@ -938,13 +1431,55 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                         border,
                     } if rect.w > 0.0
                         && rect.h > 0.0
-                        && rect.x < clip_r
-                        && rect.right() > clip_l
-                        && rect.y < clip_b
-                        && rect.bottom() > clip_t =>
+                        && rect.x < clip.right()
+                        && rect.right() > clip.x
+                        && rect.y < clip.bottom()
+                        && rect.bottom() > clip.y =>
                     {
                         self.items_painted += 1;
-                        self.fill_at::<STRIP>(*rect, *color, *radius, *border, clip, first);
+                        if *radius > 0.0 && border.is_some() {
+                            if color.a != 0 {
+                                self.fill_at::<STRIP>(*rect, *color, *radius, None, clip, first);
+                            }
+                            if let Some(bc) = *border {
+                                self.draw_border_at::<STRIP>(*rect, bc, *radius, 1.0, clip, first);
+                            }
+                        } else {
+                            self.fill_at::<STRIP>(*rect, *color, *radius, *border, clip, first);
+                        }
+                    }
+                    DisplayItem::Border {
+                        rect,
+                        color,
+                        radius,
+                        width,
+                    } if rect.w > 0.0
+                        && rect.h > 0.0
+                        && rect.x < clip.right()
+                        && rect.right() > clip.x
+                        && rect.y < clip.bottom()
+                        && rect.bottom() > clip.y =>
+                    {
+                        self.items_painted += 1;
+                        self.draw_border_at::<STRIP>(*rect, *color, *radius, *width, clip, first);
+                    }
+                    DisplayItem::Shadow {
+                        rect,
+                        radius,
+                        blur,
+                        color,
+                    } => {
+                        let sb = rect.inflate((*blur).max(1.0));
+                        if !sb.intersect(clip).is_empty() {
+                            self.items_painted += 1;
+                            self.draw_shadow_at::<STRIP>(
+                                *rect, *radius, *blur, *color, clip, first,
+                            );
+                        }
+                    }
+                    DisplayItem::Line { a, b, width, color } => {
+                        self.items_painted += 1;
+                        self.draw_line_at::<STRIP>(*a, *b, *width, *color, clip, first);
                     }
                     DisplayItem::Text(t) if !text_out(t, clip) => {
                         self.items_painted += 1;
@@ -953,15 +1488,20 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                     DisplayItem::Image { rect, path, radius }
                         if rect.w > 0.0
                             && rect.h > 0.0
-                            && rect.x < clip_r
-                            && rect.right() > clip_l
-                            && rect.y < clip_b
-                            && rect.bottom() > clip_t =>
+                            && rect.x < clip.right()
+                            && rect.right() > clip.x
+                            && rect.y < clip.bottom()
+                            && rect.bottom() > clip.y =>
                     {
                         self.items_painted += 1;
-                        let tint = image_tint(inr.resolve(*path));
-                        let bdr = Some(Color::WHITE.with_alpha(80));
-                        self.fill_at::<STRIP>(*rect, tint, *radius, bdr, clip, first);
+                        let pstr = inr.resolve(*path);
+                        if let Some(img) = images.and_then(|m| m.get(&image_key(pstr))) {
+                            self.draw_image_at::<STRIP>(*rect, img, *radius, clip, first);
+                        } else {
+                            let tint = image_tint(pstr);
+                            let bdr = Some(Color::WHITE.with_alpha(80));
+                            self.fill_at::<STRIP>(*rect, tint, *radius, bdr, clip, first);
+                        }
                     }
                     _ => {}
                 }
@@ -986,20 +1526,15 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
             let (clip_l, clip_t, clip_r, clip_b) = (clip.x, clip.y, clip.right(), clip.bottom());
             let (fb_w, fb_h) = (self.w as i32, self.h as i32);
             let stride = self.w as usize;
-            let (mut x, base) = (t.origin.x, t.origin.y + t.size * 0.9);
+            let (origin_x, base) = (t.origin.x, t.origin.y + t.size * 0.9);
             let src_rb = ((t.color.r as u32) << 16) | (t.color.b as u32);
             let src_g = t.color.g as u32;
             let color_a = t.color.a;
             let opaque_color = color_a == 255;
-            let vis = if text.is_ascii() {
-                alloc::borrow::Cow::Borrowed(text)
-            } else {
-                visual_order(text)
-            };
-            sys.for_each_glyph(&vis, t.size, &mut |ch, g| {
+            sys.for_each_shaped_glyph(text, t.size, &mut |pen_x, pen_y, _key, g, ch| {
+                let x = origin_x + pen_x;
                 if let Some(g) = g {
-                    let (gx, gy) = (x + g.left as f32, base - g.top as f32);
-                    x += g.advance;
+                    let (gx, gy) = (x + g.left as f32, base + pen_y - g.top as f32);
                     if g.width == 0
                         || g.height == 0
                         || gx >= clip_r
@@ -1133,7 +1668,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                 }
                 let adv = char_advance(ch, t.size);
                 if let Some(rows) = glyph_rows(ch) {
-                    for_each_char_cell(rows, x, t.origin.y, adv, rh, |cx, cy, cw, ch| {
+                    for_each_char_cell(rows, x, t.origin.y + pen_y, adv, rh, |cx, cy, cw, ch| {
                         self.fill_at::<STRIP>(
                             Rect::new(cx, cy, cw, ch),
                             t.color,
@@ -1144,10 +1679,9 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                         );
                     });
                 } else if ch != ' ' {
-                    let r = Rect::new(x, t.origin.y + rh, adv * 0.8, lh - 2.0 * rh);
+                    let r = Rect::new(x, t.origin.y + pen_y + rh, adv * 0.8, lh - 2.0 * rh);
                     self.fill_at::<STRIP>(r, t.color, 0.0, Some(t.color), clip, first);
                 }
-                x += adv;
             });
             return;
         }
@@ -2161,5 +2695,71 @@ mod tests {
             );
             assert_eq!(sys.calls.get() < c1, stable);
         }
+    }
+
+    #[test]
+    fn clip_border_shadow_line_and_image_cpu_primitives() {
+        let mut inr = Interner::new();
+        let mut images = ImageStore::default();
+        let mut rgba = Vec::with_capacity(4 * 4 * 4);
+        for _ in 0..16 {
+            rgba.extend_from_slice(&[20, 200, 90, 255]);
+        }
+        images.insert(
+            image_key("logo.png"),
+            ImageData::new(4, 4, rgba).expect("valid image"),
+        );
+        let items = [
+            DisplayItem::Shadow {
+                rect: Rect::new(10.0, 10.0, 20.0, 20.0),
+                radius: 4.0,
+                blur: 4.0,
+                color: Color::rgba(0, 0, 0, 140),
+            },
+            DisplayItem::Border {
+                rect: Rect::new(10.0, 10.0, 20.0, 20.0),
+                color: Color::rgb(255, 0, 0),
+                radius: 6.0,
+                width: 2.0,
+            },
+            DisplayItem::Line {
+                a: Point::new(4.0, 4.0),
+                b: Point::new(8.0, 8.0),
+                width: 2.0,
+                color: Color::rgb(0, 0, 255),
+            },
+            DisplayItem::PushClip {
+                rect: Rect::new(35.0, 10.0, 8.0, 10.0),
+                radius: 0.0,
+            },
+            DisplayItem::Rect {
+                rect: Rect::new(35.0, 10.0, 20.0, 10.0),
+                color: Color::rgb(255, 255, 0),
+                radius: 0.0,
+                border: None,
+            },
+            DisplayItem::PopClip,
+            DisplayItem::Image {
+                rect: Rect::new(2.0, 25.0, 8.0, 8.0),
+                path: inr.get_or_intern("logo.png"),
+                radius: 0.0,
+            },
+        ];
+        let mut r = CpuRenderer::new(60, 40, Color::WHITE);
+        let d = Damage {
+            rects: vec![Rect::new(0.0, 0.0, 60.0, 40.0)],
+        };
+        r.render_with_assets(&items, &inr, &d, None, Some(&images));
+        // Shadow darkens pixels just outside the box.
+        assert!(r.pixel(8, 20).r < 255);
+        // Border draws red along top edge and keeps interior clear of red.
+        assert!(r.pixel(20, 10).r > 200 && r.pixel(20, 10).g < 60);
+        // Line draws blue along the diagonal.
+        assert!(r.pixel(6, 6).b > 200 && r.pixel(6, 6).r < 60);
+        // Clipped rect paints inside [35..43) and stays white outside.
+        assert_eq!(r.pixel(38, 15), Color::rgb(255, 255, 0));
+        assert_eq!(r.pixel(48, 15), Color::WHITE);
+        // Registered image draws its actual green RGBA8 pixels.
+        assert_eq!(r.pixel(5, 28), Color::rgb(20, 200, 90));
     }
 }

@@ -2255,6 +2255,8 @@ struct AppInner {
     scale: f32,
     scaled_scene: Vec<DisplayItem>,
     scaled_batches: Vec<Batch>,
+    images: ImageStore,
+    title: String,
 }
 
 impl AppInner {
@@ -2399,6 +2401,7 @@ impl<P: Program> App<P> {
             ui_stack: Vec::with_capacity(32),
             scale: 1.0,
             cpu_render: true,
+            title: String::from("IRUI"),
             ..Default::default()
         };
         Self {
@@ -2437,6 +2440,28 @@ impl<P: Program> App<P> {
         d.text_cache.set_system(sys);
         d.ink_damage = InkDamage::default();
         d.invalidate_layout();
+    }
+
+    /// Register an RGBA8 image under `path` so `ui.image(path, ...)` renders its
+    /// actual pixels on both CPU and GPU backends.
+    pub fn register_image(&mut self, path: &str, image: ImageData) {
+        self.inner.images.insert(image_key(path), image);
+        self.inner.invalidate_layout();
+    }
+
+    /// Registered RGBA8 images keyed by [`image_key`].
+    pub fn images(&self) -> &ImageStore {
+        &self.inner.images
+    }
+
+    /// Set the window/accessibility title (used as the root AccessKit window label).
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.inner.title = title.into();
+    }
+
+    /// Current window/accessibility title.
+    pub fn title(&self) -> &str {
+        &self.inner.title
     }
 
     fns! {
@@ -3229,14 +3254,24 @@ impl<P: Program> App<P> {
                     for it in &mut items[start..] {
                         match it {
                             DisplayItem::Rect { rect: r, .. }
-                            | DisplayItem::Image { rect: r, .. } => {
+                            | DisplayItem::Image { rect: r, .. }
+                            | DisplayItem::Border { rect: r, .. }
+                            | DisplayItem::Shadow { rect: r, .. }
+                            | DisplayItem::PushClip { rect: r, .. } => {
                                 r.x += rect.x;
                                 r.y += rect.y;
+                            }
+                            DisplayItem::Line { a, b, .. } => {
+                                a.x += rect.x;
+                                a.y += rect.y;
+                                b.x += rect.x;
+                                b.y += rect.y;
                             }
                             DisplayItem::Text(t) => {
                                 t.origin.x += rect.x;
                                 t.origin.y += rect.y;
                             }
+                            DisplayItem::PopClip => {}
                         }
                     }
                 }
@@ -3275,17 +3310,28 @@ impl<P: Program> App<P> {
         let batch_count = batches.len();
         d.last_damage.extend_from_slice(&damage.rects);
         marks[2] = ts();
+        device.set_clear(self.renderer.clear);
+        if !d.images.is_empty() {
+            device.sync_images(&d.images);
+        }
         device.draw(batches, items, &d.interner);
         marks[3] = ts();
         if d.cpu_render {
+            let imgs = (!d.images.is_empty()).then_some(&d.images);
             if d.scale == 1.0 && track_ink {
                 if let Some(sys) = sys {
-                    self.renderer
-                        .render_with_ink(items, &d.interner, &damage, sys, &d.ink_damage);
+                    self.renderer.render_with_ink_and_images(
+                        items,
+                        &d.interner,
+                        &damage,
+                        sys,
+                        &d.ink_damage,
+                        imgs,
+                    );
                 }
             } else {
                 self.renderer
-                    .render_with_sys(items, &d.interner, &damage, sys);
+                    .render_with_assets(items, &d.interner, &damage, sys, imgs);
             }
         }
 

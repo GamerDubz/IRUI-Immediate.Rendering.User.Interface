@@ -249,6 +249,7 @@ impl Theme {
             }
             Kind::Checkbox => {
                 s.bg.get_or_insert(self.control);
+                s.border.get_or_insert(self.accent);
             }
             Kind::Slider | Kind::Progress => {
                 s.bg.get_or_insert(self.accent);
