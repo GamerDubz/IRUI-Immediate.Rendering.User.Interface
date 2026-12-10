@@ -6,15 +6,10 @@ struct Model {
     tick: Signal<u64>,
     churn: bool,
 }
-struct BenchApp;
-impl Program for BenchApp {
-    type Model = Model;
-    type Msg = ();
-    fn update(_: &mut Model, _: ()) -> Task<Self::Msg> {
-        Task::none()
-    }
-    fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
-        let t = m.tick.get();
+type BenchApp = Immediate<Model>;
+impl ImmediateApp for Model {
+    fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+        let t = self.tick.get();
         ui.column(
             Style::default()
                 .bg(Color::from_hex(0x16161e))
@@ -24,7 +19,7 @@ impl Program for BenchApp {
             |ui| {
                 ui.label(&format!("frame tick {t}"));
                 for i in 0..60 {
-                    let lbl = if m.churn {
+                    let lbl = if self.churn {
                         format!("row {i} value {}", t * 1000 + i as u64)
                     } else {
                         format!("row {i}")

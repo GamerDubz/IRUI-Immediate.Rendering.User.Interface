@@ -25,7 +25,7 @@ renders through a GPU renderer, a software rasterizer or a terminal.
   [embedded demo](embedded/README.md) runs a touch-and-button thermostat on an
   STM32F411 with a 240x320 ST7789 panel in 66 KB of flash and about 33 KB of
   RAM.
-- **One scene, many targets.** GPU (wgpu, Vello), software, terminal and
+- **One scene, many targets.** GPU (wgpu), software, terminal and
   bare-metal backends draw the same batched scene. A web target projects it
   to the DOM, and a native Win32 host maps it onto real Windows controls
   (AppKit, GTK and UIKit hosts are experimental).
@@ -183,8 +183,8 @@ need. Commonly used features:
 | `persist` | Save app state as JSON in the platform config folder ([app kit](docs/APP_KIT.md)) |
 
 The [manifest](Cargo.toml) documents the remaining backends: alternative
-layout (`taffy-layout`, `kasuari-layout`), text (`parley-text`) and rendering
-(`vello`, `vello-cpu`, `tiny-skia`) engines, and input (`ui-events`).
+layout (`taffy-layout`), software rendering (`vello-cpu`, `tiny-skia`),
+and input (`ui-events`).
 
 ## Examples and extensions
 
@@ -217,23 +217,13 @@ window, run `cargo run --locked --example panels -- --check-layout panels.layout
 `cargo run --locked --example widgets` renders every widget in the light and
 dark themes. See [docs/WIDGETS.md](docs/WIDGETS.md) for each widget's status.
 
-## CPU raster images and RAW previews
+## CPU raster images
 
 For already-decoded images, use `irui::render::CpuRenderer::blit_rgba8` to
 composite tightly packed RGBA8 pixels into a CPU framebuffer. It validates
 the source and clips writes to the image's visible bounds without an extra
 allocation. This is a CPU drawing API, not a change to `ui.image(path, …)`
 or GPU textures.
-
-The [standalone RAW preview example](examples/raw-preview) uses FlashRaw
-outside IRUI's workspace and default dependencies. By default it exports
-the camera's embedded preview to PPM without demosaicing the RAW image.
-Pass `--full` to explicitly decode the sensor image instead:
-
-```sh
-cargo run --locked --release --manifest-path examples/raw-preview/Cargo.toml -- photo.DNG preview.ppm
-cargo run --locked --release --manifest-path examples/raw-preview/Cargo.toml -- photo.DNG full.ppm --full
-```
 
 ## Component workbench
 
@@ -335,7 +325,6 @@ for custom hosts.
 IRUI builds on Rust 1.96 and newer, with every Cargo feature enabled. CI
 checks the whole workspace on 1.96 so the floor stays accurate. Raising it
 is a minor-version change and is noted in the [changelog](CHANGELOG.md).
-The `parley-text` feature's dependencies set this floor today.
 
 ## Stability
 

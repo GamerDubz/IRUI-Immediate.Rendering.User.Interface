@@ -89,12 +89,16 @@ impl<'a> Scanner<'a> {
             self.bump();
         }
     }
-    fn take_while(&mut self, keep: impl Fn(char) -> bool) -> String {
+    fn take_while(&mut self, keep: impl Fn(char) -> bool) -> &'a str {
         let s = self.pos;
         while self.peek().is_some_and(&keep) {
             self.bump();
         }
-        self.src[s..self.pos].to_owned()
+        &self.src[s..self.pos]
+    }
+    fn take_tag_name(&mut self) -> String {
+        self.take_while(|c| c.is_ascii_alphanumeric() || c == '-')
+            .to_ascii_lowercase()
     }
 }
 
@@ -174,6 +178,9 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, HtmlError> {
         attrs: Vec::new(),
         children: Vec::new(),
     }];
+    let push_child = |stack: &mut [Element], node: HtmlNode| {
+        stack.last_mut().unwrap().children.push(node);
+    };
     while scan.peek().is_some() {
         if scan.eat("<!--") {
             let end = scan
@@ -188,9 +195,7 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, HtmlError> {
                 .ok_or_else(|| HtmlError::new(scan.pos, "unterminated markup"))?;
             scan.pos += end + 1;
         } else if scan.eat("</") {
-            let name = scan
-                .take_while(|c| c.is_ascii_alphanumeric() || c == '-')
-                .to_ascii_lowercase();
+            let name = scan.take_tag_name();
             scan.skip_ws();
             if !scan.eat(">") {
                 return Err(HtmlError::new(
@@ -211,15 +216,9 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, HtmlError> {
                     format!("mismatched closing </{name}> for <{}>", open.tag),
                 ));
             }
-            stack
-                .last_mut()
-                .unwrap()
-                .children
-                .push(HtmlNode::Element(open));
+            push_child(&mut stack, HtmlNode::Element(open));
         } else if scan.eat("<") {
-            let name = scan
-                .take_while(|c| c.is_ascii_alphanumeric() || c == '-')
-                .to_ascii_lowercase();
+            let name = scan.take_tag_name();
             if name.is_empty() {
                 return Err(HtmlError::new(scan.pos, "malformed tag"));
             }
@@ -258,7 +257,7 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, HtmlError> {
                             scan.pos += end + 1;
                             decode_entities(&scan.src[start..start + end])
                         }
-                        _ => decode_entities(&scan.take_while(|c| !c.is_whitespace() && c != '>')),
+                        _ => decode_entities(scan.take_while(|c| !c.is_whitespace() && c != '>')),
                     }
                 } else {
                     String::new()
@@ -271,11 +270,7 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, HtmlError> {
                 children: Vec::new(),
             };
             if self_closing || VOID_TAGS.contains(&name.as_str()) {
-                stack
-                    .last_mut()
-                    .unwrap()
-                    .children
-                    .push(HtmlNode::Element(el));
+                push_child(&mut stack, HtmlNode::Element(el));
             } else {
                 if name == "style" {
                     let rest = scan.rest();
@@ -298,14 +293,9 @@ pub fn parse(html: &str) -> Result<Vec<HtmlNode>, HtmlError> {
                 stack.push(el);
             }
         } else {
-            let raw = scan.take_while(|c| c != '<');
-            let text = decode_entities(&raw);
+            let text = decode_entities(scan.take_while(|c| c != '<'));
             if !text.trim().is_empty() {
-                stack
-                    .last_mut()
-                    .unwrap()
-                    .children
-                    .push(HtmlNode::Text(text.trim().to_owned()));
+                push_child(&mut stack, HtmlNode::Text(text.trim().to_owned()));
             }
         }
     }
@@ -407,33 +397,30 @@ fn valid_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
+fn split_selector_name(s: &str) -> Option<(&str, &str)> {
+    let end = s.find(['.', '#']).unwrap_or(s.len());
+    valid_name(&s[..end]).then_some((&s[..end], &s[end..]))
+}
+
 fn parse_simple_selector(mut rest: &str) -> Option<Vec<SimpleSelector>> {
     let mut parts = Vec::new();
     if let Some(s) = rest.strip_prefix('*') {
         parts.push(SimpleSelector::Universal);
         rest = s;
     } else if !rest.starts_with(['.', '#']) {
-        let end = rest.find(['.', '#']).unwrap_or(rest.len());
-        if !valid_name(&rest[..end]) {
-            return None;
-        }
-        parts.push(SimpleSelector::Tag(rest[..end].to_ascii_lowercase()));
-        rest = &rest[end..];
+        let (tag, tail) = split_selector_name(rest)?;
+        parts.push(SimpleSelector::Tag(tag.to_ascii_lowercase()));
+        rest = tail;
     }
     while !rest.is_empty() {
         let is_class = rest.starts_with('.');
-        let name = rest.strip_prefix(['.', '#'])?;
-        let end = name.find(['.', '#']).unwrap_or(name.len());
-        let seg = &name[..end];
-        if !valid_name(seg) {
-            return None;
-        }
+        let (seg, tail) = split_selector_name(rest.strip_prefix(['.', '#'])?)?;
         parts.push(if is_class {
             SimpleSelector::Class(seg.to_owned())
         } else {
             SimpleSelector::Id(seg.to_owned())
         });
-        rest = &name[end..];
+        rest = tail;
     }
     (!parts.is_empty()).then_some(parts)
 }
@@ -521,18 +508,11 @@ fn parse_media_query(raw: &str) -> Option<MediaQuery> {
         let (inner, tail) = rest.strip_prefix('(')?.split_once(')')?;
         let (name, val) = inner.split_once(':')?;
         let px = parse_length(val)?;
-        let bound = match name.trim() {
-            "min-width" => MediaQuery {
-                min_width: Some(px),
-                max_width: None,
-            },
-            "max-width" => MediaQuery {
-                min_width: None,
-                max_width: Some(px),
-            },
+        match name.trim() {
+            "min-width" => q.min_width = Some(q.min_width.map_or(px, |m| m.max(px))),
+            "max-width" => q.max_width = Some(q.max_width.map_or(px, |m| m.min(px))),
             _ => return None,
-        };
-        q = q.merged(bound);
+        }
         let tail = tail.trim_start();
         if tail.is_empty() {
             return Some(q);
@@ -728,14 +708,13 @@ fn apply_decls(s: &mut Style, decls: &[(String, String)]) -> (bool, bool) {
                 }
             }
             "gap" => s.gap = parse_length(v).unwrap_or(s.gap),
-            "padding" => {
+            p @ ("padding" | "margin") => {
                 if let Some(n) = parse_length(v) {
-                    s.padding = Edges::all(n);
-                }
-            }
-            "margin" => {
-                if let Some(n) = parse_length(v) {
-                    s.margin = Edges::all(n);
+                    if p == "padding" {
+                        s.padding = Edges::all(n);
+                    } else {
+                        s.margin = Edges::all(n);
+                    }
                 }
             }
             "font-size" => {

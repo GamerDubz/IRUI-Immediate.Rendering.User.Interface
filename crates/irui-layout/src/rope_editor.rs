@@ -32,29 +32,34 @@ impl RopeEditor {
     }
     /// Number of lines (at least 1).
     pub fn line_count(&self) -> usize {
-        self.rope.lines().count().max(1)
+        self.rope.len_lines()
     }
     fn cursor_char(&self) -> usize {
         self.rope
             .byte_to_char(self.cursor.min(self.rope.len_bytes()))
     }
+    fn replace_chars(&mut self, s: usize, e: usize, with: &str) {
+        if s != e {
+            self.rope.remove(s..e);
+        }
+        if !with.is_empty() {
+            self.rope.insert(s, with);
+        }
+        if s != e || !with.is_empty() {
+            self.revision = DocumentRevision::fresh();
+        }
+    }
     /// Inserts `s` at the cursor and moves the cursor past it.
     pub fn insert_str(&mut self, s: &str) {
         let i = self.cursor_char();
         self.cursor = self.rope.char_to_byte(i) + s.len();
-        self.rope.insert(i, s);
-        if !s.is_empty() {
-            self.revision = DocumentRevision::fresh();
-        }
+        self.replace_chars(i, i, s);
     }
     /// Deletes the character before the cursor.
     pub fn backspace(&mut self) {
         let i = self.cursor_char();
         let prev = i.saturating_sub(1);
-        if prev != i {
-            self.rope.remove(prev..i);
-            self.revision = DocumentRevision::fresh();
-        }
+        self.replace_chars(prev, i, "");
         self.cursor = self.rope.char_to_byte(prev);
     }
     /// Deletes the character after the cursor.
@@ -62,8 +67,7 @@ impl RopeEditor {
         let i = self.cursor_char();
         self.cursor = self.rope.char_to_byte(i);
         if i < self.rope.len_chars() {
-            self.rope.remove(i..i + 1);
-            self.revision = DocumentRevision::fresh();
+            self.replace_chars(i, i + 1, "");
         }
     }
     #[cfg(feature = "grapheme")]
@@ -72,10 +76,7 @@ impl RopeEditor {
             self.rope.byte_to_char(range.start),
             self.rope.byte_to_char(range.end),
         );
-        if s != e {
-            self.rope.remove(s..e);
-            self.revision = DocumentRevision::fresh();
-        }
+        self.replace_chars(s, e, "");
         self.cursor = range.start;
     }
     /// Moves the cursor one character left.
@@ -125,9 +126,7 @@ impl irui_core::text_edit::TextBuffer for RopeEditor {
             self.rope.byte_to_char(range.start),
             self.rope.byte_to_char(range.end),
         );
-        self.rope.remove(s..e);
-        self.rope.insert(s, with);
-        self.revision = DocumentRevision::fresh();
+        self.replace_chars(s, e, with);
     }
 }
 
@@ -146,22 +145,19 @@ impl irui_core::text_doc::Document for RopeEditor {
         if i >= self.rope.len_lines() {
             return Cow::Borrowed("");
         }
-        let l = self.rope.line(i);
-        let s: Cow<'_, str> = l.into();
-        match s {
+        match Cow::from(self.rope.line(i)) {
             Cow::Borrowed(b) => Cow::Borrowed(b.trim_end_matches(is_break)),
-            Cow::Owned(o) => Cow::Owned(o.trim_end_matches(is_break).into()),
+            Cow::Owned(mut o) => {
+                o.truncate(o.trim_end_matches(is_break).len());
+                Cow::Owned(o)
+            }
         }
     }
     fn replace(&mut self, from: Pos, to: Pos, with: &str) -> bool {
-        let at = |p: Pos| {
-            let start = self.rope.line_to_char(p.line);
-            start + self.rope.line(p.line).byte_to_char(p.col)
-        };
+        let at =
+            |p: Pos| self.rope.line_to_char(p.line) + self.rope.line(p.line).byte_to_char(p.col);
         let (s, e) = (at(from), at(to));
-        self.rope.remove(s..e);
-        self.rope.insert(s, with);
-        self.revision = DocumentRevision::fresh();
+        self.replace_chars(s, e, with);
         self.cursor = self.cursor.min(self.rope.len_bytes());
         true
     }

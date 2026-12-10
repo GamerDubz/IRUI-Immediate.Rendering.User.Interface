@@ -37,7 +37,7 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
         _el: &ActiveEventLoop,
         _proxy: &EventLoopProxy<RunnerEvent>,
         window: &Arc<Window>,
-        app: &mut App<P>,
+        _app: &mut App<P>,
         smoke: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let phys = window.inner_size();
@@ -54,19 +54,18 @@ impl<P: Program> WinitBackend<P, RunnerEvent> for GpuBackend {
         #[cfg(feature = "shaped-text")]
         {
             let sys = std::rc::Rc::new(irui_layout::shaping::CosmicTextSystem::new());
-            app.set_text_system(sys.clone());
+            _app.set_text_system(sys.clone());
             r.set_dynamic_text_system(sys);
         }
         #[cfg(feature = "accesskit-winit")]
         {
-            let _ = app.frame_with(&irui_frontends::ui::FrameInput::default(), &mut r);
+            let _ = _app.frame_with(&irui_frontends::ui::FrameInput::default(), &mut r);
             self.extras
-                .install_a11y(_el, window, _proxy, app, "windowed");
+                .install_a11y(_el, window, _proxy, _app, "windowed");
             // That frame ran only to build the accessibility tree while the
             // window is hidden; forget it so the first visible frame paints.
-            app.resize(app.viewport);
+            _app.resize(_app.viewport);
         }
-        let _ = app;
         self.renderer = Some(r);
         Ok(())
     }

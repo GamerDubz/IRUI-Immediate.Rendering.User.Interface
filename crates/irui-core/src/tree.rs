@@ -160,6 +160,8 @@ pub struct Node {
     pub disabled: bool,
     #[doc(hidden)]
     pub keyboard_button: bool,
+    #[doc(hidden)]
+    pub has_grow_child: bool,
     /// Layout and paint style.
     pub style: Style,
     /// Arena index of the first child.
@@ -198,6 +200,7 @@ impl Node {
             checked: false,
             disabled: false,
             keyboard_button: false,
+            has_grow_child: false,
             style: Style::default(),
             first_child: None,
             last_child: None,
@@ -234,16 +237,76 @@ pub struct AccessNode {
     pub focusable: bool,
 }
 
+/// Appends `child` to `parent`'s intrusive child list in `arena`.
+#[inline]
+pub fn link_child(arena: &mut Arena<Node>, parent: usize, child: usize) {
+    let grow = arena.get(child).style.grow > 0.0;
+    let prev = arena.get(parent).last_child;
+    if let Some(last) = prev {
+        arena.get_mut(last).next_sibling = Some(child);
+    } else {
+        arena.get_mut(parent).first_child = Some(child);
+    }
+    let p = arena.get_mut(parent);
+    p.last_child = Some(child);
+    p.child_count += 1;
+    if grow {
+        p.has_grow_child = true;
+    }
+}
+
+fn child_iter(arena: &Arena<Node>, idx: usize) -> impl Iterator<Item = usize> + '_ {
+    core::iter::successors(arena.get(idx).first_child, |&c| arena.get(c).next_sibling)
+}
+
+#[derive(Clone, Copy)]
+struct Axis(bool);
+impl Axis {
+    fn main(self, s: Size) -> f32 {
+        if self.0 {
+            s.w
+        } else {
+            s.h
+        }
+    }
+    fn cross(self, s: Size) -> f32 {
+        if self.0 {
+            s.h
+        } else {
+            s.w
+        }
+    }
+    fn size(self, main: f32, cross: f32) -> Size {
+        if self.0 {
+            Size::new(main, cross)
+        } else {
+            Size::new(cross, main)
+        }
+    }
+    fn margin(self, m: crate::geom::Edges) -> (f32, f32, f32, f32) {
+        if self.0 {
+            (m.left, m.top, m.horizontal(), m.vertical())
+        } else {
+            (m.top, m.left, m.vertical(), m.horizontal())
+        }
+    }
+    fn rect(self, ct: Rect, mp: f32, cp: f32, s: Size) -> Rect {
+        if self.0 {
+            Rect::new(ct.x + mp, ct.y + cp, s.w, s.h)
+        } else {
+            Rect::new(ct.x + cp, ct.y + mp, s.w, s.h)
+        }
+    }
+}
+
 /// Snapshot a subtree as a standalone template (links remapped to template
 /// indices, root's `next_sibling` cleared) for `Ui::memo` cloning.
 pub fn capture_subtree(arena: &Arena<Node>, root: usize) -> Vec<Node> {
     fn visit(a: &Arena<Node>, idx: usize, map: &mut FastMap<usize, usize>, out: &mut Vec<Node>) {
         map.insert(idx, out.len());
         out.push(a.get(idx).clone());
-        let mut cur = a.get(idx).first_child;
-        while let Some(c) = cur {
+        for c in child_iter(a, idx) {
             visit(a, c, map, out);
-            cur = a.get(c).next_sibling;
         }
     }
     let (mut map, mut out) = (FastMap::default(), Vec::new());
@@ -262,35 +325,34 @@ pub fn capture_subtree(arena: &Arena<Node>, root: usize) -> Vec<Node> {
 
 /// Children of `idx` in order, without mutating the arena.
 pub fn children(arena: &Arena<Node>, idx: usize) -> Vec<usize> {
-    let (mut out, mut cur) = (Vec::new(), arena.get(idx).first_child);
-    while let Some(i) = cur {
-        out.push(i);
-        cur = arena.get(i).next_sibling;
-    }
-    out
+    child_iter(arena, idx).collect()
 }
 
 /// Fills `hash`, `own_hash` and `subtree_size` for the subtree at `idx` and returns its structural hash.
 pub fn hash_subtree(arena: &mut Arena<Node>, idx: usize) -> u64 {
+    #[inline(always)]
+    fn node_own_hash(n: &Node) -> u64 {
+        let flags = (n.kind as u64)
+            | ((n.text.0 as u64) << 8)
+            | ((n.checked as u64) << 40)
+            | ((n.disabled as u64) << 41)
+            | ((n.child_count as u64) << 42);
+        let mut h = mix_u64(mix_u64(0x2545_f491_4f6c_dd1d, n.id), flags);
+        if n.value != 0.0 {
+            h = mix_u64(h, n.value.to_bits());
+        }
+        if n.custom_hash != 0 {
+            h = mix_u64(h, n.custom_hash);
+        }
+        if let Some(c) = &n.caret {
+            h = mix_u64(h, c.hash() | 1);
+        }
+        mix_u64(h, n.style.hash())
+    }
     fn rec(nodes: &mut [Node], idx: usize) -> (u64, u32) {
         let (own, first) = {
             let n = &mut nodes[idx];
-            let flags = (n.kind as u64)
-                | ((n.text.0 as u64) << 8)
-                | ((n.checked as u64) << 40)
-                | ((n.disabled as u64) << 41)
-                | ((n.child_count as u64) << 42);
-            let mut h = mix_u64(mix_u64(0x2545_f491_4f6c_dd1d, n.id), flags);
-            if n.value != 0.0 {
-                h = mix_u64(h, n.value.to_bits());
-            }
-            if n.custom_hash != 0 {
-                h = mix_u64(h, n.custom_hash);
-            }
-            if let Some(c) = &n.caret {
-                h = mix_u64(h, c.hash() | 1);
-            }
-            let own = mix_u64(h, n.style.hash());
+            let own = node_own_hash(n);
             if n.first_child.is_none() {
                 (n.hash, n.own_hash, n.subtree_size) = (own, own, 1);
                 return (own, 1);
@@ -300,9 +362,17 @@ pub fn hash_subtree(arena: &mut Arena<Node>, idx: usize) -> u64 {
         let (mut h, mut size, mut cur) = (own, 1u32, first);
         while let Some(c) = cur {
             let next = nodes[c].next_sibling;
-            let (ch, cs) = rec(nodes, c);
-            size += cs;
-            h = mix_u64(h, ch);
+            if nodes[c].first_child.is_none() {
+                let cn = &mut nodes[c];
+                let ch = node_own_hash(cn);
+                (cn.hash, cn.own_hash, cn.subtree_size) = (ch, ch, 1);
+                size += 1;
+                h = mix_u64(h, ch);
+            } else {
+                let (ch, cs) = rec(nodes, c);
+                size += cs;
+                h = mix_u64(h, ch);
+            }
             cur = next;
         }
         let n = &mut nodes[idx];
@@ -310,6 +380,87 @@ pub fn hash_subtree(arena: &mut Arena<Node>, idx: usize) -> u64 {
         (h, size)
     }
     rec(arena.as_mut_slice(), idx).0
+}
+
+/// Like [`hash_subtree`], also recording for each arena slot whether its
+/// subtree occupies the exact contiguous range `idx..idx + subtree_size`
+/// in DFS pre-order.
+#[doc(hidden)]
+pub fn hash_subtree_tracked(arena: &mut Arena<Node>, idx: usize, contiguous: &mut Vec<u8>) -> u64 {
+    #[inline(always)]
+    fn node_own_hash(n: &Node) -> u64 {
+        let flags = (n.kind as u64)
+            | ((n.text.0 as u64) << 8)
+            | ((n.checked as u64) << 40)
+            | ((n.disabled as u64) << 41)
+            | ((n.child_count as u64) << 42);
+        let mut h = mix_u64(mix_u64(0x2545_f491_4f6c_dd1d, n.id), flags);
+        if n.value != 0.0 {
+            h = mix_u64(h, n.value.to_bits());
+        }
+        if n.custom_hash != 0 {
+            h = mix_u64(h, n.custom_hash);
+        }
+        if let Some(c) = &n.caret {
+            h = mix_u64(h, c.hash() | 1);
+        }
+        mix_u64(h, n.style.hash())
+    }
+    fn rec(nodes: &mut [Node], contiguous: &mut [u8], idx: usize) -> (u64, u32, bool) {
+        let (own, first) = {
+            let n = &mut nodes[idx];
+            if n.first_child.is_none() {
+                if n.hash != 0 {
+                    // Pre-hashed lazy region placeholder: keep its exact subtree hash and logical size.
+                    contiguous[idx] = 1;
+                    return (n.hash, n.subtree_size, n.subtree_size == 1);
+                }
+                let own = node_own_hash(n);
+                (n.hash, n.own_hash, n.subtree_size) = (own, own, 1);
+                contiguous[idx] = 1;
+                return (own, 1, true);
+            }
+            (node_own_hash(n), n.first_child)
+        };
+        let (mut h, mut size, mut cur, mut contig) = (own, 1u32, first, true);
+        while let Some(c) = cur {
+            let next = nodes[c].next_sibling;
+            let expected = idx + size as usize;
+            if nodes[c].first_child.is_none() {
+                let cn = &mut nodes[c];
+                if cn.hash != 0 && cn.subtree_size > 1 {
+                    contiguous[c] = 1;
+                    contig = false;
+                    size += cn.subtree_size;
+                    h = mix_u64(h, cn.hash);
+                } else {
+                    let ch = node_own_hash(cn);
+                    (cn.hash, cn.own_hash, cn.subtree_size) = (ch, ch, 1);
+                    contiguous[c] = 1;
+                    if c != expected {
+                        contig = false;
+                    }
+                    size += 1;
+                    h = mix_u64(h, ch);
+                }
+            } else {
+                let (ch, cs, cc) = rec(nodes, contiguous, c);
+                if c != expected || !cc {
+                    contig = false;
+                }
+                size += cs;
+                h = mix_u64(h, ch);
+            }
+            cur = next;
+        }
+        let n = &mut nodes[idx];
+        (n.hash, n.own_hash, n.subtree_size) = (h, own, size);
+        contiguous[idx] = u8::from(contig);
+        (h, size, contig)
+    }
+    contiguous.clear();
+    contiguous.resize(arena.alive(), 0);
+    rec(arena.as_mut_slice(), contiguous.as_mut_slice(), idx).0
 }
 
 /// Measured sizes keyed by subtree hash and available size, so unchanged subtrees skip measuring.
@@ -413,15 +564,11 @@ impl LayoutCtx<'_> {
                 node.style.padding,
                 (node.child_count as usize).div_ceil(cols),
             );
-            let (mut cw, mut rh, mut cur, mut i) =
-                (0.0f32, vec![0.0f32; rows], node.first_child, 0);
-            while let Some(c) = cur {
-                let ch = self.arena.get(c);
-                cur = ch.next_sibling;
-                let (cs, m) = (self.measure(c, avail), ch.style.margin);
+            let (mut cw, mut rh) = (0.0f32, vec![0.0f32; rows]);
+            for (i, c) in child_iter(self.arena, idx).enumerate() {
+                let (cs, m) = (self.measure(c, avail), self.arena.get(c).style.margin);
                 cw = cw.max(cs.w + m.horizontal());
                 rh[i / cols] = rh[i / cols].max(cs.h + m.vertical());
-                i += 1;
             }
             let gap = node.style.gap;
             let w = cols as f32 * cw + cols.saturating_sub(1) as f32 * gap + pad.horizontal();
@@ -432,39 +579,26 @@ impl LayoutCtx<'_> {
             )
         } else {
             let (pad, n) = (node.style.padding, node.child_count as usize);
-            let gap = if n > 1 {
-                node.style.gap * (n as f32 - 1.0)
-            } else {
-                0.0
-            };
-            let row = node.style.direction == Direction::Row;
-            let (mut main, mut cross, mut cur) = (0.0f32, 0.0f32, node.first_child);
-            while let Some(c) = cur {
+            let gap = n.saturating_sub(1) as f32 * node.style.gap;
+            let ax = Axis(node.style.direction == Direction::Row);
+            let (mut main, mut cross) = (0.0f32, 0.0f32);
+            for c in child_iter(self.arena, idx) {
                 let ch = self.arena.get(c);
-                cur = ch.next_sibling;
-                let known = (!row && node.style.width.is_some())
+                let known = (!ax.0 && node.style.width.is_some())
                     .then(|| fixed_text_input_height(ch))
                     .flatten();
                 let (cs, m) = (
                     known.unwrap_or_else(|| self.measure(c, avail)),
                     ch.style.margin,
                 );
-                let (cm, cc) = if row {
-                    (cs.w + m.horizontal(), cs.h + m.vertical())
-                } else {
-                    (cs.h + m.vertical(), cs.w + m.horizontal())
-                };
-                main += cm;
-                cross = cross.max(cc);
+                let (_, _, mm, mc) = ax.margin(m);
+                main += ax.main(cs) + mm;
+                cross = cross.max(ax.cross(cs) + mc);
             }
-            let (w, h) = if row {
-                (main + gap + pad.horizontal(), cross + pad.vertical())
-            } else {
-                (cross + pad.horizontal(), main + gap + pad.vertical())
-            };
+            let inner = ax.size(main + gap, cross);
             Size::new(
-                node.style.width.unwrap_or(w),
-                node.style.height.unwrap_or(h),
+                node.style.width.unwrap_or(inner.w + pad.horizontal()),
+                node.style.height.unwrap_or(inner.h + pad.vertical()),
             )
         };
         self.cache.map.insert(key, size);
@@ -524,58 +658,34 @@ impl LayoutCtx<'_> {
             return;
         }
 
-        let row = node.style.direction == Direction::Row;
-        let (cm, cc) = if row { (ct.w, ct.h) } else { (ct.h, ct.w) };
-        let gap_t = if n_kids > 1 {
-            node.style.gap * (n_kids as f32 - 1.0)
-        } else {
-            0.0
-        };
-        let (mut fixed, mut grow, mut cur, avail) = (
-            0.0f32,
-            0.0f32,
-            node.first_child,
-            if row {
-                Size::new(cm, cc)
-            } else {
-                Size::new(cc, cm)
-            },
-        );
-        while let Some(c) = cur {
+        let ax = Axis(node.style.direction == Direction::Row);
+        let avail = Size::new(ct.w, ct.h);
+        let (cm, cc) = (ax.main(avail), ax.cross(avail));
+        let gap_t = n_kids.saturating_sub(1) as f32 * node.style.gap;
+        let (mut fixed, mut grow) = (0.0f32, 0.0f32);
+        for c in child_iter(self.arena, idx) {
             let ch = self.arena.get(c);
-            cur = ch.next_sibling;
-            let known = (!row && node.style.align == Align::Stretch)
+            let known = (!ax.0 && node.style.align == Align::Stretch)
                 .then(|| fixed_text_input_height(ch))
                 .flatten();
-            let (cs, m) = (
-                known.unwrap_or_else(|| self.measure(c, avail)),
-                ch.style.margin,
-            );
+            let cs = known.unwrap_or_else(|| self.measure(c, avail));
             sc.push(cs);
-            fixed += if row {
-                cs.w + m.horizontal()
-            } else {
-                cs.h + m.vertical()
-            };
+            fixed += ax.main(cs) + ax.margin(ch.style.margin).2;
             grow += ch.style.grow.max(0.0);
         }
         let leftover = (cm - fixed - gap_t).max(0.0);
         let mut used = fixed + gap_t;
         if grow > 0.0 {
-            let (mut i, mut cur) = (0, node.first_child);
-            while let Some(c) = cur {
-                let ch = self.arena.get(c);
-                cur = ch.next_sibling;
-                let g = ch.style.grow.max(0.0);
+            for (i, c) in child_iter(self.arena, idx).enumerate() {
+                let g = self.arena.get(c).style.grow.max(0.0);
                 if g > 0.0 {
                     let ex = leftover * g / grow;
-                    if row {
+                    if ax.0 {
                         sc[base + i].w += ex;
                     } else {
                         sc[base + i].h += ex;
                     }
                 }
-                i += 1;
             }
             used = cm;
         }
@@ -593,42 +703,30 @@ impl LayoutCtx<'_> {
                 },
             ),
         };
-        let (mut i, mut cur) = (0, node.first_child);
-        while let Some(c) = cur {
+        for (i, c) in child_iter(self.arena, idx).enumerate() {
             let ch = self.arena.get(c);
-            cur = ch.next_sibling;
-            let (m, mut cs) = (ch.style.margin, sc[base + i]);
-            let (ms, mcs, mm, mc) = if row {
-                (m.left, m.top, m.horizontal(), m.vertical())
-            } else {
-                (m.top, m.left, m.vertical(), m.horizontal())
-            };
+            let (ms, mcs, mm, mc) = ax.margin(ch.style.margin);
+            let cs_raw = sc[base + i];
             let ca = (cc - mc).max(0.0);
-            let exp = if row { ch.style.height } else { ch.style.width };
+            let exp = if ax.0 {
+                ch.style.height
+            } else {
+                ch.style.width
+            };
             let cx = if node.style.align == Align::Stretch {
                 exp.map_or(ca, |v| v.min(ca))
             } else {
-                (if row { cs.h } else { cs.w }).min(ca)
+                ax.cross(cs_raw).min(ca)
             };
-            if row {
-                cs.h = cx;
-            } else {
-                cs.w = cx;
-            }
+            let cs = ax.size(ax.main(cs_raw), cx);
             let off = match node.style.align {
                 Align::Start | Align::Stretch => 0.0,
                 Align::Center => (ca - cx) / 2.0,
                 Align::End => ca - cx,
             };
-            let mp = cursor + ms;
-            let cr = if row {
-                Rect::new(ct.x + mp, ct.y + mcs + off, cs.w, cs.h)
-            } else {
-                Rect::new(ct.x + mcs + off, ct.y + mp, cs.w, cs.h)
-            };
+            let cr = ax.rect(ct, cursor + ms, mcs + off, cs);
             self.arrange(c, cr, rects, order, sc);
-            cursor += (if row { cs.w } else { cs.h }) + mm + node.style.gap + spread;
-            i += 1;
+            cursor += ax.main(cs) + mm + node.style.gap + spread;
         }
         sc.truncate(base);
     }
@@ -687,6 +785,738 @@ pub fn arrange(
 ) {
     arrange_ex(arena, interner, text, cache, idx, rect, rects, order, None);
 }
+/// Compact per-node retained metadata for cache-friendly flat diffing.
+#[doc(hidden)]
+#[derive(Clone, Copy, Default)]
+pub struct FrameMeta {
+    pub id: NodeId,
+    pub own_hash: u64,
+    pub rect: Rect,
+}
+
+/// Cached previous-frame measurement entry indexed by arena slot.
+#[doc(hidden)]
+#[derive(Clone, Copy, Default)]
+pub struct MeasuredSlot {
+    pub hash: u64,
+    pub kw: u32,
+    pub kh: u32,
+    pub size: Size,
+    pub valid: bool,
+}
+
+struct FlatLayoutCtx<'a, F> {
+    arena: &'a Arena<Node>,
+    interner: &'a Interner,
+    text: &'a mut TextCache,
+    cache: &'a mut LayoutCache,
+    customs: Option<&'a WidgetRegistry>,
+    prev_measured: &'a [MeasuredSlot],
+    cur_measured: &'a mut [MeasuredSlot],
+    prev_nodes: &'a [Node],
+    prev_rects: &'a [Rect],
+    prev_contiguous: &'a [u8],
+    cur_contiguous: &'a [u8],
+    can_skip_subtrees: bool,
+    lazy_measure: F,
+}
+
+impl<F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Option<Size>>
+    FlatLayoutCtx<'_, F>
+{
+    #[inline]
+    fn measure(&mut self, idx: usize, prev_idx: Option<usize>, avail: Size) -> Size {
+        let node = self.arena.get(idx);
+        if !matches!(node.kind, Kind::Container | Kind::Custom) {
+            if let (Some(w), Some(h)) = (node.style.width, node.style.height) {
+                return Size::new(w, h);
+            }
+        }
+        let no_customs = self.customs.is_none_or(|c| c.is_empty());
+        let (kw, kh) = match node.kind {
+            Kind::Container => (
+                avail.w.to_bits(),
+                if no_customs { 0 } else { avail.h.to_bits() },
+            ),
+            Kind::Custom => (avail.w.to_bits(), avail.h.to_bits()),
+            Kind::Label => (avail.w.to_bits(), 0),
+            _ => (0, 0),
+        };
+        let cm = self.cur_measured[idx];
+        if cm.valid && cm.hash == node.hash && cm.kw == kw && cm.kh == kh {
+            self.cache.hits += 1;
+            return cm.size;
+        }
+        if let Some(pm) = prev_idx.and_then(|pi| self.prev_measured.get(pi)) {
+            if pm.valid && pm.hash == node.hash && pm.kw == kw && pm.kh == kh {
+                self.cache.hits += 1;
+                self.cur_measured[idx] = *pm;
+                return pm.size;
+            }
+        }
+        let key = (node.hash, kw, kh);
+        if let Some(&s) = self.cache.map.get(&key) {
+            self.cache.hits += 1;
+            self.cur_measured[idx] = MeasuredSlot {
+                hash: node.hash,
+                kw,
+                kh,
+                size: s,
+                valid: true,
+            };
+            return s;
+        }
+        if node.kind == Kind::Container && node.child_count == 0 && node.subtree_size > 1 {
+            if let Some(size) =
+                (self.lazy_measure)(idx, avail, self.interner, self.text, self.cache)
+            {
+                self.cur_measured[idx] = MeasuredSlot {
+                    hash: node.hash,
+                    kw,
+                    kh,
+                    size,
+                    valid: true,
+                };
+                return size;
+            }
+        }
+        self.cache.misses += 1;
+        let prev_first = prev_idx.and_then(|pi| {
+            let pn = self.prev_nodes.get(pi)?;
+            (pn.id == node.id && pn.child_count == node.child_count)
+                .then_some(pn.first_child)
+                .flatten()
+        });
+        let size = if node.kind != Kind::Container {
+            LayoutCtx {
+                arena: self.arena,
+                interner: self.interner,
+                text: self.text,
+                cache: self.cache,
+                customs: self.customs,
+            }
+            .leaf(node, avail)
+        } else if let Some(cols) = node.style.grid_cols.filter(|&c| c > 0) {
+            let (pad, rows) = (
+                node.style.padding,
+                (node.child_count as usize).div_ceil(cols),
+            );
+            let (mut cw, mut rh) = (0.0f32, vec![0.0f32; rows]);
+            let mut pc = prev_first;
+            for (i, c) in child_iter(self.arena, idx).enumerate() {
+                let (cs, m) = (self.measure(c, pc, avail), self.arena.get(c).style.margin);
+                cw = cw.max(cs.w + m.horizontal());
+                rh[i / cols] = rh[i / cols].max(cs.h + m.vertical());
+                pc = pc.and_then(|p| self.prev_nodes[p].next_sibling);
+            }
+            let gap = node.style.gap;
+            let w = cols as f32 * cw + cols.saturating_sub(1) as f32 * gap + pad.horizontal();
+            let h = rh.iter().sum::<f32>() + rows.saturating_sub(1) as f32 * gap + pad.vertical();
+            Size::new(
+                node.style.width.unwrap_or(w),
+                node.style.height.unwrap_or(h),
+            )
+        } else {
+            let (pad, n) = (node.style.padding, node.child_count as usize);
+            let gap = n.saturating_sub(1) as f32 * node.style.gap;
+            let ax = Axis(node.style.direction == Direction::Row);
+            let (mut main, mut cross) = (0.0f32, 0.0f32);
+            let mut pc = prev_first;
+            for c in child_iter(self.arena, idx) {
+                let ch = self.arena.get(c);
+                let known = (!ax.0 && node.style.width.is_some())
+                    .then(|| fixed_text_input_height(ch))
+                    .flatten();
+                let (cs, m) = (
+                    known.unwrap_or_else(|| self.measure(c, pc, avail)),
+                    ch.style.margin,
+                );
+                let (_, _, mm, mc) = ax.margin(m);
+                main += ax.main(cs) + mm;
+                cross = cross.max(ax.cross(cs) + mc);
+                pc = pc.and_then(|p| self.prev_nodes[p].next_sibling);
+            }
+            let inner = ax.size(main + gap, cross);
+            Size::new(
+                node.style.width.unwrap_or(inner.w + pad.horizontal()),
+                node.style.height.unwrap_or(inner.h + pad.vertical()),
+            )
+        };
+        self.cache.map.insert(key, size);
+        self.cur_measured[idx] = MeasuredSlot {
+            hash: node.hash,
+            kw,
+            kh,
+            size,
+            valid: true,
+        };
+        size
+    }
+
+    fn arrange(
+        &mut self,
+        idx: usize,
+        prev_idx: Option<usize>,
+        rect: Rect,
+        rects: &mut [Rect],
+        order: &mut Vec<u32>,
+        sc: &mut Vec<Size>,
+    ) {
+        let node = self.arena.get(idx);
+        rects[idx] = rect;
+        order.push(idx as u32);
+        if node.kind != Kind::Container || node.child_count == 0 {
+            return;
+        }
+        // Unchanged contiguous subtree skip: copy previous rects & order in bulk!
+        if self.can_skip_subtrees && self.cur_contiguous[idx] != 0 {
+            if let Some(pi) = prev_idx {
+                if pi < self.prev_nodes.len()
+                    && self.prev_contiguous.get(pi).copied().unwrap_or(0) != 0
+                {
+                    let pn = &self.prev_nodes[pi];
+                    let sz = node.subtree_size as usize;
+                    if sz > 1
+                        && pn.id == node.id
+                        && pn.hash == node.hash
+                        && pn.subtree_size == node.subtree_size
+                        && self.prev_rects[pi] == rect
+                        && pi + sz <= self.prev_rects.len()
+                        && idx + sz <= rects.len()
+                    {
+                        rects[idx + 1..idx + sz].copy_from_slice(&self.prev_rects[pi + 1..pi + sz]);
+                        if pi + sz <= self.prev_measured.len()
+                            && idx + sz <= self.cur_measured.len()
+                        {
+                            self.cur_measured[idx + 1..idx + sz]
+                                .copy_from_slice(&self.prev_measured[pi + 1..pi + sz]);
+                        }
+                        order.extend((idx as u32 + 1)..(idx + sz) as u32);
+                        return;
+                    }
+                }
+            }
+        }
+        let prev_first = prev_idx.and_then(|pi| {
+            let pn = self.prev_nodes.get(pi)?;
+            (pn.id == node.id && pn.child_count == node.child_count)
+                .then_some(pn.first_child)
+                .flatten()
+        });
+        let pad = node.style.padding;
+        let ct = Rect::new(
+            rect.x + pad.left,
+            rect.y + pad.top,
+            (rect.w - pad.horizontal()).max(0.0),
+            (rect.h - pad.vertical()).max(0.0),
+        );
+        let n_kids = node.child_count as usize;
+
+        if let Some(cols) = node.style.grid_cols.filter(|&c| c > 0) {
+            let base = sc.len();
+            sc.reserve(n_kids);
+            let gap = node.style.gap;
+            let cw = ((ct.w - (cols - 1) as f32 * gap) / cols as f32).max(0.0);
+            let kids = children(self.arena, idx);
+            let mut pc = prev_first;
+            for &c in &kids {
+                sc.push(self.measure(c, pc, Size::new(cw, ct.h)));
+                pc = pc.and_then(|p| self.prev_nodes[p].next_sibling);
+            }
+            let (mut y, mut row) = (ct.y, 0usize);
+            let mut pc = prev_first;
+            while row * cols < kids.len() {
+                let end = ((row + 1) * cols).min(kids.len());
+                let rh = (row * cols..end).fold(0.0f32, |m, k| m.max(sc[base + k].h));
+                for col in 0..(end - row * cols) {
+                    let (k, cc) = (row * cols + col, kids[row * cols + col]);
+                    let (cs, m) = (sc[base + k], self.arena.get(cc).style.margin);
+                    let w = if node.style.align == Align::Stretch {
+                        (cw - m.horizontal()).max(0.0)
+                    } else {
+                        cs.w.min(cw)
+                    };
+                    let cr = Rect::new(ct.x + col as f32 * (cw + gap) + m.left, y + m.top, w, cs.h);
+                    self.arrange(cc, pc, cr, rects, order, sc);
+                    pc = pc.and_then(|p| self.prev_nodes[p].next_sibling);
+                }
+                y += rh + gap;
+                row += 1;
+            }
+            sc.truncate(base);
+            return;
+        }
+
+        let ax = Axis(node.style.direction == Direction::Row);
+        let avail = Size::new(ct.w, ct.h);
+        let (cm, cc) = (ax.main(avail), ax.cross(avail));
+        let stretch = node.style.align == Align::Stretch;
+        let gap = node.style.gap;
+
+        // Single-pass fast path: Justify::Start with no growing children needs
+        // no scratch buffer and only one linked-list traversal.
+        if node.style.justify == Justify::Start && !node.has_grow_child {
+            let mut cursor = 0.0f32;
+            let mut pc = prev_first;
+            let mut cur = node.first_child;
+            while let Some(c) = cur {
+                let ch = self.arena.get(c);
+                cur = ch.next_sibling;
+                let known = (!ax.0 && stretch)
+                    .then(|| fixed_text_input_height(ch))
+                    .flatten();
+                let cs_raw = known.unwrap_or_else(|| self.measure(c, pc, avail));
+                let (ms, mcs, mm, mc) = ax.margin(ch.style.margin);
+                let ca = (cc - mc).max(0.0);
+                let exp = if ax.0 {
+                    ch.style.height
+                } else {
+                    ch.style.width
+                };
+                let cx = if stretch {
+                    exp.map_or(ca, |v| v.min(ca))
+                } else {
+                    ax.cross(cs_raw).min(ca)
+                };
+                let cs = ax.size(ax.main(cs_raw), cx);
+                let off = match node.style.align {
+                    Align::Start | Align::Stretch => 0.0,
+                    Align::Center => (ca - cx) / 2.0,
+                    Align::End => ca - cx,
+                };
+                let cr = ax.rect(ct, cursor + ms, mcs + off, cs);
+                if ch.kind != Kind::Container || ch.child_count == 0 {
+                    rects[c] = cr;
+                    order.push(c as u32);
+                } else {
+                    self.arrange(c, pc, cr, rects, order, sc);
+                }
+                cursor += ax.main(cs) + mm + gap;
+                pc = pc.and_then(|p| self.prev_nodes[p].next_sibling);
+            }
+            return;
+        }
+
+        let base = sc.len();
+        sc.reserve(n_kids);
+        let gap_t = n_kids.saturating_sub(1) as f32 * gap;
+        let (mut fixed, mut grow) = (0.0f32, 0.0f32);
+        let mut pc = prev_first;
+        for c in child_iter(self.arena, idx) {
+            let ch = self.arena.get(c);
+            let known = (!ax.0 && stretch)
+                .then(|| fixed_text_input_height(ch))
+                .flatten();
+            let cs = known.unwrap_or_else(|| self.measure(c, pc, avail));
+            sc.push(cs);
+            fixed += ax.main(cs) + ax.margin(ch.style.margin).2;
+            grow += ch.style.grow.max(0.0);
+            pc = pc.and_then(|p| self.prev_nodes[p].next_sibling);
+        }
+        let leftover = (cm - fixed - gap_t).max(0.0);
+        let mut used = fixed + gap_t;
+        if grow > 0.0 {
+            for (i, c) in child_iter(self.arena, idx).enumerate() {
+                let g = self.arena.get(c).style.grow.max(0.0);
+                if g > 0.0 {
+                    let ex = leftover * g / grow;
+                    if ax.0 {
+                        sc[base + i].w += ex;
+                    } else {
+                        sc[base + i].h += ex;
+                    }
+                }
+            }
+            used = cm;
+        }
+        let free = (cm - used).max(0.0);
+        let (mut cursor, spread) = match node.style.justify {
+            Justify::Start => (0.0, 0.0),
+            Justify::Center => (free / 2.0, 0.0),
+            Justify::End => (free, 0.0),
+            Justify::SpaceBetween => (
+                0.0,
+                if n_kids > 1 {
+                    free / (n_kids as f32 - 1.0)
+                } else {
+                    0.0
+                },
+            ),
+        };
+        let mut pc = prev_first;
+        for (i, c) in child_iter(self.arena, idx).enumerate() {
+            let ch = self.arena.get(c);
+            let (ms, mcs, mm, mc) = ax.margin(ch.style.margin);
+            let cs_raw = sc[base + i];
+            let ca = (cc - mc).max(0.0);
+            let exp = if ax.0 {
+                ch.style.height
+            } else {
+                ch.style.width
+            };
+            let cx = if stretch {
+                exp.map_or(ca, |v| v.min(ca))
+            } else {
+                ax.cross(cs_raw).min(ca)
+            };
+            let cs = ax.size(ax.main(cs_raw), cx);
+            let off = match node.style.align {
+                Align::Start | Align::Stretch => 0.0,
+                Align::Center => (ca - cx) / 2.0,
+                Align::End => ca - cx,
+            };
+            let cr = ax.rect(ct, cursor + ms, mcs + off, cs);
+            if ch.kind != Kind::Container || ch.child_count == 0 {
+                rects[c] = cr;
+                order.push(c as u32);
+            } else {
+                self.arrange(c, pc, cr, rects, order, sc);
+            }
+            cursor += ax.main(cs) + mm + gap + spread;
+            pc = pc.and_then(|p| self.prev_nodes[p].next_sibling);
+        }
+        sc.truncate(base);
+    }
+}
+
+/// Zero-HashMap flat arrangement into arena-indexed slices.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn arrange_flat<F>(
+    arena: &Arena<Node>,
+    interner: &Interner,
+    text: &mut TextCache,
+    cache: &mut LayoutCache,
+    idx: usize,
+    rect: Rect,
+    rects: &mut [Rect],
+    order: &mut Vec<u32>,
+    sc: &mut Vec<Size>,
+    customs: Option<&WidgetRegistry>,
+    prev_measured: &[MeasuredSlot],
+    cur_measured: &mut [MeasuredSlot],
+    prev_nodes: &[Node],
+    prev_rects: &[Rect],
+    prev_contiguous: &[u8],
+    cur_contiguous: &[u8],
+    can_skip_subtrees: bool,
+    lazy_measure: F,
+) where
+    F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Option<Size>,
+{
+    let prev_root = (idx < prev_nodes.len()).then_some(idx);
+    FlatLayoutCtx {
+        arena,
+        interner,
+        text,
+        cache,
+        customs,
+        prev_measured,
+        cur_measured,
+        prev_nodes,
+        prev_rects,
+        prev_contiguous,
+        cur_contiguous,
+        can_skip_subtrees,
+        lazy_measure,
+    }
+    .arrange(idx, prev_root, rect, rects, order, sc);
+}
+
+/// Zero-HashMap flat frame diff with O(1) contiguous & lazy-region subtree
+/// skipping and exact HashMap fallback when tree structure changes.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn diff_flat(
+    prev_meta: &[FrameMeta],
+    prev_nodes: &[Node],
+    cur_nodes: &[Node],
+    cur_rects: &[Rect],
+    prev_contiguous: &[u8],
+    cur_contiguous: &[u8],
+    prev_lazy: &[u32],
+    cur_lazy: &[u32],
+    can_skip_subtrees: bool,
+) -> Damage {
+    let mut d = Damage::default();
+    if prev_meta.is_empty() {
+        for &r in cur_rects {
+            d.add(r);
+        }
+        return d;
+    }
+    let (plen, clen) = (prev_meta.len(), cur_nodes.len());
+    let (mut pi, mut ci) = (0usize, 0usize);
+    let mut diverged = false;
+    while ci < clen && pi < plen {
+        let pm = prev_meta[pi];
+        let cn = &cur_nodes[ci];
+        if pm.id != cn.id {
+            diverged = true;
+            break;
+        }
+        let nr = cur_rects[ci];
+        let p_is_lazy = prev_lazy.get(pi).copied().unwrap_or(u32::MAX) != u32::MAX;
+        let c_is_lazy = cur_lazy.get(ci).copied().unwrap_or(u32::MAX) != u32::MAX;
+        let p_span = if p_is_lazy {
+            Some(1usize)
+        } else if prev_contiguous.get(pi).copied().unwrap_or(0) != 0 && pi < prev_nodes.len() {
+            Some(prev_nodes[pi].subtree_size as usize)
+        } else {
+            None
+        };
+        let c_span = if c_is_lazy {
+            Some(1usize)
+        } else if cur_contiguous.get(ci).copied().unwrap_or(0) != 0 {
+            Some(cn.subtree_size as usize)
+        } else {
+            None
+        };
+        if can_skip_subtrees && pi < prev_nodes.len() {
+            if let (Some(ps), Some(cs)) = (p_span, c_span) {
+                let pn = &prev_nodes[pi];
+                if (ps > 1 || cs > 1 || p_is_lazy || c_is_lazy)
+                    && pn.hash == cn.hash
+                    && pn.subtree_size == cn.subtree_size
+                    && pm.rect == nr
+                {
+                    pi += ps;
+                    ci += cs;
+                    continue;
+                }
+                // Changed region transitioning between lazy and expanded (or moved lazy region).
+                if p_is_lazy || c_is_lazy {
+                    let mut u = pm.rect.union(nr);
+                    if !c_is_lazy {
+                        for &r in &cur_rects[ci..ci + cs] {
+                            u = u.union(r);
+                        }
+                    }
+                    if !p_is_lazy {
+                        for pm2 in &prev_meta[pi..pi + ps] {
+                            u = u.union(pm2.rect);
+                        }
+                    }
+                    d.add(u);
+                    pi += ps;
+                    ci += cs;
+                    continue;
+                }
+            }
+        }
+        if pm.own_hash != cn.own_hash || pm.rect != nr {
+            d.add(pm.rect.union(nr));
+        }
+        pi += 1;
+        ci += 1;
+    }
+    if !diverged {
+        if ci < clen {
+            for &r in &cur_rects[ci..clen] {
+                d.add(r);
+            }
+        }
+        if pi < plen {
+            for pm in &prev_meta[pi..plen] {
+                d.add(pm.rect);
+            }
+        }
+        return d;
+    }
+    // Structural change fallback: exact map diff over all nodes.
+    d.clear();
+    #[cfg(feature = "std")]
+    let mut old_map: FastMap<NodeId, (Rect, u64, u64)> =
+        FastMap::with_capacity_and_hasher(plen, BuildFastHasher);
+    #[cfg(not(feature = "std"))]
+    let mut old_map: FastMap<NodeId, (Rect, u64, u64)> = FastMap::default();
+    for (idx, pm) in prev_meta.iter().enumerate() {
+        let sh = prev_nodes.get(idx).map_or(pm.own_hash, |n| n.hash);
+        old_map.insert(pm.id, (pm.rect, pm.own_hash, sh));
+    }
+    #[cfg(feature = "std")]
+    let mut seen: FastMap<NodeId, ()> = FastMap::with_capacity_and_hasher(clen, BuildFastHasher);
+    #[cfg(not(feature = "std"))]
+    let mut seen: FastMap<NodeId, ()> = FastMap::default();
+    for (idx, cn) in cur_nodes.iter().enumerate() {
+        let nr = cur_rects[idx];
+        seen.insert(cn.id, ());
+        let c_is_lazy = cur_lazy.get(idx).copied().unwrap_or(u32::MAX) != u32::MAX;
+        match old_map.get(&cn.id) {
+            None => d.add(nr),
+            Some(&(or, oh, sh)) => {
+                let changed = if c_is_lazy {
+                    sh != cn.hash || or != nr
+                } else {
+                    oh != cn.own_hash || or != nr
+                };
+                if changed {
+                    d.add(or.union(nr));
+                }
+            }
+        }
+    }
+    for pm in prev_meta {
+        if !seen.contains_key(&pm.id) {
+            d.add(pm.rect);
+        }
+    }
+    d
+}
+
+/// Zero-HashMap flat scene builder using arena-indexed rects, safe viewport
+/// culling, and lazy region emission.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_scene_flat<F>(
+    arena: &Arena<Node>,
+    idx: usize,
+    rects: &[Rect],
+    lazy_slots: &[u32],
+    interner: &mut Interner,
+    text: &mut TextCache,
+    hover: Option<Point>,
+    items: &mut Vec<DisplayItem>,
+    customs: Option<&WidgetRegistry>,
+    viewport: Rect,
+    damage_bounds: Rect,
+    emit_lazy: F,
+) where
+    F: FnMut(u32, Rect, &mut Interner, &mut TextCache, &mut Vec<DisplayItem>),
+{
+    struct FlatSceneCtx<'a, F> {
+        arena: &'a Arena<Node>,
+        rects: &'a [Rect],
+        lazy_slots: &'a [u32],
+        interner: &'a mut Interner,
+        text: &'a mut TextCache,
+        hover: Option<Point>,
+        items: &'a mut Vec<DisplayItem>,
+        customs: Option<&'a WidgetRegistry>,
+        viewport: Rect,
+        damage_bounds: Rect,
+        union_vp: Rect,
+        shaped: bool,
+        emit_lazy: F,
+    }
+    impl<F: FnMut(u32, Rect, &mut Interner, &mut TextCache, &mut Vec<DisplayItem>)>
+        FlatSceneCtx<'_, F>
+    {
+        #[inline]
+        fn visible_in(&self, node: &Node, rect: Rect, vp: Rect) -> bool {
+            match node.kind {
+                Kind::Container | Kind::Progress | Kind::Image => !rect.intersect(vp).is_empty(),
+                Kind::Custom => true,
+                Kind::Label | Kind::Button | Kind::TextInput | Kind::Checkbox | Kind::Slider => {
+                    if !self.shaped {
+                        let bot = rect.bottom().max(rect.y + node.style.font_size * 1.25);
+                        rect.x < vp.right() && rect.y < vp.bottom() && bot > vp.y
+                    } else {
+                        let m = node.style.font_size * 2.0 + 4.0;
+                        rect.x < vp.right() + m
+                            && rect.y < vp.bottom() + m
+                            && rect.bottom() > vp.y - m
+                    }
+                }
+            }
+        }
+        #[inline]
+        fn visible(&self, node: &Node, rect: Rect) -> bool {
+            self.visible_in(node, rect, self.viewport)
+                || (!self.damage_bounds.is_empty()
+                    && self.visible_in(node, rect, self.damage_bounds))
+        }
+        #[inline]
+        fn lazy_visible_in(&self, rect: Rect, vp: Rect) -> bool {
+            let m = if self.shaped { 36.0 } else { 0.0 };
+            rect.x < vp.right() + m
+                && rect.right() > vp.x - m
+                && rect.y < vp.bottom() + m
+                && rect.bottom() > vp.y - m
+        }
+        #[inline]
+        fn lazy_visible(&self, rect: Rect) -> bool {
+            self.lazy_visible_in(rect, self.viewport)
+                || (!self.damage_bounds.is_empty()
+                    && self.lazy_visible_in(rect, self.damage_bounds))
+        }
+        fn walk(&mut self, idx: usize) {
+            let node = self.arena.get(idx);
+            let rect = self.rects[idx];
+            let slot = self.lazy_slots.get(idx).copied().unwrap_or(u32::MAX);
+            if slot != u32::MAX {
+                if self.lazy_visible(rect) {
+                    (self.emit_lazy)(slot, rect, self.interner, self.text, self.items);
+                }
+                return;
+            }
+            if self.visible(node, rect) {
+                let mut sc = SceneCtx {
+                    arena: self.arena,
+                    rects: None,
+                    interner: self.interner,
+                    text: self.text,
+                    hover: self.hover,
+                    items: self.items,
+                    customs: self.customs,
+                    viewport: Some(self.union_vp),
+                };
+                sc.emit_node(node, rect);
+            }
+            let mut cur = node.first_child;
+            while let Some(c) = cur {
+                cur = self.arena.get(c).next_sibling;
+                let cn = self.arena.get(c);
+                if cn.first_child.is_none() {
+                    let cslot = self.lazy_slots.get(c).copied().unwrap_or(u32::MAX);
+                    let cr = self.rects[c];
+                    if cslot != u32::MAX {
+                        if self.lazy_visible(cr) {
+                            (self.emit_lazy)(cslot, cr, self.interner, self.text, self.items);
+                        }
+                    } else if self.visible(cn, cr) {
+                        let mut sc = SceneCtx {
+                            arena: self.arena,
+                            rects: None,
+                            interner: self.interner,
+                            text: self.text,
+                            hover: self.hover,
+                            items: self.items,
+                            customs: self.customs,
+                            viewport: Some(self.union_vp),
+                        };
+                        sc.emit_node(cn, cr);
+                    }
+                } else {
+                    self.walk(c);
+                }
+            }
+        }
+    }
+    let shaped = text.system().is_some();
+    let union_vp = if damage_bounds.is_empty() {
+        viewport
+    } else {
+        viewport.union(damage_bounds)
+    };
+    FlatSceneCtx {
+        arena,
+        rects,
+        lazy_slots,
+        interner,
+        text,
+        hover,
+        items,
+        customs,
+        viewport,
+        damage_bounds,
+        union_vp,
+        shaped,
+        emit_lazy,
+    }
+    .walk(idx);
+}
+
 /// `arrange` with a custom-widget registry (for `Kind::Custom` subtrees).
 #[allow(clippy::too_many_arguments)]
 pub fn arrange_ex(
@@ -718,18 +1548,27 @@ pub struct Damage {
 }
 impl Damage {
     /// Adds a region, merging it into an existing one when that is cheaper than drawing both.
-    pub fn add(&mut self, r: Rect) {
+    pub fn add(&mut self, mut r: Rect) {
         if r.is_empty() {
             return;
         }
-        for ex in &mut self.rects {
-            let u = ex.union(r);
-            if ex.intersect(r.inflate(1.0)).area() > 0.0
-                || ex.intersect(r).area() > 0.0
-                || u.area() <= ex.area() + r.area() + 4096.0
-            {
-                *ex = u;
-                return;
+        loop {
+            let mut merged = None;
+            let r_inf = r.inflate(1.0);
+            let r_area = r.area();
+            for (i, ex) in self.rects.iter().enumerate() {
+                let u = ex.union(r);
+                if ex.intersect(r_inf).area() > 0.0 || u.area() <= ex.area() + r_area + 4096.0 {
+                    r = u;
+                    merged = Some(i);
+                    break;
+                }
+            }
+            match merged {
+                Some(i) => {
+                    self.rects.swap_remove(i);
+                }
+                None => break,
             }
         }
         self.rects.push(r);
@@ -838,6 +1677,38 @@ impl SpatialIndex {
         }
         ix
     }
+    /// Indexes flat arena rects for hit testing; `order` is arena indices in paint order.
+    #[doc(hidden)]
+    pub fn build_flat(nodes: &[Node], rects: &[Rect], order: &[u32]) -> Self {
+        let mut ix = Self::default();
+        let cell = ix.cell;
+        for (pos, &idx) in order.iter().enumerate() {
+            let idx = idx as usize;
+            let r = rects[idx];
+            if r.is_empty() {
+                continue;
+            }
+            let id = nodes[idx].id;
+            let (x0, x1) = (
+                floorf(r.x / cell) as i32,
+                floorf((r.right() - 0.01) / cell) as i32,
+            );
+            let (y0, y1) = (
+                floorf(r.y / cell) as i32,
+                floorf((r.bottom() - 0.01) / cell) as i32,
+            );
+            if ((x1 - x0 + 1) * (y1 - y0 + 1)).max(0) > 64 {
+                ix.large.push((pos, id));
+            } else {
+                for cx in x0..=x1 {
+                    for cy in y0..=y1 {
+                        ix.map.entry((cx, cy)).or_default().push((pos, id));
+                    }
+                }
+            }
+        }
+        ix
+    }
     /// Candidate node ids containing `p`, topmost (latest paint order) first.
     pub fn query(&self, p: Point, rects: &FastMap<NodeId, Rect>) -> Vec<NodeId> {
         let key = (
@@ -886,7 +1757,7 @@ pub fn diff(
 
 struct SceneCtx<'a> {
     arena: &'a Arena<Node>,
-    rects: &'a FastMap<NodeId, Rect>,
+    rects: Option<&'a FastMap<NodeId, Rect>>,
     interner: &'a mut Interner,
     text: &'a mut TextCache,
     hover: Option<Point>,
@@ -896,9 +1767,46 @@ struct SceneCtx<'a> {
 }
 
 impl SceneCtx<'_> {
+    fn push_rect(&mut self, rect: Rect, color: Color, radius: f32, border: Option<Color>) {
+        self.items.push(DisplayItem::Rect {
+            rect,
+            color,
+            radius,
+            border,
+        });
+    }
+
+    fn push_text(&mut self, x: f32, y: f32, text: InternId, st: &Style) {
+        self.items.push(DisplayItem::Text(TextItem {
+            origin: Point::new(x, y),
+            text,
+            size: st.font_size,
+            color: st.fg,
+        }));
+    }
+
+    fn emit_bar(&mut self, track: Rect, st: &Style, value: f64) -> f32 {
+        self.push_rect(
+            track,
+            st.border.unwrap_or(Color::from_hex(0x3c3c48)),
+            2.0,
+            None,
+        );
+        let fw = track.w * value.clamp(0.0, 1.0) as f32;
+        if fw > 0.0 {
+            self.push_rect(
+                Rect::new(track.x, track.y, fw, track.h),
+                st.bg.unwrap_or(Color::from_hex(0x2e8bff)),
+                2.0,
+                None,
+            );
+        }
+        fw
+    }
+
     fn walk(&mut self, idx: usize) {
         let node = self.arena.get(idx);
-        let rect = self.rects[&node.id];
+        let rect = self.rects.unwrap()[&node.id];
         let vis = !matches!(node.kind, Kind::Container | Kind::Progress | Kind::Image)
             || self
                 .viewport
@@ -906,9 +1814,7 @@ impl SceneCtx<'_> {
         if vis {
             self.emit_node(node, rect);
         }
-        let mut cur = node.first_child;
-        while let Some(c) = cur {
-            cur = self.arena.get(c).next_sibling;
+        for c in child_iter(self.arena, idx) {
             self.walk(c);
         }
     }
@@ -917,15 +1823,14 @@ impl SceneCtx<'_> {
     /// single-line text is windowed to the box (no clip primitive needed).
     fn emit_field_text(&mut self, node: &Node, rect: Rect) {
         use crate::text_edit::{nearest_boundary, FieldGeom};
-        let st = &node.style;
-        let fs = st.font_size;
-        let sys = self.text.system();
-        let measure = |s: &str| sys.map_or_else(|| measure_text_size(s, fs), |t| t.measure(s, fs));
+        let (st, fs) = (&node.style, node.style.font_size);
+        let sys = self.text.active_system();
+        let measure = |s: &str| sys.measure(s, fs);
         let full = self.interner.resolve(node.text);
         let caret = node.caret;
         let g = FieldGeom::new(rect, st, full, caret.map(|c| c.cursor as usize), &measure);
         let w = |s: &str| measure(s).w;
-        let mut out: Vec<DisplayItem> = Vec::new();
+        let mut overlays: Vec<(Rect, Color)> = Vec::new();
         let mut text_items: Vec<(f32, f32, &str)> = Vec::new();
         let (sel_color, pre_color) = (Color::rgba(46, 139, 255, 110), st.fg);
         let (lo, hi) = caret.map_or((0, 0), |c| {
@@ -971,20 +1876,10 @@ impl SceneCtx<'_> {
                 if hi > le {
                     x1 += fs * 0.3; // the selected newline
                 }
-                out.push(DisplayItem::Rect {
-                    rect: Rect::new(x0, y, x1 - x0, g.line_h),
-                    color: sel_color,
-                    radius: 0.0,
-                    border: None,
-                });
+                overlays.push((Rect::new(x0, y, x1 - x0, g.line_h), sel_color));
             }
             if let Some((x0, x1)) = span(ps, pe) {
-                out.push(DisplayItem::Rect {
-                    rect: Rect::new(x0, y + g.line_h - 2.0, x1 - x0, 1.0),
-                    color: pre_color,
-                    radius: 0.0,
-                    border: None,
-                });
+                overlays.push((Rect::new(x0, y + g.line_h - 2.0, x1 - x0, 1.0), pre_color));
             }
             if b1 > b0 {
                 text_items.push((g.x + w(&line[..b0]) - g.scroll, y, &line[b0..b1]));
@@ -998,50 +1893,28 @@ impl SceneCtx<'_> {
             .into_iter()
             .map(|(x, y, t)| (x, y, t.to_owned()))
             .collect();
-        self.items.extend(out);
+        for (rect, color) in overlays {
+            self.push_rect(rect, color, 0.0, None);
+        }
         for (x, y, t) in items {
             let id = if single_whole {
                 node.text
             } else {
                 self.interner.get_or_intern(&t)
             };
-            self.items.push(DisplayItem::Text(TextItem {
-                origin: Point::new(x, y),
-                text: id,
-                size: fs,
-                color: st.fg,
-            }));
+            self.push_text(x, y, id, st);
         }
         if let Some(r) = caret_rect {
-            self.items.push(DisplayItem::Rect {
-                rect: r,
-                color: st.fg,
-                radius: 0.0,
-                border: None,
-            });
+            self.push_rect(r, st.fg, 0.0, None);
         }
     }
 
     fn emit_node(&mut self, node: &Node, rect: Rect) {
         let (st, r, hex) = (&node.style, Rect::new, Color::from_hex);
-        let ri = |rect, color, radius, border| DisplayItem::Rect {
-            rect,
-            color,
-            radius,
-            border,
-        };
-        let ti = |x, y, text| {
-            DisplayItem::Text(TextItem {
-                origin: Point::new(x, y),
-                text,
-                size: st.font_size,
-                color: st.fg,
-            })
-        };
         match node.kind {
             Kind::Container => {
                 if let Some(bg) = st.bg {
-                    self.items.push(ri(rect, bg, st.radius, st.border));
+                    self.push_rect(rect, bg, st.radius, st.border);
                 }
             }
             Kind::Label => {
@@ -1066,16 +1939,16 @@ impl SceneCtx<'_> {
                     let xh = x0 + w(hi) + if c.select_eol { fs * 0.4 } else { 0.0 };
                     let caret_rect = (!c.hide_caret).then(|| r(xc, y0, 1.5, fs * 1.25));
                     if xh > xl {
-                        self.items.push(ri(
+                        self.push_rect(
                             r(xl, y0, xh - xl, fs * 1.25),
                             Color::rgba(46, 139, 255, 110),
                             0.0,
                             None,
-                        ));
+                        );
                     }
-                    self.items.push(ti(x0, y0, node.text));
+                    self.push_text(x0, y0, node.text, st);
                     if let Some(cr) = caret_rect {
-                        self.items.push(ri(cr, st.fg, 0.0, None));
+                        self.push_rect(cr, st.fg, 0.0, None);
                     }
                     return;
                 }
@@ -1086,18 +1959,17 @@ impl SceneCtx<'_> {
                     .w;
                 let (x, y0) = (rect.x + st.padding.left, rect.y + st.padding.top);
                 if max_w <= 0.0 || sw <= max_w + WRAP_SLACK {
-                    self.items.push(ti(x, y0, node.text));
+                    self.push_text(x, y0, node.text, st);
                 } else {
                     let full = self.interner.resolve(node.text).to_owned();
                     let lines =
                         wrap_lines(&full, max_w, |s| self.text.measure_any(s, st.font_size));
                     if lines.len() <= 1 {
-                        self.items.push(ti(x, y0, node.text));
+                        self.push_text(x, y0, node.text, st);
                     } else {
                         for (i, line) in lines.iter().enumerate() {
                             let id = self.interner.get_or_intern(line);
-                            self.items
-                                .push(ti(x, y0 + i as f32 * st.font_size * 1.25, id));
+                            self.push_text(x, y0 + i as f32 * st.font_size * 1.25, id, st);
                         }
                     }
                 }
@@ -1107,15 +1979,16 @@ impl SceneCtx<'_> {
                 if !node.disabled && self.hover.is_some_and(|p| rect.contains(p)) {
                     bg = bg.lerp(Color::WHITE, 0.18);
                 }
-                self.items.push(ri(rect, bg, st.radius.max(6.0), st.border));
+                self.push_rect(rect, bg, st.radius.max(6.0), st.border);
                 let ts = self
                     .text
                     .measure_size(self.interner, node.text, st.font_size);
-                self.items.push(ti(
+                self.push_text(
                     rect.x + (rect.w - ts.w) / 2.0,
                     rect.y + (rect.h - ts.h) / 2.0,
                     node.text,
-                ));
+                    st,
+                );
             }
             Kind::TextInput => {
                 let border = if node.caret.is_some() {
@@ -1123,12 +1996,12 @@ impl SceneCtx<'_> {
                 } else {
                     st.border.unwrap_or(hex(0x55555f))
                 };
-                self.items.push(ri(
+                self.push_rect(
                     rect,
                     st.bg.unwrap_or(hex(0x1b1b22)),
                     st.radius.max(4.0),
                     Some(border),
-                ));
+                );
                 self.emit_field_text(node, rect);
             }
             Kind::Checkbox => {
@@ -1140,49 +2013,27 @@ impl SceneCtx<'_> {
                 };
                 // `radius` >= 9 turns the 18px box into a circle (radio).
                 let round = st.radius >= 9.0;
-                self.items
-                    .push(ri(b, fill, st.radius.max(4.0), Some(st.fg)));
+                self.push_rect(b, fill, st.radius.max(4.0), Some(st.fg));
                 if node.checked {
-                    self.items.push(ri(
+                    self.push_rect(
                         r(b.x + 5.0, b.y + 5.0, 8.0, 8.0),
                         st.bg.unwrap_or(hex(0x111116)),
                         if round { 4.0 } else { 2.0 },
                         None,
-                    ));
+                    );
                 }
                 let ts = self
                     .text
                     .measure_size(self.interner, node.text, st.font_size);
-                self.items
-                    .push(ti(rect.x + 24.0, rect.y + (rect.h - ts.h) / 2.0, node.text));
+                self.push_text(rect.x + 24.0, rect.y + (rect.h - ts.h) / 2.0, node.text, st);
             }
             Kind::Progress => {
-                self.items
-                    .push(ri(rect, st.border.unwrap_or(hex(0x3c3c48)), 2.0, None));
-                let frac = node.value.clamp(0.0, 1.0) as f32;
-                if frac > 0.0 {
-                    self.items.push(ri(
-                        r(rect.x, rect.y, rect.w * frac, rect.h),
-                        st.bg.unwrap_or(hex(0x2e8bff)),
-                        2.0,
-                        None,
-                    ));
-                }
+                self.emit_bar(rect, st, node.value);
             }
             Kind::Slider => {
                 let tr = r(rect.x, rect.y + (rect.h - 4.0) / 2.0, rect.w, 4.0);
-                let track = st.border.unwrap_or(hex(0x3c3c48));
-                self.items.push(ri(tr, track, 2.0, None));
-                let fw = rect.w * node.value.clamp(0.0, 1.0) as f32;
-                if fw > 0.0 {
-                    self.items.push(ri(
-                        r(rect.x, tr.y, fw, 4.0),
-                        st.bg.unwrap_or(hex(0x2e8bff)),
-                        2.0,
-                        None,
-                    ));
-                }
-                self.items.push(ri(
+                let fw = self.emit_bar(tr, st, node.value);
+                self.push_rect(
                     r(
                         rect.x + fw - 8.0,
                         rect.y + (rect.h - 16.0) / 2.0,
@@ -1192,7 +2043,7 @@ impl SceneCtx<'_> {
                     Color::WHITE,
                     8.0,
                     Some(hex(0x888893)),
-                ));
+                );
             }
             Kind::Image => {
                 let (dw, dh) = (
@@ -1212,9 +2063,7 @@ impl SceneCtx<'_> {
             }
             Kind::Custom => match self.customs.and_then(|reg| reg.get(&node.id)) {
                 Some(w) => w.paint(rect, self.items),
-                None => self
-                    .items
-                    .push(ri(rect, hex(0x55555f), st.radius, st.border)),
+                None => self.push_rect(rect, hex(0x55555f), st.radius, st.border),
             },
         }
     }
@@ -1234,7 +2083,7 @@ fn run_scene(
 ) {
     SceneCtx {
         arena,
-        rects,
+        rects: Some(rects),
         interner,
         text,
         hover,

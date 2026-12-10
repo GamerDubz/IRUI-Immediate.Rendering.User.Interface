@@ -297,9 +297,8 @@ impl GtkHost {
                 let act =
                     ffi::g_simple_action_new(cstr(&format!("cmd{id}")).as_ptr(), std::ptr::null());
                 connect(act as Widget, "activate", on_action_activate as *mut c_void);
-                self.with_root(|i| {
+                self.with_root_mut(|i| {
                     i.menu_actions.insert(act as usize, id);
-                    Some(())
                 });
                 ffi::g_action_map_add_action(group, act);
                 ffi::g_object_unref(act);
@@ -318,10 +317,7 @@ impl GtkHost {
             ffi::g_object_unref(bar_model);
             ffi::gtk_box_prepend(self.menu_box, bar);
         }
-        self.with_root(|i| {
-            i.menu_installed = true;
-            Some(())
-        });
+        self.with_root_mut(|i| i.menu_installed = true);
         Ok(())
     }
 
@@ -353,10 +349,7 @@ impl GtkHost {
             // SAFETY: `e` is a live GtkEditable and `native` is NUL-terminated.
             unsafe { ffi::gtk_editable_set_text(e, native.as_ptr()) };
         }
-        self.with_root(|i| {
-            i.bind_edit(key, id);
-            Some(())
-        });
+        self.with_root_mut(|i| i.bind_edit(key, id));
         Ok(())
     }
 
@@ -375,26 +368,40 @@ impl GtkHost {
     fn with_root<T>(&self, f: impl FnOnce(&mut ControlEvents) -> Option<T>) -> Option<T> {
         INPUT.with(|m| f(m.borrow_mut().get_mut(&(self.window as usize))?))
     }
+    fn with_root_mut(&self, f: impl FnOnce(&mut ControlEvents)) {
+        self.with_root(|i| {
+            f(i);
+            Some(())
+        });
+    }
     fn parent(&self, node: &NodeSnapshot) -> Widget {
         node.parent
             .and_then(|p| self.map.get(&p).copied())
             .unwrap_or(self.root_fixed)
     }
 
-    fn apply_state(&self, w: Widget, node: &NodeSnapshot) {
-        let r = relative_rect(&self.origins, node);
+    fn apply_state(&self, w: Widget, node: &NodeSnapshot, is_new: bool) {
         let bound = node.kind == Kind::TextInput
             && self.with_root(|i| Some(i.is_bound_edit(w as usize))) == Some(true);
         // SAFETY: `w` and its parent are live widgets matching `node.kind`.
         unsafe {
-            ffi::gtk_widget_set_size_request(w, r.w.max(0.0) as c_int, r.h.max(0.0) as c_int);
-            ffi::gtk_fixed_move(self.parent(node), w, r.x as c_double, r.y as c_double);
+            if !is_new {
+                let r = relative_rect(&self.origins, node);
+                ffi::gtk_widget_set_size_request(w, r.w.max(0.0) as c_int, r.h.max(0.0) as c_int);
+                ffi::gtk_fixed_move(self.parent(node), w, r.x as c_double, r.y as c_double);
+            }
             match node.kind {
-                Kind::Label | Kind::Image => ffi::gtk_label_set_text(w, cstr(&node.text).as_ptr()),
-                Kind::Button => ffi::gtk_button_set_label(w, cstr(&node.text).as_ptr()),
+                Kind::Label | Kind::Image if !is_new => {
+                    ffi::gtk_label_set_text(w, cstr(&node.text).as_ptr());
+                }
+                Kind::Button if !is_new => {
+                    ffi::gtk_button_set_label(w, cstr(&node.text).as_ptr());
+                }
                 Kind::Checkbox => {
                     let _g = SuppressGuard::new();
-                    ffi::gtk_check_button_set_label(w, cstr(&node.text).as_ptr());
+                    if !is_new {
+                        ffi::gtk_check_button_set_label(w, cstr(&node.text).as_ptr());
+                    }
                     ffi::gtk_check_button_set_active(w, node.checked as c_int);
                 }
                 Kind::TextInput if !bound => {
@@ -458,7 +465,7 @@ impl NativeHost for GtkHost {
     fn upsert(&mut self, node: &NodeSnapshot) {
         self.origins.insert(node.id, (node.rect.x, node.rect.y));
         if let Some(w) = self.map.get(&node.id).copied() {
-            self.apply_state(w, node);
+            self.apply_state(w, node, false);
             return;
         }
         let (w, r) = (self.create_widget(node), relative_rect(&self.origins, node));
@@ -468,21 +475,15 @@ impl NativeHost for GtkHost {
             ffi::gtk_widget_set_size_request(w, r.w.max(0.0) as c_int, r.h.max(0.0) as c_int);
             ffi::gtk_fixed_put(self.parent(node), w, r.x as c_double, r.y as c_double);
         }
-        self.with_root(|i| {
-            i.register(w as usize, node.kind, node.id);
-            Some(())
-        });
+        self.with_root_mut(|i| i.register(w as usize, node.kind, node.id));
         self.map.insert(node.id, w);
-        self.apply_state(w, node);
+        self.apply_state(w, node, true);
     }
 
     fn remove(&mut self, id: NodeId) {
         self.origins.remove(&id);
         if let Some(w) = self.map.remove(&id) {
-            self.with_root(|i| {
-                i.remove(w as usize, id);
-                Some(())
-            });
+            self.with_root_mut(|i| i.remove(w as usize, id));
             // SAFETY: `w` is owned by this host; detach from live parent before unreffing once.
             unsafe {
                 let p = ffi::gtk_widget_get_parent(w);

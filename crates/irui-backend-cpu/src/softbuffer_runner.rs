@@ -12,7 +12,6 @@ use winit::window::Window;
 
 irui_frontends::define_winit_runner_extras!();
 
-#[cfg(feature = "softbuffer")]
 fn prepare_cpu_present(
     target: &mut [u32],
     source: &[u32],
@@ -34,16 +33,8 @@ fn prepare_cpu_present(
                 rects.clear();
                 break;
             }
-            let (x, y) = ((r.x as u32).min(w), (r.y as u32).min(h));
-            let (rx, by) = (
-                (r.right().ceil() as u32).min(w),
-                (r.bottom().ceil() as u32).min(h),
-            );
-            if !r.is_empty() {
-                if let (Some(width), Some(height)) = (
-                    NonZeroU32::new(rx.saturating_sub(x)),
-                    NonZeroU32::new(by.saturating_sub(y)),
-                ) {
+            if let Some((x, y, cw, ch)) = r.pixel_bounds(w, h) {
+                if let (Some(width), Some(height)) = (NonZeroU32::new(cw), NonZeroU32::new(ch)) {
                     rects.push(softbuffer::Rect {
                         x,
                         y,
@@ -76,11 +67,9 @@ fn prepare_cpu_present(
     rects
 }
 
-#[cfg(feature = "softbuffer")]
 #[derive(Default)]
 struct PresentRetry(Option<std::time::Instant>);
 
-#[cfg(feature = "softbuffer")]
 impl PresentRetry {
     fn after_present(&mut self, ok: bool) {
         self.0 = (!ok).then(|| std::time::Instant::now() + std::time::Duration::from_millis(100));
@@ -96,7 +85,6 @@ impl PresentRetry {
 /// feature `accesskit-winit` it also feeds the live platform accessibility
 /// tree (initial tree, per-frame updates, Click/Focus actions), like the
 /// wgpu runner.
-#[cfg(feature = "softbuffer")]
 pub fn run_windowed_cpu<P: Program>(
     model: P::Model,
     title: &str,
@@ -160,7 +148,7 @@ pub fn run_windowed_cpu<P: Program>(
             _el: &ActiveEventLoop,
             _proxy: &EventLoopProxy<RunnerEvent>,
             window: &Arc<Window>,
-            app: &mut App<P>,
+            _app: &mut App<P>,
             _: bool,
         ) -> Result<(), Box<dyn std::error::Error>> {
             let phys = window.inner_size();
@@ -174,18 +162,17 @@ pub fn run_windowed_cpu<P: Program>(
             self.surface = Some(surface);
             #[cfg(feature = "accesskit-winit")]
             {
-                app.frame(&irui_frontends::ui::FrameInput::default());
+                _app.frame(&irui_frontends::ui::FrameInput::default());
                 self.extras
-                    .install_a11y(_el, window, _proxy, app, "windowed-cpu");
+                    .install_a11y(_el, window, _proxy, _app, "windowed-cpu");
                 // That frame ran only to build the accessibility tree while
                 // the window is hidden; forget it so the first visible frame paints.
-                app.resize(app.viewport);
+                _app.resize(_app.viewport);
             }
             #[cfg(feature = "shaped-text")]
-            app.set_text_system(std::rc::Rc::new(
+            _app.set_text_system(std::rc::Rc::new(
                 irui_layout::shaping::CosmicTextSystem::new(),
             ));
-            let _ = app;
             println!(
                 "irui windowed-cpu: softbuffer surface={}x{}",
                 phys.width, phys.height
@@ -235,7 +222,7 @@ pub fn run_windowed_cpu<P: Program>(
     )
 }
 
-#[cfg(all(test, feature = "softbuffer"))]
+#[cfg(test)]
 mod cpu_present_tests {
     use super::*;
 

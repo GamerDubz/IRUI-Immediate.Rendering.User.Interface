@@ -299,6 +299,68 @@ pub(crate) fn test_snap(
     }
 }
 
+#[cfg(any(
+    all(feature = "appkit", target_os = "macos"),
+    all(feature = "uikit", any(target_os = "ios", target_os = "tvos"))
+))]
+mod apple_common {
+    use crate::ControlEvents;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::{define_class, msg_send, AnyThread, ClassType, DefinedClass, Message};
+    use objc2_foundation::NSString;
+    use std::cell::RefCell;
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements; EventSink has no Drop.
+        #[unsafe(super(NSObject))]
+        #[ivars = RefCell<ControlEvents>]
+        #[derive(Debug)]
+        pub(crate) struct EventSink;
+
+        impl EventSink {
+            #[unsafe(method(clicked:))]
+            fn clicked(&self, sender: &AnyObject) {
+                self.ivars().borrow_mut().click(sender as *const AnyObject as usize);
+            }
+            #[unsafe(method(textEdited:))]
+            fn text_edited(&self, sender: &AnyObject) {
+                self.ivars().borrow_mut().text_edited(sender as *const AnyObject as usize);
+            }
+            #[unsafe(method(sliderMoved:))]
+            fn slider_moved(&self, sender: &AnyObject) {
+                self.ivars().borrow_mut().slider_moved(sender as *const AnyObject as usize);
+            }
+            #[cfg(all(feature = "appkit", target_os = "macos"))]
+            #[unsafe(method(menuClicked:))]
+            fn menu_clicked(&self, sender: &objc2_app_kit::NSMenuItem) {
+                if sender.tag() > 0 {
+                    self.ivars().borrow_mut().push_menu_id(sender.tag() as u16);
+                }
+            }
+        }
+    );
+
+    impl EventSink {
+        pub(crate) fn new_sink() -> Retained<Self> {
+            let this = Self::alloc().set_ivars(RefCell::new(ControlEvents::default()));
+            // SAFETY: `this` has initialized ivars; `init` is NSObject's designated initializer.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    pub(crate) fn key_of<V: Message>(view: &Retained<V>) -> usize {
+        Retained::as_ptr(view) as usize
+    }
+    pub(crate) fn as_ctrl<T: ClassType + Message>(v: &Retained<impl Message>) -> Retained<T> {
+        // SAFETY: host only stores views matching their NodeSnapshot::kind.
+        unsafe { Retained::cast_unchecked::<T>(v.clone()) }
+    }
+    pub(crate) fn ns(s: &str) -> Retained<NSString> {
+        NSString::from_str(s)
+    }
+}
+
 #[cfg(all(feature = "appkit", target_os = "macos"))]
 pub mod apple_host;
 #[cfg(all(feature = "gtk", target_os = "linux"))]

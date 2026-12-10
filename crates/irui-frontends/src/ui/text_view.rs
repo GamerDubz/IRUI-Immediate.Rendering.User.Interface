@@ -77,15 +77,30 @@ impl<D: Document> TextView<D> {
     }
 }
 
-/// Row geometry shared by drawing and hit-testing.
-struct Rows {
-    top: f32,
-    text_x: f32,
-    text_w: f32,
-    line_h: f32,
-}
-
-fn line_window(line: &str, scroll_x: f32, width: f32, m: &dyn Fn(&str) -> Size) -> (usize, usize) {
+fn line_window(
+    line: &str,
+    scroll_x: f32,
+    width: f32,
+    ascii_adv: Option<f32>,
+    m: &dyn Fn(&str) -> Size,
+) -> (usize, usize) {
+    if let Some(adv) = ascii_adv {
+        if line.is_ascii() && adv > 0.0 {
+            let len = line.len();
+            if scroll_x <= 0.0 && len as f32 * adv <= width {
+                return (0, len);
+            }
+            let mut b0 = ((scroll_x / adv).max(0.0).round() as usize).min(len);
+            if b0 as f32 * adv < scroll_x - 0.5 && b0 < len {
+                b0 += 1;
+            }
+            let mut b1 = (((scroll_x + width) / adv).max(0.0).round() as usize).min(len);
+            if b1 as f32 * adv > scroll_x + width && b1 > b0 {
+                b1 -= 1;
+            }
+            return (b0, b1.max(b0));
+        }
+    }
     let w = |b: usize| m(&line[..b]).w;
     if scroll_x <= 0.0 && w(line.len()) <= width {
         return (0, line.len());
@@ -123,6 +138,10 @@ impl<'a, M> Ui<'a, M> {
         let prev = self.prev_rect(id);
         let inp = self.input;
         let measure = field_measure(self.text_cache, fs);
+        let ascii_adv = self
+            .text_cache
+            .is_none_or(|c| c.system().is_none())
+            .then_some(fs * 0.6);
         let rows_n = (((h - 2.0) / line_h).floor() as usize).max(1);
 
         // The document dropped lines (capped log): keep caret and view on
@@ -141,34 +160,32 @@ impl<'a, M> Ui<'a, M> {
         }
         tv.seen_lines = total;
 
+        const NINES: &str = "99999999999999999999";
         let digits = (tv.seen_dropped + total as u64).max(1).ilog10() as usize + 1;
         let gutter = if tv.line_numbers {
-            measure(&"9".repeat(digits)).w + 14.0
+            let sample = &NINES[..digits.min(NINES.len())];
+            measure(sample).w + 14.0
         } else {
             6.0
         };
         let rect = prev.unwrap_or(Rect::new(0.0, 0.0, 0.0, h));
-        let geo = Rows {
-            top: rect.y + 1.0,
-            text_x: rect.x + 1.0 + gutter,
-            text_w: (rect.w - 2.0 - gutter - 4.0).max(1.0),
-            line_h,
-        };
+        let (top, text_x, text_w) = (
+            rect.y + 1.0,
+            rect.x + 1.0 + gutter,
+            (rect.w - 2.0 - gutter - 4.0).max(1.0),
+        );
         let pos_at = |tv: &TextView<D>, p: Point| {
-            let row = ((p.y - geo.top) / geo.line_h).max(0.0) as usize;
+            let row = ((p.y - top) / line_h).max(0.0) as usize;
             let line = (tv.first_line + row).min(total - 1);
             let text = tv.doc.line(line);
-            let col = nearest_boundary(&text, p.x - geo.text_x + tv.scroll_x, &measure);
+            let col = nearest_boundary(&text, p.x - text_x + tv.scroll_x, &measure);
             Pos::new(line, col)
         };
 
         // Wheel scrolls the view, not the caret.
-        if prev.is_some_and(|r| inp.mouse.is_some_and(|m| r.contains(m)))
-            && !inp.click_edge
-            && inp.scroll_y.is_finite()
-            && inp.scroll_y != 0.0
-        {
-            tv.scroll_frac += inp.scroll_y / line_h;
+        let wheel = self.scroll_y_over(id);
+        if wheel != 0.0 {
+            tv.scroll_frac += wheel / line_h;
             let whole = tv.scroll_frac.trunc();
             tv.scroll_frac -= whole;
             tv.first_line = (tv.first_line as isize + whole as isize).max(0) as usize;
@@ -178,41 +195,38 @@ impl<'a, M> Ui<'a, M> {
         let before = (tv.edit.cursor(), tv.edit.anchor());
         tv.edit.clamp(&tv.doc);
         if focused {
-            let mods = inp.mods;
-            let pressed = inp.click_edge && prev.zip(inp.mouse).is_some_and(|(r, m)| r.contains(m));
-            let dragging = !inp.click_edge && inp.mouse_down && *self.capture == Some(id);
-            if let (true, Some(m)) = (pressed || dragging, inp.mouse) {
-                let p = pos_at(tv, m);
-                tv.edit.set_cursor(&tv.doc, p, dragging || mods.shift);
-                if pressed {
-                    *self.capture = Some(id);
+            struct DocAdapter<'b, D: Document>(&'b mut TextView<D>, usize);
+            impl<D: Document> super::TextEditable for DocAdapter<'_, D> {
+                const MULTILINE_TYPED: bool = false;
+                const MULTILINE_PASTE: bool = true;
+                fn editable(&self) -> bool {
+                    self.0.editable
                 }
-            }
-            let composing = inp
-                .ime_composition
-                .as_deref()
-                .is_some_and(|s| !s.is_empty());
-            let ed = tv.editable;
-            if !composing {
-                if let Some(cmd) = inp.command {
-                    match cmd {
-                        EditCommand::SelectAll => tv.edit.select_all(&tv.doc),
-                        EditCommand::Copy => {
-                            if let Some(t) = tv.edit.selected_text(&tv.doc) {
-                                self.clipboard_out = Some(t);
-                            }
-                        }
-                        EditCommand::Cut if ed => {
-                            if let Some(t) = tv.edit.cut(&mut tv.doc) {
-                                (self.clipboard_out, changed) = (Some(t), true);
-                            }
-                        }
-                        EditCommand::Undo if ed => changed |= tv.edit.undo(&mut tv.doc),
-                        EditCommand::Redo if ed => changed |= tv.edit.redo(&mut tv.doc),
-                        _ => {}
-                    }
+                fn select_all(&mut self) {
+                    self.0.edit.select_all(&self.0.doc);
                 }
-                if let Some(k) = inp.key {
+                fn copy(&self) -> Option<String> {
+                    self.0.edit.selected_text(&self.0.doc)
+                }
+                fn cut(&mut self) -> Option<String> {
+                    self.0.edit.cut(&mut self.0.doc)
+                }
+                fn undo(&mut self) -> bool {
+                    self.0.edit.undo(&mut self.0.doc)
+                }
+                fn redo(&mut self) -> bool {
+                    self.0.edit.redo(&mut self.0.doc)
+                }
+                fn backspace(&mut self, word: bool) -> bool {
+                    self.0.edit.backspace(&mut self.0.doc, word, &Seg)
+                }
+                fn insert(&mut self, s: &str) -> bool {
+                    self.0.edit.insert(&mut self.0.doc, s)
+                }
+                fn paste(&mut self, s: &str) -> bool {
+                    self.0.edit.paste(&mut self.0.doc, s)
+                }
+                fn handle_key(&mut self, k: KeyAction, mods: KeyMods) -> bool {
                     let motion = match k {
                         KeyAction::Left => Some(DocMotion::Left),
                         KeyAction::Right => Some(DocMotion::Right),
@@ -220,47 +234,36 @@ impl<'a, M> Ui<'a, M> {
                         KeyAction::Down => Some(DocMotion::Down),
                         KeyAction::Home => Some(DocMotion::Home),
                         KeyAction::End => Some(DocMotion::End),
-                        KeyAction::PageUp => Some(DocMotion::PageUp(rows_n.saturating_sub(1))),
-                        KeyAction::PageDown => Some(DocMotion::PageDown(rows_n.saturating_sub(1))),
+                        KeyAction::PageUp => Some(DocMotion::PageUp(self.1)),
+                        KeyAction::PageDown => Some(DocMotion::PageDown(self.1)),
                         _ => None,
                     };
                     if let Some(mo) = motion {
-                        tv.edit.move_caret(&tv.doc, mo, mods, &Seg);
+                        self.0.edit.move_caret(&self.0.doc, mo, mods, &Seg);
+                    }
+                    if !self.0.editable {
+                        return false;
                     }
                     match k {
-                        KeyAction::Delete if ed => {
-                            changed |= tv.edit.delete(&mut tv.doc, mods.word, &Seg)
-                        }
-                        KeyAction::Enter if ed => {
-                            // Keep the current line's indentation.
-                            let line = tv.doc.line(tv.edit.selection().0.line);
+                        KeyAction::Delete => self.0.edit.delete(&mut self.0.doc, mods.word, &Seg),
+                        KeyAction::Enter => {
+                            let line = self.0.doc.line(self.0.edit.selection().0.line);
                             let indent = &line[..line.len() - line.trim_start().len()];
                             let s = format!("\n{indent}");
-                            changed |= tv.edit.insert(&mut tv.doc, &s);
+                            self.0.edit.insert(&mut self.0.doc, &s)
                         }
-                        KeyAction::Tab if ed => changed |= tv.edit.insert(&mut tv.doc, "    "),
-                        _ => {}
+                        KeyAction::Tab => self.0.edit.insert(&mut self.0.doc, "    "),
+                        _ => false,
                     }
                 }
-                if inp.backspace && ed {
-                    changed |= tv.edit.backspace(&mut tv.doc, mods.word, &Seg);
-                }
-                if ed && !inp.text.is_empty() {
-                    changed |= tv.edit.insert(&mut tv.doc, &sanitize(&inp.text, false));
-                }
             }
-            if ed {
-                if let Some(p) = &inp.paste {
-                    changed |= tv.edit.paste(&mut tv.doc, &sanitize(p, true));
-                }
-                if let Some(c) = &inp.ime_commit {
-                    changed |= tv.edit.paste(&mut tv.doc, &sanitize(c, true));
-                }
+            if let Some((m, dragging)) = self.pointer_drag(id, prev) {
+                let p = pos_at(tv, m);
+                tv.edit.set_cursor(&tv.doc, p, dragging || inp.mods.shift);
             }
+            changed |= self.handle_text_input(&mut DocAdapter(tv, rows_n.saturating_sub(1)));
         }
-        if *self.capture == Some(id) && !inp.mouse_down {
-            *self.capture = None;
-        }
+        self.release_capture(id);
         let total = tv.doc.line_count();
         tv.seen_lines = total;
         let caret = tv.edit.cursor();
@@ -277,9 +280,9 @@ impl<'a, M> Ui<'a, M> {
             let line = tv.doc.line(caret.line);
             let cx = measure(&line[..caret.col.min(line.len())]).w;
             if cx < tv.scroll_x {
-                tv.scroll_x = (cx - geo.text_w / 3.0).max(0.0);
-            } else if cx > tv.scroll_x + geo.text_w - 2.0 {
-                tv.scroll_x = cx - geo.text_w * 2.0 / 3.0;
+                tv.scroll_x = (cx - text_w / 3.0).max(0.0);
+            } else if cx > tv.scroll_x + text_w - 2.0 {
+                tv.scroll_x = cx - text_w * 2.0 / 3.0;
             }
         }
         tv.first_line = tv.first_line.min(total.saturating_sub(rows_n));
@@ -306,63 +309,56 @@ impl<'a, M> Ui<'a, M> {
             self.row(Style::default().height(line_h), |ui| {
                 if tv.line_numbers {
                     let n = tv.seen_dropped + line as u64 + 1;
-                    ui.label_styled(&n.to_string(), gutter_style.clone());
+                    ui.label_fmt_styled(format_args!("{n}"), gutter_style.clone());
                 } else {
                     ui.spacer(Style::default().width(gutter));
                 }
                 let text = tv.doc.line(line);
-                let (b0, b1) = line_window(&text, tv.scroll_x, geo.text_w, &measure);
+                let (b0, b1) = line_window(&text, tv.scroll_x, text_w, ascii_adv, &measure);
                 let shown = &text[b0..b1];
                 let li = ui.push_node(Kind::Label, shown, text_style.clone(), 0.0, false);
                 let in_sel = sa != sb && sa.line <= line && line <= sb.line;
                 let has_caret = focused && caret.line == line;
                 // Every row carries a caret record (hidden when unused): it
                 // also marks the label as one unwrapped line.
-                {
-                    let clip = |c: usize| (c.clamp(b0, b1) - b0) as u32;
-                    let s = if line == sa.line { sa.col } else { 0 };
-                    let e = if line == sb.line { sb.col } else { text.len() };
-                    let (cursor, anchor) = if !in_sel && !has_caret {
-                        (0, 0)
-                    } else if !in_sel {
-                        (clip(caret.col), clip(caret.col))
-                    } else if has_caret && caret == sa {
-                        (clip(s), clip(e))
-                    } else {
-                        (clip(e), clip(s))
-                    };
-                    ui.arena.get_mut(li).caret = Some(TextCaret {
-                        cursor,
-                        anchor,
-                        hide_caret: !has_caret || caret.col < b0 || caret.col > b1,
-                        select_eol: in_sel && line < sb.line && e >= b1,
-                        ..Default::default()
-                    });
-                }
+                let clip = |c: usize| (c.clamp(b0, b1) - b0) as u32;
+                let s = if line == sa.line { sa.col } else { 0 };
+                let e = if line == sb.line { sb.col } else { text.len() };
+                let (cursor, anchor) = if !in_sel && !has_caret {
+                    (0, 0)
+                } else if !in_sel {
+                    (clip(caret.col), clip(caret.col))
+                } else if has_caret && caret == sa {
+                    (clip(s), clip(e))
+                } else {
+                    (clip(e), clip(s))
+                };
+                ui.arena.get_mut(li).caret = Some(TextCaret {
+                    cursor,
+                    anchor,
+                    hide_caret: !has_caret || caret.col < b0 || caret.col > b1,
+                    select_eol: in_sel && line < sb.line && e >= b1,
+                    ..Default::default()
+                });
             });
         }
         self.stack.pop();
         if focused {
             let line = tv.doc.line(caret.line);
-            let (b0, _) = line_window(&line, tv.scroll_x, geo.text_w, &measure);
-            let x = geo.text_x + measure(&line[b0..caret.col.max(b0).min(line.len())]).w;
+            let (b0, _) = line_window(&line, tv.scroll_x, text_w, ascii_adv, &measure);
+            let x = text_x + measure(&line[b0..caret.col.max(b0).min(line.len())]).w;
             let row = caret.line.saturating_sub(tv.first_line) as f32;
-            self.ime_area = Some(Rect::new(x, geo.top + row * line_h, 1.5, line_h));
+            self.ime_area = Some(Rect::new(x, top + row * line_h, 1.5, line_h));
+            self.arena.get_mut(idx).style.border = Some(Color::from_hex(0x2e8bff));
         }
-        if focused {
-            let s = &mut self.arena.get_mut(idx).style;
-            s.border = Some(Color::from_hex(0x2e8bff));
-        }
-        self.access.insert(
+        self.set_access(
             id,
-            AccessInfo {
-                role: if tv.editable {
-                    AccessRole::TextInput
-                } else {
-                    AccessRole::Generic
-                },
-                label: format!("{} lines", total),
+            if tv.editable {
+                AccessRole::TextInput
+            } else {
+                AccessRole::Generic
             },
+            format!("{total} lines"),
         );
         changed
     }

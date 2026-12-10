@@ -166,18 +166,7 @@ impl<'a> StreamSurface<'a> {
 
 /// Snap a damage rectangle outward to whole pixels inside a `w` x `h` screen.
 pub fn pixel_area(r: Rect, w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
-    if r.is_empty() || !(r.x.is_finite() && r.y.is_finite()) {
-        return None;
-    }
-    let snap = |lo: f32, hi: f32, max: u32| -> Option<(u32, u32)> {
-        let a = lo.max(0.0) as u32;
-        let hi = hi.clamp(0.0, max as f32);
-        let b = (hi as u32 + u32::from((hi as u32 as f32) < hi)).min(max);
-        (a < b).then(|| (a, b - a))
-    };
-    let (x, cw) = snap(r.x, r.right(), w)?;
-    let (y, ch) = snap(r.y, r.bottom(), h)?;
-    Some((x, y, cw, ch))
+    r.pixel_bounds(w, h)
 }
 
 /// Convert `0xAARRGGBB` to 16-bit RGB565, as most SPI panels (ST7789,

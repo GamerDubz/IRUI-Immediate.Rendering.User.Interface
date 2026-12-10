@@ -1,4 +1,6 @@
 //! Compare retained editing against a rebuilt scene and full CPU redraw.
+mod common;
+use common::{fi_key, fi_text};
 use irui::*;
 use std::rc::Rc;
 
@@ -40,68 +42,50 @@ impl Model {
     }
 }
 
-struct Editor;
-impl Program for Editor {
-    type Model = Model;
-    type Msg = ();
-    fn update(_: &mut Model, _: ()) -> Task<Self::Msg> {
-        Task::none()
-    }
-    fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
-        ui.root_style(Style::default().bg(BG));
-        let (lbl, pane) = (
-            Style::default().font_size(16.0).height(ROW),
-            Style::default().width((m.w - 72.0) / 2.0),
-        );
-        ui.row(Style::default().padding_all(24.0).gap(24.0), |ui| {
-            ui.column(pane.clone().gap(4.0), |ui| {
-                ui.label_styled("Editor", lbl.clone());
-                ui.text_editor(
-                    &mut m.editor,
-                    "New document",
-                    lbl.clone()
-                        .height(m.h - 150.0)
-                        .border(Color::from_hex(if m.editing { 0x6aa9ff } else { 0x55555f })),
-                );
-                ui.label_fmt_styled(
-                    format_args!("Byte cursor: {:06}", m.editor.cursor),
-                    lbl.clone(),
-                );
-                ui.text_input(&mut m.query, "Find in log", lbl.clone());
-            });
-            ui.column(pane, |ui| {
-                ui.label_styled("Execution log", lbl.clone());
-                for (i, line) in m.log.iter().enumerate() {
-                    ui.key(i as u64);
-                    ui.label_styled(line, lbl.clone());
-                }
-            });
+view_app!(Editor, Model, |m, ui| {
+    ui.root_style(Style::default().bg(BG));
+    let (lbl, pane) = (
+        Style::default().font_size(16.0).height(ROW),
+        Style::default().width((m.w - 72.0) / 2.0),
+    );
+    ui.row(Style::default().padding_all(24.0).gap(24.0), |ui| {
+        ui.column(pane.clone().gap(4.0), |ui| {
+            ui.label_styled("Editor", lbl.clone());
+            ui.text_editor(
+                &mut m.editor,
+                "New document",
+                lbl.clone()
+                    .height(m.h - 150.0)
+                    .border(Color::from_hex(if m.editing { 0x6aa9ff } else { 0x55555f })),
+            );
+            ui.label_fmt_styled(
+                format_args!("Byte cursor: {:06}", m.editor.cursor),
+                lbl.clone(),
+            );
+            ui.text_input(&mut m.query, "Find in log", lbl.clone());
         });
-    }
-}
+        ui.column(pane, |ui| {
+            ui.label_styled("Execution log", lbl.clone());
+            for (i, line) in m.log.iter().enumerate() {
+                ui.key(i as u64);
+                ui.label_styled(line, lbl.clone());
+            }
+        });
+    });
+});
 
 fn input(m: &mut Model, step: usize) -> FrameInput {
-    let key = |k| FrameInput {
-        key: Some(k),
-        ..Default::default()
-    };
     match step {
-        2 => key(KeyAction::Left),
-        3 => FrameInput {
-            text: "_".into(),
-            ..Default::default()
-        },
+        2 => fi_key(KeyAction::Left),
+        3 => fi_text("_"),
         4 => {
             m.editing = false;
-            key(KeyAction::Tab)
+            fi_key(KeyAction::Tab)
         }
-        5 => FrameInput {
-            text: "save".into(),
-            ..Default::default()
-        },
+        5 => fi_text("save"),
         6 => {
             m.editing = true;
-            key(KeyAction::BackTab)
+            fi_key(KeyAction::BackTab)
         }
         7 => FrameInput {
             ime_composition: Some("é".into()),
@@ -199,20 +183,12 @@ fn text_editor_and_overhang_damage_match_full_redraw() {
             })
         }
     }
-    struct ChangingLabel;
-    impl Program for ChangingLabel {
-        type Model = Option<&'static str>;
-        type Msg = ();
-        fn update(_: &mut Self::Model, _: ()) -> Task<Self::Msg> {
-            Task::none()
+    view_app!(ChangingLabel, Option<&'static str>, |t, ui| {
+        ui.root_style(Style::default().bg(BG).padding_all(40.0));
+        if let Some(t) = t {
+            ui.label_styled(t, Style::default().font_size(20.0).height(25.0));
         }
-        fn view(t: &mut Self::Model, ui: &mut Ui<'_, ()>) {
-            ui.root_style(Style::default().bg(BG).padding_all(40.0));
-            if let Some(t) = t {
-                ui.label_styled(t, Style::default().font_size(20.0).height(25.0));
-            }
-        }
-    }
+    });
     let inp = FrameInput::default();
     for (w, h) in SIZES {
         let sz = Size::new(w as f32, h as f32);

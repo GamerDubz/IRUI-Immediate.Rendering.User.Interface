@@ -24,21 +24,20 @@ pub struct WinitInput {
     scale: f64,
 }
 
+fn valid_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
 impl WinitInput {
     /// Set the window's HiDPI scale factor. Pointer positions and pixel
     /// scroll deltas, which winit reports in physical pixels, are divided by
     /// it so the app sees logical pixels.
     pub fn set_scale_factor(&mut self, scale: f64) {
         self.scale = scale;
-    }
-
-    fn logical(&self, v: f64) -> f32 {
-        let s = if self.scale.is_finite() && self.scale > 0.0 {
-            self.scale
-        } else {
-            1.0
-        };
-        (v / s) as f32
     }
 
     /// Input holding one prepared frame, e.g. from the automation endpoint.
@@ -57,16 +56,7 @@ impl WinitInput {
         event: WindowEvent,
         read_clipboard: impl FnOnce() -> Option<String>,
     ) -> InputResponse {
-        let (lx, ly) = match &event {
-            WindowEvent::CursorMoved { position, .. } => {
-                (self.logical(position.x), self.logical(position.y))
-            }
-            WindowEvent::MouseWheel {
-                delta: MouseScrollDelta::PixelDelta(p),
-                ..
-            } => (self.logical(p.x), self.logical(p.y)),
-            _ => (0.0, 0.0),
-        };
+        let scale = valid_scale(self.scale);
         let f = &mut self.frame;
         match event {
             WindowEvent::CursorLeft { .. } => {
@@ -76,10 +66,15 @@ impl WinitInput {
             WindowEvent::MouseWheel { delta, .. } if f.mouse.is_some() => {
                 f.scroll_y += match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
-                    MouseScrollDelta::PixelDelta(_) => -ly,
+                    MouseScrollDelta::PixelDelta(p) => -((p.y / scale) as f32),
                 }
             }
-            WindowEvent::CursorMoved { .. } => f.mouse = Some(Point::new(lx, ly)),
+            WindowEvent::CursorMoved { position, .. } => {
+                f.mouse = Some(Point::new(
+                    (position.x / scale) as f32,
+                    (position.y / scale) as f32,
+                ));
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -213,24 +208,13 @@ impl WinitInput {
         access_click: Option<NodeId>,
     ) -> FrameInput {
         let pointer = pointer.filter(|_| !self.synthetic);
-        let f = &mut self.frame;
-        let mut out = FrameInput {
-            mouse: f.mouse,
-            click_edge: std::mem::take(&mut f.click_edge),
-            mouse_down: f.mouse_down,
-            scroll_y: std::mem::take(&mut f.scroll_y),
-            text: std::mem::take(&mut f.text),
-            backspace: std::mem::take(&mut f.backspace),
-            paste: f.paste.take(),
-            ime_composition: f.ime_composition.clone(),
-            ime_cursor: f.ime_cursor,
-            ime_commit: f.ime_commit.take(),
-            key: f.key.take(),
-            mods: f.mods,
-            command: f.command.take(),
-            access_click: access_click.or(f.access_click.take()),
-            access_value: f.access_value.take(),
-        };
+        let mut out = std::mem::take(&mut self.frame);
+        self.frame.mouse = out.mouse;
+        self.frame.mouse_down = out.mouse_down;
+        self.frame.ime_composition = out.ime_composition.clone();
+        self.frame.ime_cursor = out.ime_cursor;
+        self.frame.mods = out.mods;
+        out.access_click = access_click.or(out.access_click);
         if let Some(p) = pointer {
             if out.scroll_y == 0.0 {
                 out.mouse = p.mouse.or(out.mouse);
@@ -316,8 +300,7 @@ macro_rules! define_winit_runner_extras {
             ) {
                 let mut ad =
                     accesskit_winit::Adapter::with_event_loop_proxy(el, window, proxy.clone());
-                let u = $crate::extend::build_accesskit_tree_update(app);
-                ad.update_if_active(move || u);
+                ad.update_if_active(|| $crate::extend::build_accesskit_tree_update(app));
                 self.adapter = Some(ad);
                 println!("irui {tag}: accesskit adapter installed");
             }
@@ -332,8 +315,9 @@ macro_rules! define_winit_runner_extras {
                     RunnerEvent::A11y(e) => match e.window_event {
                         accesskit_winit::WindowEvent::InitialTreeRequested => {
                             if let (Some(a), Some(ad)) = (_app, &mut self.adapter) {
-                                let u = $crate::extend::build_accesskit_tree_update(a);
-                                ad.update_if_active(move || u);
+                                ad.update_if_active(|| {
+                                    $crate::extend::build_accesskit_tree_update(a)
+                                });
                             }
                             false
                         }
@@ -387,8 +371,7 @@ macro_rules! define_winit_runner_extras {
             fn after_frame<P: $crate::ui::Program>(&mut self, _app: &$crate::ui::App<P>) {
                 #[cfg(feature = "accesskit-winit")]
                 if let Some(ad) = &mut self.adapter {
-                    let u = $crate::extend::build_accesskit_tree_update(_app);
-                    ad.update_if_active(move || u);
+                    ad.update_if_active(|| $crate::extend::build_accesskit_tree_update(_app));
                 }
             }
             fn paste() -> Option<String> {
@@ -409,11 +392,7 @@ macro_rules! define_winit_runner_extras {
 
 /// Logical size of a `width` x `height` physical-pixel surface at `scale`.
 pub fn logical_size(width: u32, height: u32, scale: f64) -> Size {
-    let s = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
+    let s = valid_scale(scale);
     Size::new((width as f64 / s) as f32, (height as f64 / s) as f32)
 }
 
@@ -488,6 +467,14 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
             });
         }
     }
+    impl<P: Program, E: Send + 'static, B: WinitBackend<P, E>> Loop<P, E, B> {
+        fn request_redraw(&self) {
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+    }
+
     impl<P: Program, E: Send + 'static, B: WinitBackend<P, E>> ApplicationHandler<E> for Loop<P, E, B> {
         fn user_event(&mut self, _: &ActiveEventLoop, ev: E) {
             // An automation request only renders the frames it asks for, so
@@ -515,17 +502,15 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                 }
             }
             if self.backend.on_user_event(ev, self.app.as_mut()) {
-                if let Some(w) = &self.window {
-                    w.request_redraw();
-                }
+                self.request_redraw();
             }
         }
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
             if let Some(d) = self.deadline {
                 if Instant::now() >= d {
                     el.exit();
-                } else if let Some(w) = &self.window {
-                    w.request_redraw();
+                } else {
+                    self.request_redraw();
                 }
                 return;
             }
@@ -536,9 +521,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                 Some(t) => {
                     el.set_control_flow(ControlFlow::WaitUntil(t));
                     if Instant::now() >= t {
-                        if let Some(w) = &self.window {
-                            w.request_redraw();
-                        }
+                        self.request_redraw();
                     }
                 }
                 None => el.set_control_flow(ControlFlow::Wait),
@@ -644,9 +627,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                     }
                     self.backend
                         .on_resize(Size::new(s.width as f32, s.height as f32));
-                    if let Some(w) = &self.window {
-                        w.request_redraw();
-                    }
+                    self.request_redraw();
                 }
                 WindowEvent::Resized(_) => {}
                 WindowEvent::RedrawRequested => {
@@ -661,11 +642,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                     }
                 }
                 other => match self.input.on_event(other, || self.backend.paste()) {
-                    InputResponse::Redraw => {
-                        if let Some(w) = &self.window {
-                            w.request_redraw();
-                        }
-                    }
+                    InputResponse::Redraw => self.request_redraw(),
                     InputResponse::Exit => el.exit(),
                     InputResponse::NoRedraw => {}
                 },

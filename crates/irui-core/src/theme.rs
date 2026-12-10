@@ -116,10 +116,6 @@ impl Default for Theme {
     }
 }
 
-const fn hex(h: u32) -> Color {
-    Color::rgb((h >> 16) as u8, (h >> 8) as u8, h as u8)
-}
-
 impl Theme {
     /// The dark theme, and the default. Its colors match what IRUI drew
     /// before themes existed, apart from a darker accent and a brighter
@@ -127,26 +123,26 @@ impl Theme {
     pub const fn dark() -> Self {
         Self {
             mode: ThemeMode::Dark,
-            background: hex(0x14141a),
-            surface: hex(0x1e1e28),
-            surface_raised: hex(0x2a2a36),
-            field: hex(0x1b1b22),
-            control: hex(0x2a2a33),
-            border: hex(0x3c3c48),
+            background: Color::from_hex(0x14141a),
+            surface: Color::from_hex(0x1e1e28),
+            surface_raised: Color::from_hex(0x2a2a36),
+            field: Color::from_hex(0x1b1b22),
+            control: Color::from_hex(0x2a2a33),
+            border: Color::from_hex(0x3c3c48),
             // Was 0x55555f, which is only 2.3:1 against the field (WCAG
             // 1.4.11 asks for 3:1).
-            border_strong: hex(0x6b6b76),
-            text: hex(0xe6e6eb),
-            text_muted: hex(0x8a8a95),
+            border_strong: Color::from_hex(0x6b6b76),
+            text: Color::from_hex(0xe6e6eb),
+            text_muted: Color::from_hex(0x8a8a95),
             // Was 0x2e8bff, which gives white button text only 3.4:1.
-            accent: hex(0x1f6feb),
+            accent: Color::from_hex(0x1f6feb),
             on_accent: Color::WHITE,
-            track: hex(0x3c3c48),
-            focus: hex(0xffe080),
-            disabled: hex(0x4a4a4a),
-            danger: hex(0xdc3545),
-            success: hex(0x4cc38a),
-            warning: hex(0xf5b94a),
+            track: Color::from_hex(0x3c3c48),
+            focus: Color::from_hex(0xffe080),
+            disabled: Color::from_hex(0x4a4a4a),
+            danger: Color::from_hex(0xdc3545),
+            success: Color::from_hex(0x4cc38a),
+            warning: Color::from_hex(0xf5b94a),
             scrim: Color::rgba(0, 0, 0, 140),
             radius_sm: 4.0,
             radius_md: 6.0,
@@ -165,23 +161,23 @@ impl Theme {
     pub const fn light() -> Self {
         Self {
             mode: ThemeMode::Light,
-            background: hex(0xf4f5f7),
-            surface: hex(0xffffff),
-            surface_raised: hex(0xffffff),
-            field: hex(0xffffff),
-            control: hex(0xffffff),
-            border: hex(0xd9dce1),
-            border_strong: hex(0x868d98),
-            text: hex(0x1d2026),
-            text_muted: hex(0x5c636e),
-            accent: hex(0x1f6feb),
+            background: Color::from_hex(0xf4f5f7),
+            surface: Color::from_hex(0xffffff),
+            surface_raised: Color::from_hex(0xffffff),
+            field: Color::from_hex(0xffffff),
+            control: Color::from_hex(0xffffff),
+            border: Color::from_hex(0xd9dce1),
+            border_strong: Color::from_hex(0x868d98),
+            text: Color::from_hex(0x1d2026),
+            text_muted: Color::from_hex(0x5c636e),
+            accent: Color::from_hex(0x1f6feb),
             on_accent: Color::WHITE,
-            track: hex(0xd0d4da),
-            focus: hex(0xb35f00),
-            disabled: hex(0xc8ccd2),
-            danger: hex(0xc62828),
-            success: hex(0x1b7f4c),
-            warning: hex(0x9a5b00),
+            track: Color::from_hex(0xd0d4da),
+            focus: Color::from_hex(0xb35f00),
+            disabled: Color::from_hex(0xc8ccd2),
+            danger: Color::from_hex(0xc62828),
+            success: Color::from_hex(0x1b7f4c),
+            warning: Color::from_hex(0x9a5b00),
             scrim: Color::rgba(15, 18, 24, 110),
             ..Self::dark()
         }
@@ -233,14 +229,19 @@ impl Theme {
     /// `fg` still equal to [`Style::DEFAULT_FG`]. Layout fields are never
     /// touched. Sliders and progress bars read `border` as their track
     /// color.
+    #[inline]
     pub fn resolve(&self, kind: Kind, mut s: Style) -> Style {
-        let default_fg = s.fg == Style::DEFAULT_FG;
+        if s.fg == Style::DEFAULT_FG {
+            s.fg = if kind == Kind::Button {
+                self.on_accent
+            } else {
+                self.text
+            };
+        }
         match kind {
+            Kind::Container | Kind::Label | Kind::Image | Kind::Custom => {}
             Kind::Button => {
                 s.bg.get_or_insert(self.accent);
-                if default_fg {
-                    s.fg = self.on_accent;
-                }
             }
             Kind::TextInput => {
                 s.bg.get_or_insert(self.field);
@@ -253,10 +254,6 @@ impl Theme {
                 s.bg.get_or_insert(self.accent);
                 s.border.get_or_insert(self.track);
             }
-            Kind::Container | Kind::Label | Kind::Image | Kind::Custom => {}
-        }
-        if default_fg && kind != Kind::Button {
-            s.fg = self.text;
         }
         s
     }
@@ -267,14 +264,7 @@ mod tests {
     use super::*;
 
     fn luminance(c: Color) -> f32 {
-        let ch = |v: u8| {
-            let v = v as f32 / 255.0;
-            if v <= 0.040_45 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
+        use crate::geom::srgb_to_linear as ch;
         0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
     }
 

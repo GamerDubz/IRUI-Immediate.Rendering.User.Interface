@@ -1,41 +1,7 @@
+mod common;
+use common::{center, fi_click, fi_key, fi_text};
 use irui::*;
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
-
-macro_rules! view_app {
-    ($name:ident, $model:ty, |$m:pat_param, $ui:ident| $body:expr) => {
-        struct $name;
-        impl Program for $name {
-            type Model = $model;
-            type Msg = ();
-            fn update(_: &mut $model, _: ()) -> Task<Self::Msg> {
-                Task::none()
-            }
-            fn view($m: &mut $model, $ui: &mut Ui<'_, ()>) {
-                $body
-            }
-        }
-    };
-}
-
-fn fi_click(p: Point) -> FrameInput {
-    FrameInput {
-        mouse: Some(p),
-        click_edge: true,
-        ..Default::default()
-    }
-}
-fn fi_text(s: &str) -> FrameInput {
-    FrameInput {
-        text: s.into(),
-        ..Default::default()
-    }
-}
-fn fi_key(k: KeyAction) -> FrameInput {
-    FrameInput {
-        key: Some(k),
-        ..Default::default()
-    }
-}
 
 fn kind_rect<P: Program>(app: &App<P>, k: Kind) -> Rect {
     app.retained()
@@ -61,7 +27,7 @@ fn id_of_kind<P: Program>(app: &App<P>, k: Kind) -> NodeId {
 }
 fn click_text<P: Program>(app: &mut App<P>, t: &str) {
     let r = app.find_rect(t).unwrap();
-    app.frame(&fi_click(Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)));
+    app.frame(&fi_click(center(r)));
 }
 
 struct Counter {

@@ -215,6 +215,11 @@ fn focused_widget(app: &App<Demo>) -> Option<AccessNode> {
     Some(focus)
 }
 
+fn fbtn(ui: &mut Ui<'_, ()>, label: &str, style: Style) -> bool {
+    ui.add(Button::new(label).focusable(true).style(style))
+        .clicked()
+}
+
 fn workbench(m: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
     let inner = (width - 2.0 * PADDING).max(1.0);
     let text = m.text_style(TEXT_SIZE);
@@ -254,54 +259,28 @@ fn workbench(m: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
             } else {
                 half.clone()
             };
-            if ui
-                .add(Button::new(label).enabled(true).focusable(true).style(s))
-                .clicked()
-            {
+            if fbtn(ui, label, s) {
                 m.preview_width = preset;
                 m.keep_text_focus = true;
             }
         }
     });
     ui.row(Style::default().gap(GAP), |ui| {
-        if ui
-            .add(
-                Button::new(if m.large_text {
-                    "Standard text"
-                } else {
-                    "Large text"
-                })
-                .enabled(true)
-                .focusable(true)
-                .style(half.clone()),
-            )
-            .clicked()
-        {
+        let label = if m.large_text {
+            "Standard text"
+        } else {
+            "Large text"
+        };
+        if fbtn(ui, label, half.clone()) {
             m.large_text = !m.large_text;
             m.keep_text_focus = true;
         }
-        if ui
-            .add(
-                Button::new("Reset scenario")
-                    .enabled(true)
-                    .focusable(true)
-                    .style(half.clone()),
-            )
-            .clicked()
-        {
+        if fbtn(ui, "Reset scenario", half.clone()) {
             m.reset();
         }
     });
     ui.row(Style::default().gap(GAP), |ui| {
-        if ui
-            .add(
-                Button::new("Move marker")
-                    .enabled(true)
-                    .focusable(true)
-                    .style(half.clone()),
-            )
-            .clicked()
-        {
+        if fbtn(ui, "Move marker", half.clone()) {
             m.marker_at_end = !m.marker_at_end;
         }
         let lbl = if m.reduced_motion {
@@ -309,15 +288,7 @@ fn workbench(m: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
         } else {
             "Reduce motion: Off"
         };
-        if ui
-            .add(
-                Button::new(lbl)
-                    .enabled(true)
-                    .focusable(true)
-                    .style(half.clone()),
-            )
-            .clicked()
-        {
+        if fbtn(ui, lbl, half.clone()) {
             m.reduced_motion = !m.reduced_motion;
         }
     });
@@ -369,26 +340,10 @@ fn editable_list(m: &mut Gallery, ui: &mut Ui<'_, ()>, width: f32) {
             m.text_style(TEXT_SIZE)
                 .size((width - GAP).max(2.0) * 0.5, 44.0),
         );
-        if ui
-            .add(
-                Button::new("Earlier")
-                    .enabled(true)
-                    .focusable(true)
-                    .style(btn.clone()),
-            )
-            .clicked()
-        {
+        if fbtn(ui, "Earlier", btn.clone()) {
             m.scroll.scroll_by(-page);
         }
-        if ui
-            .add(
-                Button::new("Later")
-                    .enabled(true)
-                    .focusable(true)
-                    .style(btn),
-            )
-            .clicked()
-        {
+        if fbtn(ui, "Later", btn) {
             m.scroll.scroll_by(page);
         }
     });
@@ -423,15 +378,7 @@ fn sidebar(m: &mut Gallery, ui: &mut Ui<'_, ()>) {
     } else {
         "High contrast: Off"
     };
-    if ui
-        .add(
-            Button::new(contrast)
-                .enabled(true)
-                .focusable(true)
-                .style(btn.clone()),
-        )
-        .clicked()
-    {
+    if fbtn(ui, contrast, btn.clone()) {
         m.high_contrast = !m.high_contrast;
         m.keep_text_focus = true;
     }
@@ -457,15 +404,7 @@ fn sidebar(m: &mut Gallery, ui: &mut Ui<'_, ()>) {
     }
     ui.label_styled("Widget patterns", text.clone().font_size(20.0));
     if let Some(clip) = &mut m.clipboard {
-        if ui
-            .add(
-                Button::new("Copy Rust snippets")
-                    .enabled(true)
-                    .focusable(true)
-                    .style(btn),
-            )
-            .clicked()
-        {
+        if fbtn(ui, "Copy Rust snippets", btn) {
             m.copy_status = if clip.set_text(PATTERNS) {
                 "Copied"
             } else {

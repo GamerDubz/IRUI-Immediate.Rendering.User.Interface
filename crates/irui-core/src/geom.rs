@@ -26,7 +26,7 @@ macro_rules! methods {
 }
 
 /// A position in logical pixels, with y growing downward.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Point {
     /// Horizontal position.
     pub x: f32,
@@ -34,7 +34,7 @@ pub struct Point {
     pub y: f32,
 }
 /// A width and height in logical pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Size {
     /// Width.
     pub w: f32,
@@ -42,7 +42,7 @@ pub struct Size {
     pub h: f32,
 }
 /// An axis-aligned rectangle: top-left corner plus size.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Rect {
     /// Left edge.
     pub x: f32,
@@ -100,37 +100,53 @@ methods! {
         /// The empty rectangle at the origin.
         pub const EMPTY: Self = Self { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
         /// A rectangle with top-left corner `(x, y)` and size `w` × `h`.
-        pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self { Self { x, y, w, h } }
+        #[inline(always)] pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self { Self { x, y, w, h } }
         /// A rectangle from its top-left corner and size.
-        pub fn from_origin_size(o: Point, s: Size) -> Self { Self::new(o.x, o.y, s.w, s.h) }
+        #[inline(always)] pub fn from_origin_size(o: Point, s: Size) -> Self { Self::new(o.x, o.y, s.w, s.h) }
         /// The x coordinate of the right edge.
-        pub fn right(&self) -> f32 { self.x + self.w }
+        #[inline(always)] pub fn right(&self) -> f32 { self.x + self.w }
         /// The y coordinate of the bottom edge.
-        pub fn bottom(&self) -> f32 { self.y + self.h }
+        #[inline(always)] pub fn bottom(&self) -> f32 { self.y + self.h }
         /// Whether the rectangle has no area (zero or negative width or height).
-        pub fn is_empty(&self) -> bool { self.w <= 0.0 || self.h <= 0.0 }
+        #[inline(always)] pub fn is_empty(&self) -> bool { self.w <= 0.0 || self.h <= 0.0 }
         /// Whether `p` lies inside, counting the left and top edges but not the right and bottom ones.
-        pub fn contains(&self, p: Point) -> bool {
+        #[inline(always)] pub fn contains(&self, p: Point) -> bool {
             p.x >= self.x && p.x < self.right() && p.y >= self.y && p.y < self.bottom()
         }
         /// This rectangle grown by `d` on every side (shrunk when `d` is negative).
-        pub fn inflate(&self, d: f32) -> Rect {
+        #[inline(always)] pub fn inflate(&self, d: f32) -> Rect {
             Self::new(self.x - d, self.y - d, self.w + 2.0 * d, self.h + 2.0 * d)
         }
         /// Width times height, treating negative sizes as zero.
-        pub fn area(&self) -> f32 { self.w.max(0.0) * self.h.max(0.0) }
+        #[inline(always)] pub fn area(&self) -> f32 { self.w.max(0.0) * self.h.max(0.0) }
         /// The smallest rectangle covering both. An empty side is ignored.
-        pub fn union(&self, o: Rect) -> Rect {
+        #[inline(always)] pub fn union(&self, o: Rect) -> Rect {
             if self.is_empty() { return o; }
             if o.is_empty() { return *self; }
             let (x, y) = (self.x.min(o.x), self.y.min(o.y));
             Self::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
         }
         /// The overlap of both rectangles, or an empty rectangle when they do not overlap.
-        pub fn intersect(&self, o: Rect) -> Rect {
+        #[inline(always)] pub fn intersect(&self, o: Rect) -> Rect {
             let (x, y) = (self.x.max(o.x), self.y.max(o.y));
             let (r, b) = (self.right().min(o.right()), self.bottom().min(o.bottom()));
             if r <= x || b <= y { Rect::EMPTY } else { Self::new(x, y, r - x, b - y) }
+        }
+        /// Snaps this rectangle outward to whole pixel bounds `(x, y, width, height)`
+        /// clipped to `(w, h)`, or `None` when empty, non-finite, or outside the surface.
+        pub fn pixel_bounds(&self, w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+            if self.is_empty() || !(self.x.is_finite() && self.y.is_finite()) {
+                return None;
+            }
+            let snap = |lo: f32, hi: f32, max: u32| -> Option<(u32, u32)> {
+                let a = lo.max(0.0) as u32;
+                let hi = hi.clamp(0.0, max as f32);
+                let b = (hi as u32 + u32::from((hi as u32 as f32) < hi)).min(max);
+                (a < b).then(|| (a, b - a))
+            };
+            let (x, cw) = snap(self.x, self.right(), w)?;
+            let (y, ch) = snap(self.y, self.bottom(), h)?;
+            Some((x, y, cw, ch))
         }
     }
     impl Edges {
@@ -141,9 +157,9 @@ methods! {
         /// `h` on the left and right, `v` on the top and bottom.
         pub fn symmetric(h: f32, v: f32) -> Self { Self { top: v, bottom: v, left: h, right: h } }
         /// Left plus right.
-        pub fn horizontal(&self) -> f32 { self.left + self.right }
+        #[inline(always)] pub fn horizontal(&self) -> f32 { self.left + self.right }
         /// Top plus bottom.
-        pub fn vertical(&self) -> f32 { self.top + self.bottom }
+        #[inline(always)] pub fn vertical(&self) -> f32 { self.top + self.bottom }
     }
     impl Color {
         /// Fully transparent black.
@@ -157,11 +173,11 @@ methods! {
         /// A colour from red, green, blue and alpha.
         pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self { Self { r, g, b, a } }
         /// An opaque colour from `0xRRGGBB`.
-        pub fn from_hex(h: u32) -> Self { Self::rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
+        pub const fn from_hex(h: u32) -> Self { Self::rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
         /// This colour with its alpha replaced.
         pub fn with_alpha(&self, a: u8) -> Self { Self { a, ..*self } }
         /// Packed 0xAARRGGBB as stored in the CPU framebuffer.
-        pub fn to_argb(&self) -> u32 {
+        #[inline(always)] pub fn to_argb(&self) -> u32 {
             ((self.a as u32) << 24) | ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
         }
         /// Unpacks `0xAARRGGBB`, the inverse of [`Color::to_argb`].
@@ -170,9 +186,22 @@ methods! {
         }
         /// Linear blend in sRGB space: `t = 0` gives `self`, `t = 1` gives `o`.
         pub fn lerp(&self, o: Color, t: f32) -> Color {
-            let c = |a: u8, b: u8| roundf(a as f32 + (b as f32 - a as f32) * t).clamp(0.0, 255.0) as u8;
-            Self::rgba(c(self.r, o.r), c(self.g, o.g), c(self.b, o.b), c(self.a, o.a))
+            Self::rgba(lerp_u8(self.r, o.r, t), lerp_u8(self.g, o.g, t), lerp_u8(self.b, o.b, t), lerp_u8(self.a, o.a, t))
         }
+    }
+}
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    roundf(a as f32 + (b as f32 - a as f32) * t).clamp(0.0, 255.0) as u8
+}
+
+#[cfg(feature = "std")]
+pub(crate) fn srgb_to_linear(v: u8) -> f32 {
+    let s = v as f32 / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
     }
 }
 
@@ -181,15 +210,11 @@ impl Color {
     /// Converts to OKLab `[L, a, b]`, a perceptually uniform space for blending and contrast.
     #[allow(clippy::inconsistent_digit_grouping, clippy::excessive_precision)]
     pub fn to_oklab(&self) -> [f32; 3] {
-        let lin = |v: u8| {
-            let s = v as f32 / 255.0;
-            if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        let (r, g, b) = (lin(self.r), lin(self.g), lin(self.b));
+        let (r, g, b) = (
+            srgb_to_linear(self.r),
+            srgb_to_linear(self.g),
+            srgb_to_linear(self.b),
+        );
         let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
         let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
         let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
@@ -256,10 +281,10 @@ impl Color {
             h2 = h1;
         }
         let dh = (h2 - h1 + 540.0).rem_euclid(360.0) - 180.0;
-        let a = (self.a as f32 + (o.a as f32 - self.a as f32) * t)
-            .round()
-            .clamp(0.0, 255.0) as u8;
-        Self::from_oklch([l1 + (l2 - l1) * t, c1 + (c2 - c1) * t, h1 + dh * t], a)
+        Self::from_oklch(
+            [l1 + (l2 - l1) * t, c1 + (c2 - c1) * t, h1 + dh * t],
+            lerp_u8(self.a, o.a, t),
+        )
     }
     /// Parse a CSS `oklch()` token: `oklch(L C H)` or with alpha
     /// `oklch(L C H / A)`. L accepts 0..1 or percent, C a plain number or
@@ -300,64 +325,32 @@ impl Color {
 // and Iced (`Point`, `Size`, `Color`, `Padding`) users expect, so values can
 // be written as tuples or arrays wherever `Into<_>` is accepted.
 
-impl Default for Point {
-    /// The origin, like [`Point::ZERO`].
-    fn default() -> Self {
-        Self::ZERO
-    }
+macro_rules! impl_pair_conv {
+    ($ty:ty, $a:ident, $b:ident) => {
+        impl From<(f32, f32)> for $ty {
+            fn from(($a, $b): (f32, f32)) -> Self {
+                Self { $a, $b }
+            }
+        }
+        impl From<[f32; 2]> for $ty {
+            fn from([$a, $b]: [f32; 2]) -> Self {
+                Self { $a, $b }
+            }
+        }
+        impl From<$ty> for (f32, f32) {
+            fn from(v: $ty) -> Self {
+                (v.$a, v.$b)
+            }
+        }
+        impl From<$ty> for [f32; 2] {
+            fn from(v: $ty) -> Self {
+                [v.$a, v.$b]
+            }
+        }
+    };
 }
-impl Default for Size {
-    /// Zero by zero, like [`Size::ZERO`].
-    fn default() -> Self {
-        Self::ZERO
-    }
-}
-impl Default for Rect {
-    /// The empty rectangle at the origin, like [`Rect::EMPTY`].
-    fn default() -> Self {
-        Self::EMPTY
-    }
-}
-impl From<(f32, f32)> for Point {
-    fn from((x, y): (f32, f32)) -> Self {
-        Self { x, y }
-    }
-}
-impl From<[f32; 2]> for Point {
-    fn from([x, y]: [f32; 2]) -> Self {
-        Self { x, y }
-    }
-}
-impl From<Point> for (f32, f32) {
-    fn from(p: Point) -> Self {
-        (p.x, p.y)
-    }
-}
-impl From<Point> for [f32; 2] {
-    fn from(p: Point) -> Self {
-        [p.x, p.y]
-    }
-}
-impl From<(f32, f32)> for Size {
-    fn from((w, h): (f32, f32)) -> Self {
-        Self { w, h }
-    }
-}
-impl From<[f32; 2]> for Size {
-    fn from([w, h]: [f32; 2]) -> Self {
-        Self { w, h }
-    }
-}
-impl From<Size> for (f32, f32) {
-    fn from(s: Size) -> Self {
-        (s.w, s.h)
-    }
-}
-impl From<Size> for [f32; 2] {
-    fn from(s: Size) -> Self {
-        [s.w, s.h]
-    }
-}
+impl_pair_conv!(Point, x, y);
+impl_pair_conv!(Size, w, h);
 impl From<f32> for Edges {
     /// The same length on every side, like [`Edges::all`].
     fn from(v: f32) -> Self {
@@ -549,31 +542,36 @@ impl Style {
     /// Fast structural hash; part of the per-node diff key.
     #[inline]
     pub fn hash(&self) -> u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        let mut mix = |v: u64| h = (h ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        const K0: u64 = 0x517c_c1b7_2722_0a95;
+        const K1: u64 = 0x9e37_79b9_7f4a_7c15;
+        const K2: u64 = 0xbf58_476d_1ce4_e5b9;
+        const K3: u64 = 0x94d0_49bb_1331_11eb;
         let col = |c: Option<Color>| c.map_or(0u64, |c| (c.to_argb() as u64) | (1u64 << 32));
-        mix(col(self.bg));
-        mix(col(self.border));
-        mix(((self.fg.to_argb() as u64) << 32)
-            | (self.direction as u64)
-            | ((self.align as u64) << 2)
-            | ((self.justify as u64) << 4));
-        for (a, b) in [
-            (self.padding.top, self.padding.right),
-            (self.padding.bottom, self.padding.left),
-            (self.margin.top, self.margin.right),
-            (self.margin.bottom, self.margin.left),
-            (self.gap, self.grow),
-            (self.font_size, self.radius),
-        ] {
-            mix(((a.to_bits() as u64) << 32) | b.to_bits() as u64);
-        }
-        mix(self.width.map_or(0, |v| v.to_bits() as u64 + 1));
-        mix(self.height.map_or(0, |v| v.to_bits() as u64 + 1));
-        if let Some(n) = self.grid_cols {
-            mix(n as u64 + 1);
-        }
-        h
+        let pair = |a: f32, b: f32| ((a.to_bits() as u64) << 32) | b.to_bits() as u64;
+        let a0 = (0xcbf2_9ce4_8422_2325u64 ^ col(self.bg)).wrapping_mul(K0);
+        let a1 = (0x2545_f491_4f6c_dd1du64 ^ col(self.border)).wrapping_mul(K1);
+        let a2 = (0x811c_9dc5_0100_0193u64
+            ^ (((self.fg.to_argb() as u64) << 32)
+                | (self.direction as u64)
+                | ((self.align as u64) << 2)
+                | ((self.justify as u64) << 4)))
+            .wrapping_mul(K2);
+        let a3 = (0x6c62_272e_07bb_0142u64 ^ pair(self.font_size, self.radius)).wrapping_mul(K3);
+
+        let b0 = (a0 ^ pair(self.padding.top, self.padding.right)).wrapping_mul(K0);
+        let b1 = (a1 ^ pair(self.padding.bottom, self.padding.left)).wrapping_mul(K1);
+        let b2 = (a2 ^ pair(self.margin.top, self.margin.right)).wrapping_mul(K2);
+        let b3 = (a3 ^ pair(self.margin.bottom, self.margin.left)).wrapping_mul(K3);
+
+        let c0 = (b0 ^ pair(self.gap, self.grow)).wrapping_mul(K0);
+        let c1 = (b1 ^ self.width.map_or(0, |v| v.to_bits() as u64 + 1)).wrapping_mul(K1);
+        let c2 = (b2 ^ self.height.map_or(0, |v| v.to_bits() as u64 + 1)).wrapping_mul(K2);
+        let c3 = match self.grid_cols {
+            Some(n) => (b3 ^ (n as u64 + 1)).wrapping_mul(K3),
+            None => b3,
+        };
+        let h = (c0 ^ c1.rotate_left(17)) ^ (c2.rotate_left(31) ^ c3.rotate_left(47));
+        h ^ (h >> 29)
     }
 }
 

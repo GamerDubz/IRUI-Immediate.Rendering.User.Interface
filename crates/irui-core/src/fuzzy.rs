@@ -42,6 +42,31 @@ const GAP_EXTEND: i32 = 1;
 const LEADING_MAX: i32 = 12;
 const NEG: i32 = i32::MIN / 4;
 
+#[inline(always)]
+fn is_sep_byte(b: u8) -> bool {
+    matches!(
+        b,
+        b' ' | b'_' | b'-' | b'/' | b'\\' | b'.' | b':' | b',' | b'(' | b'['
+    )
+}
+
+#[inline(always)]
+fn bonus_ascii(cand: &[u8], j: usize) -> i32 {
+    if j == 0 {
+        return WORD_START;
+    }
+    let (p, c) = (cand[j - 1], cand[j]);
+    if is_sep_byte(p) && !is_sep_byte(c) {
+        WORD_START
+    } else if (p.is_ascii_lowercase() && c.is_ascii_uppercase())
+        || (!p.is_ascii_digit() && c.is_ascii_digit())
+    {
+        CAMEL
+    } else {
+        0
+    }
+}
+
 fn is_sep(c: char) -> bool {
     matches!(
         c,
@@ -64,6 +89,9 @@ fn bonus(cand: &[char], j: usize) -> i32 {
 }
 
 fn fold(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
     // Single-char lowercase covers the scripts a palette usually shows;
     // multi-char expansions (ß -> ss) are left alone.
     let mut l = c.to_lowercase();
@@ -73,103 +101,283 @@ fn fold(c: char) -> char {
     }
 }
 
+struct ParsedQuery {
+    ignore_case: bool,
+    ascii: Option<Vec<u8>>,
+    chars: Vec<char>,
+}
+
+impl ParsedQuery {
+    fn new(query: &str) -> Self {
+        let ignore_case = !query.chars().any(char::is_uppercase);
+        if query.is_ascii() {
+            let mut qb = Vec::with_capacity(query.len());
+            for &b in query.as_bytes() {
+                if !b.is_ascii_whitespace() {
+                    qb.push(if ignore_case {
+                        b.to_ascii_lowercase()
+                    } else {
+                        b
+                    });
+                }
+            }
+            let chars = qb.iter().map(|&b| b as char).collect();
+            Self {
+                ignore_case,
+                ascii: Some(qb),
+                chars,
+            }
+        } else {
+            let chars = query
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| if ignore_case { fold(c) } else { c })
+                .collect();
+            Self {
+                ignore_case,
+                ascii: None,
+                chars,
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct FuzzyScratch {
+    prev: Vec<i32>,
+    cur: Vec<i32>,
+    back: Vec<u32>,
+    raw: Vec<char>,
+    norm: Vec<char>,
+}
+
+impl FuzzyScratch {
+    fn match_query(&mut self, pq: &ParsedQuery, candidate: &str) -> Option<FuzzyMatch> {
+        let n = pq.chars.len();
+        if n == 0 {
+            return Some(FuzzyMatch {
+                score: 0,
+                indices: Vec::new(),
+            });
+        }
+        if let Some(qb) = &pq.ascii {
+            if candidate.is_ascii() {
+                return self.match_ascii(qb, pq.ignore_case, candidate.as_bytes());
+            }
+        }
+        self.match_unicode(&pq.chars, pq.ignore_case, candidate)
+    }
+
+    fn match_ascii(&mut self, q: &[u8], ignore_case: bool, raw: &[u8]) -> Option<FuzzyMatch> {
+        let (n, m) = (q.len(), raw.len());
+        if n > m {
+            return None;
+        }
+        // Quick reject: zero-alloc byte subsequence scan.
+        let mut qi = 0usize;
+        let mut target = q[0];
+        if ignore_case {
+            for &b in raw {
+                if b.to_ascii_lowercase() == target {
+                    qi += 1;
+                    if qi == n {
+                        break;
+                    }
+                    target = q[qi];
+                }
+            }
+        } else {
+            for &b in raw {
+                if b == target {
+                    qi += 1;
+                    if qi == n {
+                        break;
+                    }
+                    target = q[qi];
+                }
+            }
+        }
+        if qi < n {
+            return None;
+        }
+
+        self.prev.clear();
+        self.prev.resize(m, NEG);
+        self.cur.clear();
+        self.cur.resize(m, NEG);
+        self.back.clear();
+        self.back.resize(n * m, u32::MAX);
+
+        for (i, &qc) in q.iter().enumerate() {
+            let mut run = (NEG, usize::MAX);
+            for (j, &rb) in raw.iter().enumerate() {
+                self.cur[j] = NEG;
+                if j >= 2 && i > 0 && self.prev[j - 2] > NEG {
+                    let v = self.prev[j - 2] + (j - 2) as i32;
+                    if v > run.0 {
+                        run = (v, j - 2);
+                    }
+                }
+                let cb = if ignore_case {
+                    rb.to_ascii_lowercase()
+                } else {
+                    rb
+                };
+                if cb != qc || j < i {
+                    continue;
+                }
+                let b = bonus_ascii(raw, j);
+                if i == 0 {
+                    self.cur[j] = MATCH + b * 2 - (j as i32 * GAP_EXTEND).min(LEADING_MAX);
+                    continue;
+                }
+                let mut best = NEG;
+                let mut from = usize::MAX;
+                if j >= 1 && self.prev[j - 1] > NEG {
+                    best = self.prev[j - 1] + MATCH + b.max(CONSECUTIVE);
+                    from = j - 1;
+                }
+                if run.0 > NEG {
+                    let v = run.0 - j as i32 + 1 - GAP_OPEN + MATCH + b;
+                    if v > best {
+                        best = v;
+                        from = run.1;
+                    }
+                }
+                self.cur[j] = best;
+                self.back[i * m + j] = from as u32;
+            }
+            core::mem::swap(&mut self.prev, &mut self.cur);
+        }
+        let (mut j, score) = self.prev.iter().enumerate().filter(|(_, &s)| s > NEG).fold(
+            (usize::MAX, NEG),
+            |acc, (j, &s)| if s > acc.1 { (j, s) } else { acc },
+        );
+        if j == usize::MAX {
+            return None;
+        }
+        let mut indices = vec![0; n];
+        for i in (0..n).rev() {
+            indices[i] = j;
+            if i > 0 {
+                j = self.back[i * m + j] as usize;
+            }
+        }
+        Some(FuzzyMatch { score, indices })
+    }
+
+    fn match_unicode(
+        &mut self,
+        q: &[char],
+        ignore_case: bool,
+        candidate: &str,
+    ) -> Option<FuzzyMatch> {
+        let n = q.len();
+        if n > candidate.len() {
+            return None;
+        }
+        // Quick reject before collecting into scratch Vecs.
+        {
+            let mut qi = 0usize;
+            for ch in candidate.chars() {
+                let nc = if ignore_case { fold(ch) } else { ch };
+                if nc == q[qi] {
+                    qi += 1;
+                    if qi == n {
+                        break;
+                    }
+                }
+            }
+            if qi < n {
+                return None;
+            }
+        }
+        self.raw.clear();
+        self.norm.clear();
+        for ch in candidate.chars() {
+            self.raw.push(ch);
+            self.norm.push(if ignore_case { fold(ch) } else { ch });
+        }
+        let m = self.norm.len();
+        self.prev.clear();
+        self.prev.resize(m, NEG);
+        self.cur.clear();
+        self.cur.resize(m, NEG);
+        self.back.clear();
+        self.back.resize(n * m, u32::MAX);
+        for (i, &qc) in q.iter().enumerate() {
+            let mut run = (NEG, usize::MAX);
+            for j in 0..m {
+                self.cur[j] = NEG;
+                if j >= 2 && i > 0 && self.prev[j - 2] > NEG {
+                    let v = self.prev[j - 2] + (j - 2) as i32;
+                    if v > run.0 {
+                        run = (v, j - 2);
+                    }
+                }
+                if self.norm[j] != qc || j < i {
+                    continue;
+                }
+                let b = bonus(&self.raw, j);
+                if i == 0 {
+                    self.cur[j] = MATCH + b * 2 - (j as i32 * GAP_EXTEND).min(LEADING_MAX);
+                    continue;
+                }
+                let mut best = NEG;
+                let mut from = usize::MAX;
+                if j >= 1 && self.prev[j - 1] > NEG {
+                    best = self.prev[j - 1] + MATCH + b.max(CONSECUTIVE);
+                    from = j - 1;
+                }
+                if run.0 > NEG {
+                    let v = run.0 - j as i32 + 1 - GAP_OPEN + MATCH + b;
+                    if v > best {
+                        best = v;
+                        from = run.1;
+                    }
+                }
+                self.cur[j] = best;
+                self.back[i * m + j] = from as u32;
+            }
+            core::mem::swap(&mut self.prev, &mut self.cur);
+        }
+        let (mut j, score) = self.prev.iter().enumerate().filter(|(_, &s)| s > NEG).fold(
+            (usize::MAX, NEG),
+            |acc, (j, &s)| if s > acc.1 { (j, s) } else { acc },
+        );
+        if j == usize::MAX {
+            return None;
+        }
+        let mut indices = vec![0; n];
+        for i in (0..n).rev() {
+            indices[i] = j;
+            if i > 0 {
+                j = self.back[i * m + j] as usize;
+            }
+        }
+        Some(FuzzyMatch { score, indices })
+    }
+}
+
 /// Score `query` against `candidate`. `None` when the query is not a
 /// subsequence of the candidate. An empty query matches everything with
 /// score 0.
 pub fn fuzzy_match(query: &str, candidate: &str) -> Option<FuzzyMatch> {
-    let ignore_case = !query.chars().any(char::is_uppercase);
-    let norm = |c: char| if ignore_case { fold(c) } else { c };
-    let q: Vec<char> = query
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(norm)
-        .collect();
-    if q.is_empty() {
-        return Some(FuzzyMatch {
-            score: 0,
-            indices: Vec::new(),
-        });
-    }
-    let raw: Vec<char> = candidate.chars().collect();
-    let c: Vec<char> = raw.iter().map(|&ch| norm(ch)).collect();
-    let (n, m) = (q.len(), c.len());
-    if n > m {
-        return None;
-    }
-    // Quick reject: subsequence check.
-    {
-        let mut it = c.iter();
-        if !q.iter().all(|qc| it.any(|cc| cc == qc)) {
-            return None;
-        }
-    }
-    // dp[i][j]: best score with q[i] matched at c[j]; back[i][j]: j of q[i-1].
-    let mut prev = vec![NEG; m];
-    let mut cur = vec![NEG; m];
-    let mut back = vec![u32::MAX; n * m];
-    for i in 0..n {
-        // Best `prev[k] + k` over k <= j-2 (gapped predecessor), with argmax.
-        let mut run = (NEG, usize::MAX);
-        for j in 0..m {
-            cur[j] = NEG;
-            if j >= 2 && i > 0 && prev[j - 2] > NEG {
-                let v = prev[j - 2] + (j - 2) as i32;
-                if v > run.0 {
-                    run = (v, j - 2);
-                }
-            }
-            if c[j] != q[i] || j < i {
-                continue;
-            }
-            let b = bonus(&raw, j);
-            if i == 0 {
-                cur[j] = MATCH + b * 2 - (j as i32 * GAP_EXTEND).min(LEADING_MAX);
-                continue;
-            }
-            let mut best = NEG;
-            let mut from = usize::MAX;
-            if j >= 1 && prev[j - 1] > NEG {
-                best = prev[j - 1] + MATCH + b.max(CONSECUTIVE);
-                from = j - 1;
-            }
-            if run.0 > NEG {
-                // prev[k] - GAP_OPEN - (j-k-1)*GAP_EXTEND == run - j + 1 - GAP_OPEN
-                let v = run.0 - j as i32 + 1 - GAP_OPEN + MATCH + b;
-                if v > best {
-                    best = v;
-                    from = run.1;
-                }
-            }
-            cur[j] = best;
-            back[i * m + j] = from as u32;
-        }
-        core::mem::swap(&mut prev, &mut cur);
-    }
-    let (mut j, score) = prev.iter().enumerate().filter(|(_, &s)| s > NEG).fold(
-        (usize::MAX, NEG),
-        |acc, (j, &s)| if s > acc.1 { (j, s) } else { acc },
-    );
-    if j == usize::MAX {
-        return None;
-    }
-    let mut indices = vec![0; n];
-    for i in (0..n).rev() {
-        indices[i] = j;
-        if i > 0 {
-            j = back[i * m + j] as usize;
-        }
-    }
-    Some(FuzzyMatch { score, indices })
+    let pq = ParsedQuery::new(query);
+    let mut scratch = FuzzyScratch::default();
+    scratch.match_query(&pq, candidate)
 }
 
 /// Match `query` against every item and return `(item index, match)` for
 /// the hits, best first. Ties go to the shorter candidate, then to the
 /// earlier item, so the order is stable.
 pub fn fuzzy_filter<S: AsRef<str>>(query: &str, items: &[S]) -> Vec<(usize, FuzzyMatch)> {
+    let pq = ParsedQuery::new(query);
+    let mut scratch = FuzzyScratch::default();
     let mut hits: Vec<(usize, FuzzyMatch)> = items
         .iter()
         .enumerate()
-        .filter_map(|(i, s)| fuzzy_match(query, s.as_ref()).map(|m| (i, m)))
+        .filter_map(|(i, s)| scratch.match_query(&pq, s.as_ref()).map(|m| (i, m)))
         .collect();
     hits.sort_by(|a, b| {
         b.1.score

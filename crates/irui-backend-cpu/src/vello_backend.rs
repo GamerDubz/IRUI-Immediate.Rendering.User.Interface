@@ -39,7 +39,7 @@ impl VelloCpuDevice {
         self.pixmap
             .data()
             .iter()
-            .map(|p| ((p.a as u32) << 24) | ((p.r as u32) << 16) | ((p.g as u32) << 8) | p.b as u32)
+            .map(|p| Color::rgba(p.r, p.g, p.b, p.a).to_argb())
             .collect()
     }
 
@@ -59,7 +59,7 @@ impl GpuDevice for VelloCpuDevice {
         let mut ctx = RenderContext::new(self.width, self.height);
         Self::fill(
             &mut ctx,
-            Color::from_hex(0x14141a),
+            DEFAULT_CLEAR,
             Rect::new(0.0, 0.0, self.width as f32, self.height as f32),
         );
         for item in items {

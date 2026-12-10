@@ -72,10 +72,7 @@ fn live_accesskit_node(n: &irui_core::tree::AccessNode) -> accesskit::Node {
 #[cfg(feature = "accesskit")]
 pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> accesskit::TreeUpdate {
     let (nodes, root_id) = (app.accessibility_tree(), accesskit::NodeId(0));
-    let (mut pairs, mut by_id) = (
-        Vec::with_capacity(nodes.len() + 1),
-        std::collections::HashMap::new(),
-    );
+    let mut pairs = Vec::with_capacity(nodes.len() + 1);
     let mut kids: std::collections::HashMap<Option<u64>, Vec<accesskit::NodeId>> =
         std::collections::HashMap::new();
     let mut focus = root_id;
@@ -84,13 +81,12 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
         if n.focused {
             focus = id;
         }
-        by_id.insert(n.id, pairs.len());
         pairs.push((id, live_accesskit_node(n)));
         kids.entry(n.parent).or_default().push(id);
     }
-    for n in &nodes {
-        if let (Some(&i), Some(ch)) = (by_id.get(&n.id), kids.get(&Some(n.id))) {
-            pairs[i].1.set_children(ch.clone());
+    for (id, node) in &mut pairs {
+        if let Some(ch) = kids.remove(&Some(id.0)) {
+            node.set_children(ch);
         }
     }
     let mut root = accesskit::Node::default();
@@ -107,8 +103,8 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
     if scale != 1.0 {
         root.set_transform(accesskit::Affine::scale(scale));
     }
-    if let Some(ch) = kids.get(&None) {
-        root.set_children(ch.clone());
+    if let Some(ch) = kids.remove(&None) {
+        root.set_children(ch);
     }
     pairs.insert(0, (root_id, root));
     accesskit::TreeUpdate {

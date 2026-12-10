@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 /// Terminal backend (Ratatui-style): renders the scene as ANSI escapes —
 /// rects become background-coloured cell runs, text is written as real
 /// terminal text at cell coordinates (cell ≈ 8×16px by default).
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct TermCell {
     ch: char,
     fg: (u8, u8, u8),
@@ -47,26 +47,34 @@ pub struct TerminalDevice<W: std::io::Write> {
     /// Logical pixels per cell, vertically.
     pub cell_h: f32,
     prev: Vec<TermCell>,
+    grid: Vec<TermCell>,
+    buf: String,
     drawn_once: bool,
 }
 
 impl<W: std::io::Write> TerminalDevice<W> {
     /// A device writing to `out` for a `cols` × `rows` terminal.
     pub fn new(out: W, cols: u16, rows: u16) -> Self {
+        let len = cols as usize * rows as usize;
         Self {
             out,
             cols,
             rows,
             cell_w: 8.0,
             cell_h: 16.0,
-            prev: vec![TermCell::default(); cols as usize * rows as usize],
+            prev: vec![TermCell::default(); len],
+            grid: vec![TermCell::default(); len],
+            buf: String::new(),
             drawn_once: false,
         }
     }
     /// Resize the cell grid (next draw repaints everything).
     pub fn resize(&mut self, cols: u16, rows: u16) {
         (self.cols, self.rows, self.drawn_once) = (cols, rows, false);
-        self.prev = vec![TermCell::default(); cols as usize * rows as usize];
+        let len = cols as usize * rows as usize;
+        self.prev.resize(len, TermCell::default());
+        self.prev.fill(TermCell::default());
+        self.grid.resize(len, TermCell::default());
     }
     fn cell_range(&self, r: Rect) -> (u16, u16, u16, u16) {
         let cl = |v: f32, max: u16| (v.clamp(0.0, max as f32) as u16).min(max);
@@ -82,7 +90,9 @@ impl<W: std::io::Write> TerminalDevice<W> {
 impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
     fn draw(&mut self, _: &[Batch], items: &[DisplayItem], inr: &Interner) {
         let cols = self.cols;
-        let mut grid = vec![TermCell::default(); cols as usize * self.rows as usize];
+        let len = cols as usize * self.rows as usize;
+        self.grid.resize(len, TermCell::default());
+        self.grid.fill(TermCell::default());
         let idx = |x: u16, y: u16| y as usize * cols as usize + x as usize;
         for item in items {
             match item {
@@ -97,7 +107,7 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                         bg: Some((color.r, color.g, color.b)),
                     };
                     for y in y0..y1 {
-                        grid[idx(x0, y)..idx(x1, y)].fill(cell.clone());
+                        self.grid[idx(x0, y)..idx(x1, y)].fill(cell);
                     }
                 }
                 DisplayItem::Text(t) => {
@@ -133,7 +143,7 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                                     break 'outer;
                                 }
                             }
-                            grid[idx(col, row)] = TermCell {
+                            self.grid[idx(col, row)] = TermCell {
                                 ch: terminal_char(ch),
                                 fg: (t.color.r, t.color.g, t.color.b),
                                 bg: None,
@@ -145,7 +155,7 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                 DisplayItem::Image { rect, .. } => {
                     let (x0, y0, _, _) = self.cell_range(*rect);
                     if x0 < cols && y0 < self.rows {
-                        grid[idx(x0, y0)] = TermCell {
+                        self.grid[idx(x0, y0)] = TermCell {
                             ch: '[',
                             fg: (255, 255, 255),
                             bg: Some((80, 80, 120)),
@@ -154,29 +164,29 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                 }
             }
         }
-        let mut s = String::new();
+        self.buf.clear();
         if !self.drawn_once {
-            s.push_str("\x1b[2J\x1b[H");
+            self.buf.push_str("\x1b[2J\x1b[H");
             self.drawn_once = true;
         }
         for y in 0..self.rows {
             for x in 0..cols {
                 let i = idx(x, y);
-                if grid[i] != self.prev[i] {
-                    let c = &grid[i];
-                    let _ = write!(s, "\x1b[{};{}H", y + 1, x + 1);
+                if self.grid[i] != self.prev[i] {
+                    let c = self.grid[i];
+                    let _ = write!(self.buf, "\x1b[{};{}H", y + 1, x + 1);
                     let _ = match c.bg {
-                        Some((r, g, b)) => write!(s, "\x1b[48;2;{r};{g};{b}m"),
-                        None => write!(s, "\x1b[38;2;{};{};{}m", c.fg.0, c.fg.1, c.fg.2),
+                        Some((r, g, b)) => write!(self.buf, "\x1b[48;2;{r};{g};{b}m"),
+                        None => write!(self.buf, "\x1b[38;2;{};{};{}m", c.fg.0, c.fg.1, c.fg.2),
                     };
-                    s.push(c.ch);
+                    self.buf.push(c.ch);
                 }
             }
         }
-        s.push_str("\x1b[0m");
-        let _ = self.out.write_all(s.as_bytes());
+        self.buf.push_str("\x1b[0m");
+        let _ = self.out.write_all(self.buf.as_bytes());
         let _ = self.out.flush();
-        self.prev = grid;
+        std::mem::swap(&mut self.prev, &mut self.grid);
     }
 }
 

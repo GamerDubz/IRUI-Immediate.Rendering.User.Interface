@@ -477,10 +477,9 @@ impl Win32Host {
         // SAFETY: root is owned by the host and bar is live. On success, root owns bar.
         unsafe { SetMenu(self.root, Some(bar.0)) }?;
         core::mem::forget(bar);
-        self.with_input(|i| {
+        self.with_input_mut(|i| {
             i.menu_installed = true;
             i.menu_ids = commands.iter().map(|&(id, _)| id).collect();
-            Some(())
         });
         Ok(())
     }
@@ -512,13 +511,12 @@ impl Win32Host {
         let text = wide(value);
         // SAFETY: `hwnd` is a projected child of this host and `text` is NUL-terminated.
         let res = unsafe { SetWindowTextW(hwnd, PCWSTR(text.as_ptr())) };
-        self.with_input(|i| {
+        self.with_input_mut(|i| {
             if res.is_ok() {
                 i.bind_edit(key, id);
             } else if let Some(e) = i.edits.get_mut(&key) {
                 e.bound = was_bound;
             }
-            Some(())
         });
         res.map_err(HostError::from)
     }
@@ -553,11 +551,37 @@ impl Win32Host {
         INPUT.with(|m| f(m.borrow_mut().get_mut(&(self.root.0 as usize))?))
     }
 
+    fn with_input_mut(&self, f: impl FnOnce(&mut ControlEvents)) {
+        self.with_input(|i| {
+            f(i);
+            Some(())
+        });
+    }
+
+    fn apply_value(&self, hwnd: HWND, node: &NodeSnapshot) {
+        let pos = (node.value.clamp(0.0, 1.0) * 100.0) as usize;
+        // SAFETY: `hwnd` is a projected child; control messages pass integer values only.
+        unsafe {
+            match node.kind {
+                Kind::Checkbox => {
+                    send(hwnd, BM_SETCHECK, node.checked as usize, 0);
+                }
+                Kind::Slider => {
+                    send(hwnd, TBM_SETPOS, 1, pos as isize);
+                }
+                Kind::Progress => {
+                    send(hwnd, PBM_SETPOS, pos, 0);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn apply_state(&self, hwnd: HWND, node: &NodeSnapshot) {
         let [x, y, w, h] = self.physical_rect(node);
         let bound = node.kind == Kind::TextInput
             && self.with_input(|i| Some(i.is_bound_edit(hwnd.0 as usize))) == Some(true);
-        // SAFETY: `hwnd` is a projected child; UTF-16 buffers outlive calls; messages pass integers.
+        // SAFETY: `hwnd` is a projected child; UTF-16 buffers outlive calls.
         unsafe {
             let _ = MoveWindow(hwnd, x, y, w, h, true);
             if matches!(
@@ -568,30 +592,8 @@ impl Win32Host {
                 let text = wide(text_value(node));
                 let _ = SetWindowTextW(hwnd, PCWSTR(text.as_ptr()));
             }
-            match node.kind {
-                Kind::Checkbox => {
-                    send(hwnd, BM_SETCHECK, node.checked as usize, 0);
-                }
-                Kind::Slider => {
-                    send(hwnd, TBM_SETRANGE, 1, (100 << 16) as isize);
-                    send(
-                        hwnd,
-                        TBM_SETPOS,
-                        1,
-                        (node.value.clamp(0.0, 1.0) * 100.0) as isize,
-                    );
-                }
-                Kind::Progress => {
-                    send(
-                        hwnd,
-                        PBM_SETPOS,
-                        (node.value.clamp(0.0, 1.0) * 100.0) as usize,
-                        0,
-                    );
-                }
-                _ => {}
-            }
         }
+        self.apply_value(hwnd, node);
     }
 }
 
@@ -642,11 +644,12 @@ impl NativeHost for Win32Host {
             Ok(h) => {
                 self.map.insert(node.id, h);
                 self.apply_font(h);
-                self.with_input(|i| {
-                    i.register(h.0 as usize, node.kind, node.id);
-                    Some(())
-                });
-                self.apply_state(h, node);
+                self.with_input_mut(|i| i.register(h.0 as usize, node.kind, node.id));
+                if node.kind == Kind::Slider {
+                    // SAFETY: `h` is a newly created trackbar control.
+                    unsafe { send(h, TBM_SETRANGE, 1, (100 << 16) as isize) };
+                }
+                self.apply_value(h, node);
             }
             Err(e) => eprintln!("irui-backend-os: create {:?} failed: {e}", node.kind),
         }
@@ -655,10 +658,7 @@ impl NativeHost for Win32Host {
     fn remove(&mut self, id: NodeId) {
         self.origins.remove(&id);
         if let Some(hwnd) = self.map.remove(&id) {
-            self.with_input(|i| {
-                i.remove(hwnd.0 as usize, id);
-                Some(())
-            });
+            self.with_input_mut(|i| i.remove(hwnd.0 as usize, id));
             // SAFETY: `hwnd` was removed from host map and queues before destruction.
             unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -764,10 +764,7 @@ impl<P: Program> Win32App<P> {
         me.sync_size();
         me.app.frame(&FrameInput::default());
         me.project();
-        me.projector.host().with_input(|i| {
-            i.resized = false;
-            Some(())
-        });
+        me.projector.host().with_input_mut(|i| i.resized = false);
         Ok(me)
     }
 

@@ -59,15 +59,11 @@ impl Executor {
     /// Step every active task once; finished tasks are removed and recorded.
     /// Returns the number of tasks still active afterwards.
     pub fn step_all(&mut self) -> usize {
-        let mut i = 0;
-        while i < self.tasks.len() {
-            if (self.tasks[i].2)() {
-                let (_, name, _) = self.tasks.remove(i);
-                self.completed.push(name);
-            } else {
-                i += 1;
-            }
-        }
+        self.completed.extend(
+            self.tasks
+                .extract_if(.., |t| (t.2)())
+                .map(|(_, name, _)| name),
+        );
         self.tasks.len()
     }
 }

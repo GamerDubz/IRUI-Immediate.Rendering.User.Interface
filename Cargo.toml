@@ -26,13 +26,12 @@ members = [
     "crates/irui-backend-os",
     "crates/irui-backend-baremetal",
 ]
-# bench/glyph-atlas and embedded/ are standalone workspaces with their own
-# lockfiles and target dirs.
-exclude = ["bench/glyph-atlas", "embedded"]
+# embedded/ is a standalone workspace with its own lockfiles and target dirs.
+exclude = ["embedded"]
 
 [workspace.package]
 # Minimum supported Rust version (MSRV). CI checks every workspace crate with
-# every feature on this toolchain; the floor comes from parley (`parley-text`).
+# every feature on this toolchain.
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface"
@@ -53,10 +52,8 @@ required-features = ["mcp"]
 # `default-features = false`; the irui-core crate itself never has deps.
 default = ["window", "accesskit-winit"]
 # Real window + GPU backend (winit + wgpu) over the batched scene, with
-# HiDPI scale-factor handling. (facade wgpu/winit/pollster deps kept only for
-# examples/vello_windowed.rs, which uses them directly; the backend crates
-# carry their own.)
-window = ["dep:wgpu", "dep:winit", "dep:pollster", "irui-backend-gpu/window"]
+# HiDPI scale-factor handling.
+window = ["irui-backend-gpu/window"]
 # Real text shaping/rasterization via cosmic-text (HarfBuzz-class shaping,
 # swash rasterization, system font fallback).
 shaped-text = [
@@ -92,14 +89,10 @@ rope = ["irui-layout/rope", "irui-frontends/rope"]
 grapheme = ["irui-layout/grapheme", "irui-frontends/grapheme"]
 # Taffy layout backend (flex/grid/block solver) behind the same Style.
 taffy-layout = ["irui-layout/taffy-layout", "irui-frontends/taffy-layout"]
-# kasuari constraint layout backend (taffy wins when both are enabled).
-kasuari-layout = ["irui-layout/kasuari-layout"]
 # CPU framebuffer presentation. Reuses the window feature’s winit runner.
 softbuffer = ["irui-backend-cpu/softbuffer", "window"]
 # Normalized pointer/keyboard/IME input types (winit conversion in runner).
 ui-events = ["irui-frontends/ui-events"]
-# Parley text layout backend (Fontique+HarfRust+Skrifa+ICU4X stack).
-parley-text = ["irui-layout/parley-text"]
 # vello_cpu software rendering backend over the same scene.
 vello-cpu = ["irui-backend-cpu/vello-cpu"]
 # ui-events-winit bridge: winit events -> ui-events types in the runners.
@@ -109,8 +102,6 @@ ui-events-winit = [
     "ui-events",
     "window",
 ]
-# GPU vello backend (scene encoding -> wgpu surfaces/textures).
-vello = ["dep:wgpu", "dep:pollster", "irui-backend-gpu/vello"]
 # tiny-skia CPU backend with damage-scoped repaint.
 tiny-skia = ["irui-backend-cpu/tiny-skia"]
 # Terminal (ANSI/crossterm) runner over the same scene.
@@ -143,10 +134,6 @@ serde = { version = "1.0.230", optional = true, features = ["derive"] }
 tempfile = { version = "3.27.0", optional = true }
 png = { version = "0.18.1", optional = true }
 resvg = { version = "0.51", default-features = false, optional = true }
-# Kept for examples/vello_windowed.rs direct use (see `window` feature).
-wgpu = { version = "31", optional = true }
-winit = { version = "0.30", optional = true }
-pollster = { version = "1.0", optional = true }
 arboard = { version = "3", default-features = false, optional = true }
 # Kept for tests/integration.rs direct use (see `accesskit` feature).
 accesskit = { version = "0.25", optional = true }
@@ -156,16 +143,8 @@ rfd = { version = "0.18", optional = true }
 tempfile = "3.27.0"
 
 [[example]]
-name = "bench_shaped_draw"
-required-features = ["shaped-text"]
-
-[[example]]
 name = "win32_native"
 required-features = ["win32"]
-
-[[example]]
-name = "frame_history"
-required-features = ["mcp"]
 
 [profile.release]
 opt-level = 3

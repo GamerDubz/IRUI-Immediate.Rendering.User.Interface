@@ -109,8 +109,7 @@ pub struct Screen {
     interner: Interner,
     text: TextCache,
     layout: LayoutCache,
-    rects: FastMap<NodeId, Rect>,
-    hashes: FastMap<NodeId, u64>,
+    retained: irui_core::tree::Retained,
     kinds: FastMap<NodeId, Kind>,
     new_rects: FastMap<NodeId, Rect>,
     new_hashes: FastMap<NodeId, u64>,
@@ -140,13 +139,12 @@ impl Screen {
         Self {
             w,
             h,
-            clear: Color::from_hex(0x14141a),
+            clear: irui_core::render::DEFAULT_CLEAR,
             arena: Arena::default(),
             interner: Interner::new(),
             text: TextCache::default(),
             layout: LayoutCache::default(),
-            rects: FastMap::default(),
-            hashes: FastMap::default(),
+            retained: irui_core::tree::Retained::default(),
             kinds: FastMap::default(),
             new_rects: FastMap::default(),
             new_hashes: FastMap::default(),
@@ -202,7 +200,7 @@ impl Screen {
     }
     /// Last layout rectangle of a node.
     pub fn rect_of(&self, id: NodeId) -> Option<Rect> {
-        self.rects.get(&id).copied()
+        self.retained.rects.get(&id).copied()
     }
     /// Layout rectangle of the first widget whose text is `text`, for tests
     /// and scripted input.
@@ -236,21 +234,16 @@ impl Screen {
         self.arena.reset();
         self.root = self.arena.alloc(Node::new(ROOT_ID, Kind::Container));
         self.loc_counts.clear();
-        let prev_focusables = core::mem::take(&mut self.focusables);
-        let mut stack = core::mem::take(&mut self.stack);
-        stack.clear();
-        stack.push((self.root, ROOT_ID));
+        self.focusables.clear();
+        self.stack.clear();
+        self.stack.push((self.root, ROOT_ID));
         let mut ui = Ui {
             screen: self,
-            stack,
             pass,
             focused_idx: None,
         };
         view(&mut ui);
-        let Ui {
-            stack, focused_idx, ..
-        } = ui;
-        self.stack = stack;
+        let focused_idx = ui.focused_idx;
         if let Some(idx) = focused_idx {
             let n = self.arena.get_mut(idx);
             match n.kind {
@@ -262,7 +255,6 @@ impl Screen {
         if self.focus.is_some_and(|f| !self.focusables.contains(&f)) {
             self.focus = None;
         }
-        drop(prev_focusables);
 
         let pressed = self.pointer_down.then_some(()).and(self.pressed_at());
         let pressed_changed = pressed != self.pressed;
@@ -275,7 +267,7 @@ impl Screen {
         self.layout_and_diff();
         if pressed_changed {
             for id in [self.pressed, pressed].into_iter().flatten() {
-                if let Some(&r) = self.rects.get(&id) {
+                if let Some(&r) = self.retained.rects.get(&id) {
                     self.damage.add(r);
                 }
             }
@@ -328,7 +320,7 @@ impl Screen {
             .rev()
             .find(|id| {
                 self.kinds.get(id) == Some(&Kind::Button)
-                    && self.rects.get(id).is_some_and(|r| r.contains(p))
+                    && self.retained.rects.get(id).is_some_and(|r| r.contains(p))
             })
             .copied()
     }
@@ -354,16 +346,11 @@ impl Screen {
             self.new_hashes.insert(n.id, n.own_hash);
             self.new_kinds.insert(n.id, n.kind);
         }
-        let retained = irui_core::tree::Retained {
-            rects: core::mem::take(&mut self.rects),
-            hashes: core::mem::take(&mut self.hashes),
-            ..Default::default()
-        };
-        let d = diff(&retained, &self.new_rects, &self.new_hashes);
+        let d = diff(&self.retained, &self.new_rects, &self.new_hashes);
         // A slider's knob overhangs its rect by 8 px at either end.
         for (id, &k) in &self.new_kinds {
-            if k == Kind::Slider && retained.hashes.get(id) != self.new_hashes.get(id) {
-                for r in [retained.rects.get(id), self.new_rects.get(id)]
+            if k == Kind::Slider && self.retained.hashes.get(id) != self.new_hashes.get(id) {
+                for r in [self.retained.rects.get(id), self.new_rects.get(id)]
                     .into_iter()
                     .flatten()
                 {
@@ -374,9 +361,8 @@ impl Screen {
         for r in d.rects {
             self.damage.add(r);
         }
-        (self.rects, self.hashes) = (retained.rects, retained.hashes);
-        core::mem::swap(&mut self.rects, &mut self.new_rects);
-        core::mem::swap(&mut self.hashes, &mut self.new_hashes);
+        core::mem::swap(&mut self.retained.rects, &mut self.new_rects);
+        core::mem::swap(&mut self.retained.hashes, &mut self.new_hashes);
         core::mem::swap(&mut self.kinds, &mut self.new_kinds);
     }
 
@@ -397,7 +383,7 @@ impl Screen {
         build_scene_ex_vp(
             &self.arena,
             self.root,
-            &self.rects,
+            &self.retained.rects,
             &mut self.interner,
             &mut self.text,
             hover,
@@ -455,9 +441,9 @@ impl Screen {
         self.text.clear();
         self.scene.clear();
         self.root_hash = Some(hash_subtree(&mut self.arena, self.root));
-        self.hashes.clear();
+        self.retained.hashes.clear();
         for (_, n) in self.arena.iter_alive() {
-            self.hashes.insert(n.id, n.own_hash);
+            self.retained.hashes.insert(n.id, n.own_hash);
         }
     }
 }
@@ -469,7 +455,6 @@ impl Screen {
 /// explicit keys.
 pub struct Ui<'s> {
     screen: &'s mut Screen,
-    stack: Vec<(usize, NodeId)>,
     pass: PassInput,
     focused_idx: Option<usize>,
 }
@@ -489,9 +474,9 @@ impl Ui<'_> {
     pub fn container(&mut self, style: Style, f: impl FnOnce(&mut Self)) {
         let idx = self.push(Kind::Container, "", style);
         let id = self.screen.arena.get(idx).id;
-        self.stack.push((idx, id));
+        self.screen.stack.push((idx, id));
         f(self);
-        self.stack.pop();
+        self.screen.stack.pop();
     }
     /// Children stacked top to bottom.
     #[track_caller]
@@ -565,7 +550,7 @@ impl Ui<'_> {
         let id = self.screen.arena.get(idx).id;
         self.focusable(idx);
         let mut v = value.clamp(0.0, 1.0);
-        if let (Some(r), Some(p)) = (self.screen.rects.get(&id), self.pass.drag) {
+        if let (Some(r), Some(p)) = (self.screen.retained.rects.get(&id), self.pass.drag) {
             if r.inflate(6.0).contains(p) {
                 v = ((p.x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
             }
@@ -598,7 +583,7 @@ impl Ui<'_> {
 
     fn tapped(&self, idx: usize) -> bool {
         let id = self.screen.arena.get(idx).id;
-        match (self.pass.click, self.screen.rects.get(&id)) {
+        match (self.pass.click, self.screen.retained.rects.get(&id)) {
             (Some(p), Some(r)) => r.contains(p),
             _ => false,
         }
@@ -607,7 +592,7 @@ impl Ui<'_> {
     #[track_caller]
     fn push(&mut self, kind: Kind, text: &str, style: Style) -> usize {
         let loc = Location::caller();
-        let (parent_idx, parent_id) = *self.stack.last().expect("root frame");
+        let (parent_idx, parent_id) = *self.screen.stack.last().expect("root frame");
         let site = mix_u64(
             fnv1a(0xcbf2_9ce4_8422_2325, loc.file().as_bytes()),
             (u64::from(loc.line()) << 32) | u64::from(loc.column()),
@@ -619,16 +604,8 @@ impl Ui<'_> {
         let mut node = Node::new(id, kind);
         node.text = self.screen.interner.get_or_intern(text);
         node.style = style;
-        let arena = &mut self.screen.arena;
-        let idx = arena.alloc(node);
-        if let Some(l) = arena.get(parent_idx).last_child {
-            arena.get_mut(l).next_sibling = Some(idx);
-        } else {
-            arena.get_mut(parent_idx).first_child = Some(idx);
-        }
-        let p = arena.get_mut(parent_idx);
-        p.last_child = Some(idx);
-        p.child_count += 1;
+        let idx = self.screen.arena.alloc(node);
+        irui_core::tree::link_child(&mut self.screen.arena, parent_idx, idx);
         idx
     }
 }

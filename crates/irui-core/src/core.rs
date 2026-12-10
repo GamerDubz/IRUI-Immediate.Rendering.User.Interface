@@ -8,6 +8,8 @@ use alloc::borrow::{Cow, ToOwned};
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use core::cell::Cell;
 use core::cell::RefCell;
 use core::hash::{BuildHasher, Hasher};
 
@@ -137,31 +139,43 @@ impl<T> Arena<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct InternId(pub u32);
 
-#[inline]
+#[inline(always)]
 fn hash_str(s: &str) -> u64 {
+    let b = s.as_bytes();
+    let len = b.len();
+    if len <= 8 {
+        let mut buf = [0u8; 8];
+        buf[..len].copy_from_slice(b);
+        let w = u64::from_le_bytes(buf);
+        let h = w.wrapping_mul(0x517c_c1b7_2722_0a95);
+        return (h.rotate_left(5) ^ len as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
     let mut h = FastHasher::default();
-    h.write(s.as_bytes());
-    h.write_usize(s.len());
+    h.write(b);
+    h.write_usize(len);
     h.finish()
 }
 
 #[derive(Clone, Copy)]
 struct InternEntry {
     hash: u64,
-    start: usize,
-    end: usize,
+    start: u32,
+    end: u32,
+    next_pred: u32,
 }
 
-/// Flat-buffer string interner with open-addressing hash table and sequential
-/// hit predictor: zero per-string heap allocations, O(1) empty-string fast
-/// path, and zero-hash sequential hits when views emit strings in stable order.
+/// Flat-buffer string interner with open-addressing hash table and sequential/
+/// transition hit predictors: zero per-string heap allocations, O(1) empty-string
+/// fast path, and zero-hash hits when views emit strings in stable order.
 pub struct Interner {
     buf: String,
     entries: Vec<InternEntry>,
     /// Power-of-2 open-addressing table storing `id + 1` (0 = empty).
     table: Vec<u32>,
-    /// Last returned id for sequential-order prediction (`last_hit + 1`).
+    /// Last returned id for transition prediction (`entries[last_hit].next_pred`).
     last_hit: u32,
+    /// Last monotonically advancing id for sequential unique string prediction.
+    last_seq: u32,
 }
 impl Default for Interner {
     fn default() -> Self {
@@ -170,6 +184,7 @@ impl Default for Interner {
             entries: Vec::new(),
             table: vec![0; 64],
             last_hit: 0,
+            last_seq: 0,
         }
     }
 }
@@ -185,9 +200,10 @@ impl Interner {
         s.get_or_intern("");
         s
     }
-    #[inline]
+    #[inline(always)]
     fn eq_entry(&self, e: InternEntry, sb: &[u8]) -> bool {
-        (e.end - e.start) == sb.len() && &self.buf.as_bytes()[e.start..e.end] == sb
+        (e.end - e.start) as usize == sb.len()
+            && &self.buf.as_bytes()[e.start as usize..e.end as usize] == sb
     }
     #[inline]
     fn probe(&self, sb: &[u8], h: u64) -> Result<u32, usize> {
@@ -225,37 +241,62 @@ impl Interner {
         if s.is_empty() && self.entries.first().is_some_and(|e| e.start == e.end) {
             return InternId(0);
         }
-        let (sb, next) = (s.as_bytes(), self.last_hit as usize + 1);
-        if next < self.entries.len() && self.eq_entry(self.entries[next], sb) {
-            self.last_hit = next as u32;
-            return InternId(next as u32);
+        let sb = s.as_bytes();
+        let prev = self.last_hit as usize;
+        if prev < self.entries.len() {
+            let pred = self.entries[prev].next_pred as usize;
+            if pred < self.entries.len() && self.eq_entry(self.entries[pred], sb) {
+                self.last_hit = pred as u32;
+                return InternId(pred as u32);
+            }
+        }
+        let seq_next = self.last_seq as usize + 1;
+        if seq_next < self.entries.len() && self.eq_entry(self.entries[seq_next], sb) {
+            let id = seq_next as u32;
+            if prev < self.entries.len() {
+                self.entries[prev].next_pred = id;
+            }
+            self.last_hit = id;
+            self.last_seq = id;
+            return InternId(id);
         }
         let h = hash_str(s);
         let slot = match self.probe(sb, h) {
             Ok(id) => {
+                if prev < self.entries.len() {
+                    self.entries[prev].next_pred = id;
+                }
                 self.last_hit = id;
+                if id != 0 && (id > self.last_seq || id + 8 < self.last_seq) {
+                    self.last_seq = id;
+                }
                 return InternId(id);
             }
             Err(slot) => slot,
         };
-        let (id, start) = (self.entries.len() as u32, self.buf.len());
+        let (id, start) = (self.entries.len() as u32, self.buf.len() as u32);
         self.buf.push_str(s);
         self.entries.push(InternEntry {
             hash: h,
             start,
-            end: self.buf.len(),
+            end: self.buf.len() as u32,
+            next_pred: id.saturating_add(1),
         });
+        if prev < self.entries.len() {
+            self.entries[prev].next_pred = id;
+        }
         if self.entries.len() * 2 >= self.table.len() {
             self.rehash();
         } else {
             self.table[slot] = id + 1;
         }
         self.last_hit = id;
+        self.last_seq = id;
         InternId(id)
     }
     fwd! {
         /// The string for `id`. Panics if `id` came from another interner.
-        #[inline(always)] pub fn resolve(&self, id: InternId) -> &str => { let e = self.entries[id.0 as usize]; &self.buf[e.start..e.end] };
+        #[inline(always)] pub fn resolve(&self, id: InternId) -> &str => { let e = self.entries[id.0 as usize]; &self.buf[e.start as usize..e.end as usize] };
         /// The ID for `s` if it has been interned.
         #[inline] pub fn find(&self, s: &str) -> Option<InternId> => {
             if s.is_empty() && self.entries.first().is_some_and(|e| e.start == e.end) { return Some(InternId(0)); }
@@ -495,9 +536,6 @@ pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec
         }
         lines.push(cur);
     }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
     lines
 }
 
@@ -529,6 +567,28 @@ pub trait TextSystem {
     #[doc(hidden)]
     fn stable_glyphs(&self) -> bool {
         false
+    }
+    /// Borrowed glyph iteration over `text` at `px`: avoids per-glyph mutex locks
+    /// and `Vec<u8>` clones in backends that cache coverage bitmaps.
+    #[doc(hidden)]
+    fn for_each_glyph(&self, text: &str, px: f32, f: &mut dyn FnMut(char, Option<GlyphRef<'_>>)) {
+        for ch in text.chars() {
+            if let Some(g) = self.glyph(ch, px) {
+                f(
+                    ch,
+                    Some(GlyphRef {
+                        width: g.width,
+                        height: g.height,
+                        left: g.left,
+                        top: g.top,
+                        advance: g.advance,
+                        alpha: &g.alpha,
+                    }),
+                );
+            } else {
+                f(ch, None);
+            }
+        }
     }
     /// Vector outline of one glyph at `px` size `(advance, commands)`,
     /// pixel space relative to the glyph origin, y down from the baseline.
@@ -576,6 +636,24 @@ pub enum OutlineCmd {
     Close,
 }
 
+/// Borrowed view of a rasterized glyph for zero-allocation CPU rendering.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct GlyphRef<'a> {
+    /// Bitmap width in pixels.
+    pub width: u32,
+    /// Bitmap height in pixels.
+    pub height: u32,
+    /// Horizontal offset from the glyph origin to the bitmap's left edge.
+    pub left: i32,
+    /// Pixels from the baseline up to the bitmap's top edge.
+    pub top: i32,
+    /// Horizontal advance to the next glyph.
+    pub advance: f32,
+    /// Coverage, one byte per pixel, row-major.
+    pub alpha: &'a [u8],
+}
+
 /// A rasterized glyph: coverage `alpha` is `width*height` bytes, `left` is the
 /// bearing from the glyph origin, `top` is pixels above the baseline.
 #[derive(Debug, Clone)]
@@ -605,57 +683,92 @@ impl TextSystem for DefaultTextSystem {
 
 /// `(text, font_size)` -> measured/shaped text. This is the cache that makes
 /// repeated frames measure text in O(1) regardless of string length growth.
-#[derive(Default)]
 pub struct TextCache {
     map: FastMap<(InternId, u32, u32), Rc<ShapedText>>,
     sizes: FastMap<(InternId, u32, u32), Size>,
+    /// Direct-indexed fast table for the primary font size (unwrapped).
+    fast_fs: u32,
+    fast_sizes: Vec<Size>,
+    fast_len: usize,
     /// Lookups answered from the cache.
     pub hits: u64,
     /// Lookups that had to measure.
     pub misses: u64,
     sys: Option<Rc<dyn TextSystem>>,
 }
+impl Default for TextCache {
+    fn default() -> Self {
+        Self {
+            map: FastMap::default(),
+            sizes: FastMap::default(),
+            fast_fs: 14.0f32.to_bits(),
+            fast_sizes: Vec::new(),
+            fast_len: 0,
+            hits: 0,
+            misses: 0,
+            sys: None,
+        }
+    }
+}
 impl TextCache {
+    #[inline]
+    pub(crate) fn active_system(&self) -> &dyn TextSystem {
+        self.sys.as_deref().unwrap_or(&DefaultTextSystem)
+    }
     fwd! {
         /// The installed text system, if any.
         pub fn system(&self) -> Option<&dyn TextSystem> => self.sys.as_deref();
         /// Width of `s` at size `fs`, measured directly (not cached).
-        #[inline] pub fn measure_any(&self, s: &str, fs: f32) -> f32 => self.sys.as_deref().map_or_else(|| measure_text_size(s, fs).w, |t| t.measure(s, fs).w);
+        #[inline] pub fn measure_any(&self, s: &str, fs: f32) -> f32 => self.active_system().measure(s, fs).w;
         /// Number of cached entries.
-        pub fn len(&self) -> usize => self.sizes.len().max(self.map.len());
+        pub fn len(&self) -> usize => (self.sizes.len() + self.fast_len).max(self.map.len());
         /// Whether the cache is empty.
-        pub fn is_empty(&self) -> bool => self.sizes.is_empty() && self.map.is_empty();
+        pub fn is_empty(&self) -> bool => self.sizes.is_empty() && self.fast_len == 0 && self.map.is_empty();
     }
     fwd_mut! {
         /// Use a custom shaping backend for measurement (and glyph rasterization
         /// where the backend provides it). Clears cached measurements.
         pub fn set_system(&mut self, sys: Rc<dyn TextSystem>) => { self.sys = Some(sys); self.clear(); };
         /// Drops every cached measurement.
-        pub fn clear(&mut self) => { self.map.clear(); self.sizes.clear(); };
+        pub fn clear(&mut self) => { self.map.clear(); self.sizes.clear(); self.fast_sizes.clear(); self.fast_len = 0; };
     }
     #[inline]
     fn cached(
         &mut self,
         key: (InternId, u32, u32),
-        f: impl FnOnce(&Option<Rc<dyn TextSystem>>) -> Size,
+        f: impl FnOnce(&dyn TextSystem) -> Size,
     ) -> Size {
         if let Some(&sz) = self.sizes.get(&key) {
             self.hits += 1;
             return sz;
         }
         self.misses += 1;
-        let sz = f(&self.sys);
+        let sz = f(self.active_system());
         self.sizes.insert(key, sz);
         sz
     }
     /// Fast zero-allocation size measurement, cached by `(InternId, font_size)`.
     #[inline]
     pub fn measure_size(&mut self, inr: &Interner, text: InternId, fs: f32) -> Size {
-        self.cached((text, fs.to_bits(), 0), |sys| {
-            let s = inr.resolve(text);
-            sys.as_deref()
-                .map_or_else(|| measure_text_size(s, fs), |t| t.measure(s, fs))
-        })
+        let fs_bits = fs.to_bits();
+        if fs_bits == self.fast_fs {
+            let idx = text.0 as usize;
+            if let Some(&sz) = self.fast_sizes.get(idx) {
+                if !sz.w.is_nan() {
+                    self.hits += 1;
+                    return sz;
+                }
+            }
+            self.misses += 1;
+            let sz = self.active_system().measure(inr.resolve(text), fs);
+            if idx >= self.fast_sizes.len() {
+                self.fast_sizes.resize(idx + 1, Size::new(f32::NAN, 0.0));
+            }
+            self.fast_sizes[idx] = sz;
+            self.fast_len += 1;
+            return sz;
+        }
+        self.cached((text, fs_bits, 0), |sys| sys.measure(inr.resolve(text), fs))
     }
     /// Shapes interned `text` at size `fs`, from the cache when possible.
     pub fn measure_str(&mut self, inr: &Interner, text: InternId, fs: f32) -> Rc<ShapedText> {
@@ -673,7 +786,18 @@ impl TextCache {
             },
             None => shape_text(s, fs),
         });
-        self.sizes.insert(key, sh.size);
+        if key.1 == self.fast_fs {
+            let idx = text.0 as usize;
+            if idx >= self.fast_sizes.len() {
+                self.fast_sizes.resize(idx + 1, Size::new(f32::NAN, 0.0));
+            }
+            if self.fast_sizes[idx].w.is_nan() {
+                self.fast_len += 1;
+            }
+            self.fast_sizes[idx] = sh.size;
+        } else {
+            self.sizes.insert(key, sh.size);
+        }
         self.map.insert(key, Rc::clone(&sh));
         sh
     }
@@ -700,9 +824,7 @@ impl TextCache {
         max_w: f32,
     ) -> Size {
         self.cached((text, fs.to_bits(), max_w.to_bits()), |sys| {
-            sys.as_deref()
-                .unwrap_or(&DefaultTextSystem)
-                .measure_wrapped(inr.resolve(text), fs, max_w)
+            sys.measure_wrapped(inr.resolve(text), fs, max_w)
         })
     }
 }
@@ -768,9 +890,9 @@ impl TextEditor {
             .next()
             .map_or(0, char::len_utf8)
     }
-    fwd! {
-        /// Number of lines, counting a trailing empty line.
-        pub fn line_count(&self) -> usize => self.text.matches('\n').count() + 1;
+    /// Number of lines, counting a trailing empty line.
+    pub fn line_count(&self) -> usize {
+        self.text.matches('\n').count() + 1
     }
     fwd_mut! {
         /// Inserts `s` at the cursor and moves the cursor past it.
@@ -803,10 +925,13 @@ impl TextEditor {
 
 #[cfg(feature = "std")]
 thread_local! {
-    static SIGNAL_VERSIONS: RefCell<FastMap<u64, u64>> = RefCell::new(FastMap::default());
+    static SIGNAL_VERSIONS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static SIGNAL_EPOCH: Cell<u64> = const { Cell::new(1) };
+    static LAST_CHANGED_SIGNAL: Cell<u64> = const { Cell::new(0) };
     static TRACK_STACK: RefCell<Vec<Vec<(u64, u64)>>> = const { RefCell::new(Vec::new()) };
-    static NEXT_SIGNAL: RefCell<u64> = const { RefCell::new(1) };
+    static TRACK_DEPTH: Cell<u32> = const { Cell::new(0) };
     static WAKERS: RefCell<Vec<alloc::sync::Arc<dyn Fn() + Send + Sync>>> = const { RefCell::new(Vec::new()) };
+    static WAKER_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Register a callback invoked whenever any `Signal` actually changes value.
@@ -817,12 +942,31 @@ thread_local! {
 /// *when* to wake, the structural hash decides *what* to repaint.
 #[cfg(feature = "std")]
 pub fn register_wakeup<F: Fn() + Send + Sync + 'static>(f: F) {
-    WAKERS.with(|w| w.borrow_mut().push(alloc::sync::Arc::new(f)));
+    WAKERS.with(|w| {
+        let mut w = w.borrow_mut();
+        w.push(alloc::sync::Arc::new(f));
+        WAKER_COUNT.with(|c| c.set(w.len()));
+    });
+}
+/// Monotonic thread-local epoch bumped whenever any signal changes value.
+#[doc(hidden)]
+#[cfg(feature = "std")]
+#[inline(always)]
+pub fn signal_epoch() -> u64 {
+    SIGNAL_EPOCH.with(Cell::get)
+}
+/// ID of the signal that caused the latest [`signal_epoch`] bump.
+#[doc(hidden)]
+#[cfg(feature = "std")]
+#[inline(always)]
+pub fn last_changed_signal() -> u64 {
+    LAST_CHANGED_SIGNAL.with(Cell::get)
 }
 /// Current version of the signal with this ID (0 if unknown).
 #[cfg(feature = "std")]
+#[inline]
 pub fn signal_version(id: u64) -> u64 {
-    SIGNAL_VERSIONS.with(|m| m.borrow().get(&id).copied().unwrap_or(0))
+    SIGNAL_VERSIONS.with(|m| m.borrow().get(id as usize).copied().unwrap_or(0))
 }
 /// Run `f` while recording every `Signal::get`. Returns the deps snapshot
 /// `(signal_id, version)` the app compares against next frame.
@@ -838,7 +982,9 @@ pub fn track_into<T>(deps: &mut Vec<(u64, u64)>, f: impl FnOnce() -> T) -> T {
     deps.clear();
     let buf = core::mem::take(deps);
     TRACK_STACK.with(|s| s.borrow_mut().push(buf));
+    TRACK_DEPTH.with(|d| d.set(d.get() + 1));
     let out = f();
+    TRACK_DEPTH.with(|d| d.set(d.get() - 1));
     *deps = TRACK_STACK.with(|s| s.borrow_mut().pop().unwrap());
     out
 }
@@ -848,7 +994,11 @@ pub fn track_into<T>(deps: &mut Vec<(u64, u64)>, f: impl FnOnce() -> T) -> T {
 /// it recorded last time, so an enclosing scope still learns that it
 /// depends on those signals.
 #[cfg(feature = "std")]
+#[inline]
 pub fn report_deps(deps: &[(u64, u64)]) {
+    if deps.is_empty() || TRACK_DEPTH.with(Cell::get) == 0 {
+        return;
+    }
     TRACK_STACK.with(|s| {
         if let Some(top) = s.borrow_mut().last_mut() {
             for &(id, v) in deps {
@@ -861,8 +1011,16 @@ pub fn report_deps(deps: &[(u64, u64)]) {
 }
 /// Whether any signal in a [`track`] snapshot has changed since it was taken.
 #[cfg(feature = "std")]
+#[inline]
 pub fn deps_changed(deps: &[(u64, u64)]) -> bool {
-    deps.iter().any(|&(id, v)| signal_version(id) != v)
+    if deps.is_empty() {
+        return false;
+    }
+    SIGNAL_VERSIONS.with(|m| {
+        let vers = m.borrow();
+        deps.iter()
+            .any(|&(id, v)| vers.get(id as usize).copied().unwrap_or(0) != v)
+    })
 }
 
 /// A reactive property. `get()` inside a tracked view registers a dependency;
@@ -887,11 +1045,14 @@ impl<T: Clone + PartialEq> Signal<T> {
     /// A signal holding `initial`.
     pub fn new(initial: T) -> Self {
         #[cfg(feature = "std")]
-        let id = NEXT_SIGNAL.with(|n| {
-            let v = *n.borrow();
-            *n.borrow_mut() = v + 1;
-            SIGNAL_VERSIONS.with(|m| m.borrow_mut().insert(v, 0));
-            v
+        let id = SIGNAL_VERSIONS.with(|m| {
+            let mut vers = m.borrow_mut();
+            if vers.is_empty() {
+                vers.push(0); // reserve id 0 as sentinel
+            }
+            let id = vers.len() as u64;
+            vers.push(0);
+            id
         });
         Self {
             #[cfg(feature = "std")]
@@ -900,43 +1061,68 @@ impl<T: Clone + PartialEq> Signal<T> {
         }
     }
     /// The current value, recording a dependency when called inside [`track`].
+    #[inline]
     pub fn get(&self) -> T {
-        let (v, _ver) = self.inner.borrow().clone();
+        let (v, _ver) = {
+            let b = self.inner.borrow();
+            (b.0.clone(), b.1)
+        };
         #[cfg(feature = "std")]
-        TRACK_STACK.with(|s| {
-            if let Some(top) = s.borrow_mut().last_mut() {
-                if !top.iter().any(|&(i, _)| i == self.id) {
-                    top.push((self.id, _ver));
-                }
-            }
-        });
+        if TRACK_DEPTH.with(Cell::get) != 0 {
+            report_deps(&[(self.id, _ver)]);
+        }
         v
     }
     /// The current value, without recording a dependency.
+    #[inline]
     pub fn peek(&self) -> T {
         self.inner.borrow().0.clone()
     }
     /// How many times the value has changed.
+    #[inline]
     pub fn version(&self) -> u64 {
         self.inner.borrow().1
     }
     /// Process-unique ID, as used in [`track`] snapshots.
     #[cfg(feature = "std")]
+    #[inline]
     pub fn id(&self) -> u64 {
         self.id
     }
+    #[inline]
     fn notify(&self, _ver: u64) {
         #[cfg(feature = "std")]
         {
-            SIGNAL_VERSIONS.with(|m| m.borrow_mut().insert(self.id, _ver));
-            for cb in WAKERS.with(|w| w.borrow().clone()) {
-                cb();
+            SIGNAL_VERSIONS.with(|m| {
+                let mut vers = m.borrow_mut();
+                let idx = self.id as usize;
+                if idx >= vers.len() {
+                    vers.resize(idx + 1, 0);
+                }
+                vers[idx] = _ver;
+            });
+            SIGNAL_EPOCH.with(|e| e.set(e.get().wrapping_add(1)));
+            LAST_CHANGED_SIGNAL.with(|l| l.set(self.id));
+            if WAKER_COUNT.with(Cell::get) != 0 {
+                for cb in WAKERS.with(|w| w.borrow().clone()) {
+                    cb();
+                }
             }
         }
     }
     /// Replaces the value. Wakes dependants only if it differs from the old one.
+    #[inline]
     pub fn set(&self, v: T) {
-        self.update(|cur| *cur = v);
+        let ver = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.0 == v {
+                return;
+            }
+            inner.0 = v;
+            inner.1 += 1;
+            inner.1
+        };
+        self.notify(ver);
     }
     /// Edits the value in place. Wakes dependants only if the result differs.
     pub fn update(&self, f: impl FnOnce(&mut T)) {

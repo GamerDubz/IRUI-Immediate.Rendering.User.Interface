@@ -1,25 +1,11 @@
 //! End-to-end tests for the text widgets: keyboard navigation, selection,
 //! clipboard, undo/redo, pointer, IME and what the scene draws for them.
 
+mod common;
+use common::{SHIFT, SHIFT_WORD, WORD};
 use irui::core::measure_text_size;
 use irui::text_edit::FieldGeom;
 use irui::*;
-
-macro_rules! view_app {
-    ($name:ident, $model:ty, |$m:pat_param, $ui:ident| $body:expr) => {
-        struct $name;
-        impl Program for $name {
-            type Model = $model;
-            type Msg = ();
-            fn update(_: &mut $model, _: ()) -> irui::Task<()> {
-                irui::Task::none()
-            }
-            fn view($m: &mut $model, $ui: &mut Ui<'_, ()>) {
-                $body
-            }
-        }
-    };
-}
 
 view_app!(Field, String, |m, ui| {
     ui.text_input(m, "name", Style::default().width(400.0));
@@ -33,19 +19,6 @@ view_app!(Editor, TextEditor, |m, ui| {
 view_app!(Narrow, String, |m, ui| {
     ui.text_input(m, "", Style::default().width(120.0));
 });
-
-const SHIFT: KeyMods = KeyMods {
-    shift: true,
-    word: false,
-};
-const WORD: KeyMods = KeyMods {
-    shift: false,
-    word: true,
-};
-const SHIFT_WORD: KeyMods = KeyMods {
-    shift: true,
-    word: true,
-};
 
 fn field(text: &str) -> TestHarness<Field> {
     let mut h = TestHarness::<Field>::new(text.into(), Size::new(480.0, 120.0));

@@ -113,14 +113,25 @@ impl<M> Ui<'_, M> {
         widget.ui(self)
     }
 
+    #[track_caller]
+    fn container_ret<R>(
+        &mut self,
+        dir: irui_core::geom::Direction,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let mut out = None;
+        self.container(Style::default().direction(dir).gap(8.0), |ui| {
+            out = Some(f(ui));
+        });
+        out.expect("container runs its closure")
+    }
+
     /// Lays out the widgets added in `f` left to right and returns what `f`
     /// returns. Same as egui's `ui.horizontal`; see [`Ui::row`] to pass a
     /// [`Style`].
     #[track_caller]
     pub fn horizontal<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mut out = None;
-        self.row(Style::default().gap(8.0), |ui| out = Some(f(ui)));
-        out.expect("row runs its closure")
+        self.container_ret(irui_core::geom::Direction::Row, f)
     }
 
     /// Lays out the widgets added in `f` top to bottom and returns what `f`
@@ -128,9 +139,7 @@ impl<M> Ui<'_, M> {
     /// [`Style`].
     #[track_caller]
     pub fn vertical<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mut out = None;
-        self.column(Style::default().gap(8.0), |ui| out = Some(f(ui)));
-        out.expect("column runs its closure")
+        self.container_ret(irui_core::geom::Direction::Column, f)
     }
 
     /// A large label for section titles, like egui's `ui.heading`.
@@ -280,17 +289,20 @@ enum Bound<'a, T> {
     Value(T),
 }
 
+impl<T> Bound<'_, T> {
+    fn as_mut(&mut self) -> &mut T {
+        match self {
+            Bound::Mut(v) => v,
+            Bound::Value(v) => v,
+        }
+    }
+}
+
 impl<T: Clone> Bound<'_, T> {
     fn get(&self) -> T {
         match self {
             Bound::Mut(v) => (*v).clone(),
             Bound::Value(v) => v.clone(),
-        }
-    }
-    fn set(&mut self, new: T) {
-        match self {
-            Bound::Mut(v) => **v = new,
-            Bound::Value(v) => *v = new,
         }
     }
 }
@@ -306,15 +318,19 @@ pub struct Checkbox<'a, M> {
 }
 
 impl<'a, M> Checkbox<'a, M> {
-    /// A checkbox that flips `checked` in place when clicked (egui argument
-    /// order: value first, then label).
-    pub fn new(checked: &'a mut bool, label: impl Into<Cow<'a, str>>) -> Self {
+    fn with(value: Bound<'a, bool>, label: impl Into<Cow<'a, str>>) -> Self {
         Self {
-            value: Bound::Mut(checked),
+            value,
             label: label.into(),
             style: Style::default(),
             on_toggle: None,
         }
+    }
+
+    /// A checkbox that flips `checked` in place when clicked (egui argument
+    /// order: value first, then label).
+    pub fn new(checked: &'a mut bool, label: impl Into<Cow<'a, str>>) -> Self {
+        Self::with(Bound::Mut(checked), label)
     }
 
     /// Sets the text next to the box.
@@ -339,12 +355,11 @@ impl<'a, M> Checkbox<'a, M> {
 impl<M> Widget<M> for Checkbox<'_, M> {
     #[track_caller]
     fn ui(mut self, ui: &mut Ui<'_, M>) -> Response {
-        let mut v = self.value.get();
-        let changed = ui.checkbox_styled(&mut v, &self.label, self.style);
+        let v = self.value.as_mut();
+        let changed = ui.checkbox_styled(v, &self.label, self.style);
         if changed {
-            self.value.set(v);
             if let Some(f) = &self.on_toggle {
-                ui.pending.push(f(v));
+                ui.pending.push(f(*v));
             }
         }
         Response::new(changed, changed)
@@ -387,16 +402,20 @@ pub struct Slider<'a, T, M> {
 }
 
 impl<'a, T: SliderNumber, M> Slider<'a, T, M> {
-    /// A slider that edits `value` in place within `range`.
-    pub fn new(value: &'a mut T, range: RangeInclusive<T>) -> Self {
+    fn with(value: Bound<'a, T>, range: RangeInclusive<T>) -> Self {
         Self {
-            value: Bound::Mut(value),
+            value,
             range,
             step: None,
             text: None,
             style: Style::default(),
             on_change: None,
         }
+    }
+
+    /// A slider that edits `value` in place within `range`.
+    pub fn new(value: &'a mut T, range: RangeInclusive<T>) -> Self {
+        Self::with(Bound::Mut(value), range)
     }
 
     /// Snaps the value to multiples of `step` from the start of the range.
@@ -486,15 +505,14 @@ impl<T: SliderNumber, M> Widget<M> for Slider<'_, T, M> {
             }
             None => ui.slider(frac, style),
         };
-        let moved = moved.then(|| self.value_at(new_frac));
-        let changed = moved.is_some_and(|v| v != old);
-        if let (true, Some(v)) = (changed, moved) {
-            self.value.set(v);
+        let next = moved.then(|| self.value_at(new_frac)).filter(|&v| v != old);
+        if let Some(v) = next {
+            *self.value.as_mut() = v;
             if let Some(f) = &self.on_change {
                 ui.pending.push(f(v));
             }
         }
-        Response::new(false, changed)
+        Response::new(false, next.is_some())
     }
 }
 
@@ -552,30 +570,16 @@ impl<'a, M> TextEdit<'a, M> {
 
 impl<M> Widget<M> for TextEdit<'_, M> {
     #[track_caller]
-    fn ui(self, ui: &mut Ui<'_, M>) -> Response {
-        let Self {
-            mut value,
-            hint,
-            multiline,
-            style,
-            on_input,
-        } = self;
-        let changed = {
-            let edit = |buf: &mut String| {
-                if multiline {
-                    ui.text_area(buf, &hint, style)
-                } else {
-                    ui.text_input(buf, &hint, style)
-                }
-            };
-            match &mut value {
-                Bound::Mut(buf) => edit(buf),
-                Bound::Value(buf) => edit(buf),
-            }
+    fn ui(mut self, ui: &mut Ui<'_, M>) -> Response {
+        let buf = self.value.as_mut();
+        let changed = if self.multiline {
+            ui.text_area(buf, &self.hint, self.style)
+        } else {
+            ui.text_input(buf, &self.hint, self.style)
         };
         if changed {
-            if let Some(f) = &on_input {
-                ui.pending.push(f(value.get()));
+            if let Some(f) = &self.on_input {
+                ui.pending.push(f(buf.clone()));
             }
         }
         Response::new(false, changed)
@@ -595,12 +599,7 @@ pub fn text<'a>(content: impl std::fmt::Display) -> Label<'a> {
 /// Iced's `checkbox`: shows `is_checked`; add `.label(..)` and
 /// `.on_toggle(..)`. The value you pass is not changed in place.
 pub fn checkbox<'a, M>(is_checked: bool) -> Checkbox<'a, M> {
-    Checkbox {
-        value: Bound::Value(is_checked),
-        label: Cow::Borrowed(""),
-        style: Style::default(),
-        on_toggle: None,
-    }
+    Checkbox::with(Bound::Value(is_checked), "")
 }
 
 /// Iced's `slider`: shows `value` within `range` and queues `on_change(new)`
@@ -610,14 +609,7 @@ pub fn slider<'a, T: SliderNumber, M>(
     value: T,
     on_change: impl Fn(T) -> M + 'a,
 ) -> Slider<'a, T, M> {
-    Slider {
-        value: Bound::Value(value),
-        range,
-        step: None,
-        text: None,
-        style: Style::default(),
-        on_change: Some(Box::new(on_change)),
-    }
+    Slider::with(Bound::Value(value), range).on_change(on_change)
 }
 
 /// Iced's `text_input`: shows `value` (or `placeholder` while empty); add

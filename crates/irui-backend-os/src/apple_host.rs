@@ -12,70 +12,19 @@
 //! Runtime behaviour is exercised on macOS; everywhere else this module
 //! is only type-checked (`cargo check --target x86_64-apple-darwin`).
 
+use crate::apple_common::{as_ctrl, key_of, ns, EventSink};
 use crate::{validate_menu, ControlEvents, HostError, NativeHost};
 use irui_core::core::{FastMap, NodeId, Rect};
 use irui_core::tree::{Kind, NodeSnapshot};
 use objc2::rc::Retained;
 use objc2::runtime::NSObject;
-use objc2::{
-    define_class, msg_send, sel, AnyThread, ClassType, DefinedClass, MainThreadMarker,
-    MainThreadOnly, Message,
-};
+use objc2::{msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSButton, NSButtonType, NSControlStateValueOff,
     NSControlStateValueOn, NSMenu, NSMenuItem, NSProgressIndicator, NSResponder, NSSlider,
     NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use std::cell::RefCell;
-
-define_class!(
-    // SAFETY: NSObject has no subclassing requirements; EventSink has no Drop.
-    #[unsafe(super(NSObject))]
-    #[ivars = RefCell<ControlEvents>]
-    #[derive(Debug)]
-    struct EventSink;
-
-    impl EventSink {
-        #[unsafe(method(clicked:))]
-        fn clicked(&self, sender: &NSObject) {
-            self.ivars().borrow_mut().click(sender as *const NSObject as usize);
-        }
-        #[unsafe(method(textCommitted:))]
-        fn text_committed(&self, sender: &NSTextField) {
-            self.ivars().borrow_mut().text_edited(sender as *const NSTextField as *const NSObject as usize);
-        }
-        #[unsafe(method(menuClicked:))]
-        fn menu_clicked(&self, sender: &NSMenuItem) {
-            if sender.tag() > 0 {
-                self.ivars().borrow_mut().push_menu_id(sender.tag() as u16);
-            }
-        }
-        #[unsafe(method(sliderMoved:))]
-        fn slider_moved(&self, sender: &NSSlider) {
-            self.ivars().borrow_mut().slider_moved(sender as *const NSSlider as *const NSObject as usize);
-        }
-    }
-);
-
-impl EventSink {
-    fn new_sink() -> Retained<Self> {
-        let this = Self::alloc().set_ivars(RefCell::new(ControlEvents::default()));
-        // SAFETY: `this` has initialized ivars; `init` is NSObject's designated initializer.
-        unsafe { msg_send![super(this), init] }
-    }
-}
-
-fn key_of(view: &NSView) -> usize {
-    view as *const NSView as usize
-}
-fn as_ctrl<T: ClassType + Message>(v: &Retained<NSView>) -> Retained<T> {
-    // SAFETY: host only stores views matching their NodeSnapshot::kind.
-    unsafe { Retained::cast_unchecked::<T>(v.clone()) }
-}
-fn ns(s: &str) -> Retained<NSString> {
-    NSString::from_str(s)
-}
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 /// Live AppKit widget tree owned by one top-level window.
 pub struct AppKitHost {
@@ -294,11 +243,8 @@ impl AppKitHost {
                 as_ctrl::<NSSlider>(view).setDoubleValue(node.value.clamp(0.0, 1.0) * 100.0)
             }
             Kind::Progress => {
-                let p = as_ctrl::<NSProgressIndicator>(view);
-                p.setMinValue(0.0);
-                p.setMaxValue(100.0);
-                p.setIndeterminate(false);
-                p.setDoubleValue(node.value.clamp(0.0, 1.0) * 100.0);
+                as_ctrl::<NSProgressIndicator>(view)
+                    .setDoubleValue(node.value.clamp(0.0, 1.0) * 100.0);
             }
             _ => {}
         }
@@ -336,7 +282,7 @@ impl AppKitHost {
                 // SAFETY: host owns `sink` for as long as controls live.
                 unsafe {
                     f.setTarget(Some(sink));
-                    f.setAction(Some(sel!(textCommitted:)));
+                    f.setAction(Some(sel!(textEdited:)));
                 }
                 f.into_super().into_super()
             }
@@ -375,7 +321,6 @@ impl NativeHost for AppKitHost {
             .and_then(|p| self.map.get(&p).cloned())
             .or_else(|| self.window.contentView())
             .expect("content view");
-        view.setFrame(self.frame_for(node));
         parent.addSubview(&view);
         self.state(|s| s.register(key_of(&view), node.kind, node.id));
         self.map.insert(node.id, view.clone());

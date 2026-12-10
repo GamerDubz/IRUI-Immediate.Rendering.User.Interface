@@ -1,19 +1,11 @@
 //! `Ui::reactive` / `Ui::memo` skip view work for subtrees whose signals and
 //! inputs did not change, without losing input, focus or accessibility.
 
+mod common;
+use common::{center, fi_click as click, fi_key, fi_text};
 use irui::*;
 use std::{cell::Cell, rc::Rc};
 
-fn click(p: Point) -> FrameInput {
-    FrameInput {
-        mouse: Some(p),
-        click_edge: true,
-        ..Default::default()
-    }
-}
-fn center(r: Rect) -> Point {
-    Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)
-}
 fn idle() -> FrameInput {
     FrameInput::default()
 }
@@ -145,25 +137,17 @@ struct Form {
     other: TextEditor,
     builds: Rc<Cell<u32>>,
 }
-struct FormApp;
-impl Program for FormApp {
-    type Model = Form;
-    type Msg = ();
-    fn update(_: &mut Form, _: ()) -> Task<Self::Msg> {
-        Task::none()
-    }
-    fn view(m: &mut Form, ui: &mut Ui<'_, ()>) {
-        ui.column(Style::default().gap(4.0), |ui| {
-            ui.text_editor(&mut m.other, "other", Style::default().width(200.0));
-            let b = &m.builds;
-            let name = &mut m.name;
-            ui.reactive(1, |ui| {
-                b.set(b.get() + 1);
-                ui.text_editor(name, "name", Style::default().width(200.0));
-            });
+view_app!(FormApp, Form, |m, ui| {
+    ui.column(Style::default().gap(4.0), |ui| {
+        ui.text_editor(&mut m.other, "other", Style::default().width(200.0));
+        let b = &m.builds;
+        let name = &mut m.name;
+        ui.reactive(1, |ui| {
+            b.set(b.get() + 1);
+            ui.text_editor(name, "name", Style::default().width(200.0));
         });
-    }
-}
+    });
+});
 
 #[test]
 fn keyboard_and_focus_reach_reused_regions() {
@@ -179,24 +163,15 @@ fn keyboard_and_focus_reach_reused_regions() {
     app.frame(&idle());
     let b0 = app.model.builds.get();
     // Focus sits on the first editor; typing there does not touch the region.
-    app.frame(&FrameInput {
-        text: "a".into(),
-        ..Default::default()
-    });
+    app.frame(&fi_text("a"));
     assert_eq!(
         (app.model.other.text.as_str(), app.model.builds.get()),
         ("a", b0)
     );
     // Tab moves focus into the region, which must rebuild to take it.
-    app.frame(&FrameInput {
-        key: Some(KeyAction::Tab),
-        ..Default::default()
-    });
+    app.frame(&fi_key(KeyAction::Tab));
     assert!(app.model.builds.get() > b0);
-    app.frame(&FrameInput {
-        text: "z".into(),
-        ..Default::default()
-    });
+    app.frame(&fi_text("z"));
     assert_eq!(app.model.name.text, "z");
     assert_eq!(app.model.other.text, "a");
 }
@@ -206,27 +181,19 @@ struct Nested {
     inner: [Signal<u32>; 2],
     builds: [Rc<Cell<u32>>; 3],
 }
-struct NestedApp;
-impl Program for NestedApp {
-    type Model = Nested;
-    type Msg = ();
-    fn update(_: &mut Nested, _: ()) -> Task<Self::Msg> {
-        Task::none()
-    }
-    fn view(m: &mut Nested, ui: &mut Ui<'_, ()>) {
-        let m = &*m;
-        ui.reactive(10, |ui| {
-            m.builds[0].set(m.builds[0].get() + 1);
-            ui.label(&format!("outer {}", m.outer.get()));
-            for i in 0..2 {
-                ui.reactive(i, |ui| {
-                    m.builds[i as usize + 1].set(m.builds[i as usize + 1].get() + 1);
-                    ui.label(&format!("inner {i} {}", m.inner[i as usize].get()));
-                });
-            }
-        });
-    }
-}
+view_app!(NestedApp, Nested, |m, ui| {
+    let m = &*m;
+    ui.reactive(10, |ui| {
+        m.builds[0].set(m.builds[0].get() + 1);
+        ui.label(&format!("outer {}", m.outer.get()));
+        for i in 0..2 {
+            ui.reactive(i, |ui| {
+                m.builds[i as usize + 1].set(m.builds[i as usize + 1].get() + 1);
+                ui.label(&format!("inner {i} {}", m.inner[i as usize].get()));
+            });
+        }
+    });
+});
 
 #[test]
 fn nested_regions_skip_and_rebuild_independently() {
@@ -268,24 +235,16 @@ struct Toggle {
     builds: Rc<Cell<u32>>,
     bound: Signal<String>,
 }
-struct ToggleApp;
-impl Program for ToggleApp {
-    type Model = Toggle;
-    type Msg = ();
-    fn update(_: &mut Toggle, _: ()) -> Task<Self::Msg> {
-        Task::none()
+view_app!(ToggleApp, Toggle, |m, ui| {
+    if m.show {
+        let (b, bound) = (&m.builds, &m.bound);
+        ui.memo(3, m.inputs, |ui| {
+            b.set(b.get() + 1);
+            ui.label_signal(bound);
+            ui.label(&format!("size {:?}", ui.viewport().map(|v| v.w)));
+        });
     }
-    fn view(m: &mut Toggle, ui: &mut Ui<'_, ()>) {
-        if m.show {
-            let (b, bound) = (&m.builds, &m.bound);
-            ui.memo(3, m.inputs, |ui| {
-                b.set(b.get() + 1);
-                ui.label_signal(bound);
-                ui.label(&format!("size {:?}", ui.viewport().map(|v| v.w)));
-            });
-        }
-    }
-}
+});
 
 #[test]
 fn inputs_viewport_bindings_and_pruning() {
@@ -317,4 +276,37 @@ fn inputs_viewport_bindings_and_pruning() {
     app.model.show = false;
     app.frame(&idle());
     assert!(app.memo_cache().is_empty(), "unused regions are dropped");
+}
+
+view_app!(RemovingRegions, usize, |phase, ui| {
+    ui.label(&format!("phase {}", *phase));
+    if *phase < 2 {
+        ui.memo(1, 0, |ui| ui.label("removed"));
+    }
+    ui.memo(2, 0, |ui| ui.label("kept"));
+});
+
+#[test]
+fn removing_a_cached_region_preserves_pointer_hits_and_remaining_rects() {
+    let mut app = App::<RemovingRegions>::new(0, Size::new(400.0, 300.0));
+    app.frame(&idle());
+    app.model = 1;
+    app.frame(&idle());
+    assert_eq!(app.stats.memo_hits, 2);
+    assert!(app.find_rect("removed").is_some());
+
+    app.model = 2;
+    app.frame(&FrameInput {
+        mouse: Some(Point::new(399.0, 299.0)),
+        ..Default::default()
+    });
+    assert!(app.find_rect("removed").is_none());
+    let kept = app.find_rect("kept").unwrap();
+    let kept_id = app
+        .arena_snapshot()
+        .iter()
+        .find(|node| node.text == "kept")
+        .unwrap()
+        .id;
+    assert!(app.hit_test(center(kept)).contains(&kept_id));
 }

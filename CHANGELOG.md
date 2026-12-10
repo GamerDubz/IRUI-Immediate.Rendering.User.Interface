@@ -26,8 +26,10 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   `..FrameInput::default()` for fields your host does not provide.
 - Exhaustive matches on `KeyAction` and `ClientKey` need to handle the new
   navigation keys.
-- The quad renderer uses wgpu 31. Vello uses wgpu 30 through `irui::vello_wgpu`;
-  its constructors accept devices and surfaces from that version.
+- The quad renderer uses wgpu 31. Replace `VelloDevice` with `WgpuRenderer`
+  for GPU rendering or `VelloCpuDevice` for software rendering. Use built-in
+  or Taffy layout in place of `kasuari-layout` and `shaped-text` in place
+  of `parley-text`.
 
 ### Added
 
@@ -123,7 +125,7 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   `text_doc::Document` (the built-in `Lines`, optionally capped as a log
   that drops its oldest lines, or `RopeEditor` with the `rope` feature). Only
   visible rows become nodes, so a 1,000,000-line document costs the same per
-  frame as a short one (`examples/bench_text_view.rs`). Line numbers,
+  frame as a short one. Line numbers,
   follow-tail, wheel/Page/arrow navigation, multi-line selection, copy, and for
   editors typing with auto-indent and undo/redo. Long lines are windowed
   around the caret.
@@ -169,7 +171,7 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - `Ui::new` takes one `&mut MemoCache` in place of the template map and the two
   hit and miss counters.
 - **Breaking:** GPU and native-host APIs return typed errors instead of `String`.
-  `WgpuRenderer`, `VelloDevice` and `FallbackDevice` use `irui_backend_gpu::GpuError`;
+  `WgpuRenderer` and `FallbackDevice` use `irui_backend_gpu::GpuError`;
   the Win32, AppKit, GTK and UIKit hosts use `irui_backend_os::HostError`. Both
   are `#[non_exhaustive]` and implement `std::error::Error`.
 - **Breaking:** `irui::html::parse` returns `HtmlError`, which carries the message
@@ -197,6 +199,10 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Removed
 
+- Removed the `vello`, `kasuari-layout` and `parley-text` features and their
+  public adapters. Removed the bare-metal `eval_scanline` module and
+  `fontdue` feature, plus the GPU evaluation features `etagere` and
+  `glyphon-eval`.
 - The experimental `persistent-arena` feature, with `build_scene_persistent` and
   `PrevScene`. It saved 5 to 8% of scene building at best, and it reused stale
   items for containers holding a hovered button, so hover highlights never
