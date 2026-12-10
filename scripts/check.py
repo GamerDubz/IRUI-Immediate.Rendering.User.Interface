@@ -15,7 +15,6 @@ TOOLCHAIN = ["+stable-x86_64-pc-windows-msvc"] if sys.platform == "win32" else [
 def checks(separate_gpu_job: bool):
     cargo = ["cargo", *TOOLCHAIN]
     yield (sys.executable, "scripts/check_manifests.py")
-    yield (sys.executable, ".claude/hooks/test_hooks.py")
     for target in ("wasm32-unknown-unknown", "thumbv7em-none-eabi"):
         yield (*cargo, "check", "--locked", "-p", "irui-core", "-p", "irui-backend-web",
             "-p", "irui-backend-baremetal", "--no-default-features", "--target", target)

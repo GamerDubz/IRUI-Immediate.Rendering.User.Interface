@@ -37,7 +37,8 @@ and `target/widgets-light.ppm` headlessly.
 | Context menu | Planned | | |
 
 "New" widgets have unit tests in `crates/irui-frontends/src/ui/widgets.rs`
-but have not been used in a real app yet, so their API may still change.
+and are exercised in `examples/todo.rs`, `examples/widgets.rs`, and
+`examples/app_kit.rs`; their APIs may still evolve before 1.0.
 
 ## Themes
 

@@ -88,7 +88,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 </td></tr>
 </table>
 
-`.run()` needs the `window` feature: `cargo add irui --features window`.
+`window` is enabled by default, so `cargo add irui` is enough for `.run()`.
 
 For bigger apps, implement the `Program` trait instead of passing functions:
 
