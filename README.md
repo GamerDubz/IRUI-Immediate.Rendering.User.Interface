@@ -252,8 +252,9 @@ See the [virtual list guide](GUIDE.md#5-widgets--virtual-lists--examplesdashboar
 ## Read-only data grid
 
 Run `cargo run --locked --features window,clipboard --example data_grid` to
-explore 100,000 synthetic inventory records. Click headers to sort, drag the
-width sliders or use the width buttons to resize columns. Use Tab and Enter to
+explore 100,000 synthetic inventory records. Activate a header to sort by one
+column. Shift+click or Shift+Enter adds a sort key or reverses it in place.
+Use the sliders or width buttons to resize columns. Use Tab and Enter to
 operate the width buttons, select a cell, or page through the grid.
 **Copy row as TSV** copies the selected record in column order.
 The example keeps selection by record ID across sorts and builds only 10 rows

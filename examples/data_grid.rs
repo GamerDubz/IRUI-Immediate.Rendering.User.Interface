@@ -7,6 +7,10 @@ const VISIBLE: usize = 10;
 const ROW_H: f32 = 28.0;
 const COLUMNS: [&str; 3] = ["ID", "Item", "Stock"];
 const GRID_W: f32 = 624.0;
+// Leave room for the column name, sort priority, and direction at minimum width.
+const MIN_ID_WIDTH: f32 = 104.0;
+const MIN_STOCK_WIDTH: f32 = 128.0;
+const MAX_COLUMN_WIDTH: f32 = 200.0;
 
 fn sku(id: usize) -> usize {
     1 + (id * 17) % ROWS
@@ -94,11 +98,10 @@ impl Grid {
         self.scroll_by(idx as f32 * ROW_H);
     }
     fn column_widths(&self) -> [f32; 3] {
-        let (id, st) = (
-            100.0 + 100.0 * self.widths[0] as f32,
-            100.0 + 100.0 * self.widths[1] as f32,
-        );
-        [id, GRID_W - id - st, st]
+        let width = |min, fraction: f64| min + (MAX_COLUMN_WIDTH - min) * fraction as f32;
+        let id = width(MIN_ID_WIDTH, self.widths[0]);
+        let stock = width(MIN_STOCK_WIDTH, self.widths[1]);
+        [id, GRID_W - id - stock, stock]
     }
     fn copy(&mut self) {
         if let Some(c) = &mut self.clipboard {
@@ -301,7 +304,13 @@ mod tests {
     #[test]
     fn multi_sort_keeps_priority_selection_and_virtual_rows() {
         use std::cmp::Reverse;
-        let mut g = TestHarness::<Demo>::new(Grid::default(), SIZE);
+        let mut g = TestHarness::<Demo>::new(
+            Grid {
+                widths: [0.0, 0.0],
+                ..Grid::default()
+            },
+            SIZE,
+        );
         assert!(g.click_text("SKU 000035"));
         let selected = item(&g, 2).id;
         assert!(g.click_text("Stock"));
@@ -318,7 +327,9 @@ mod tests {
         });
         g.frame(&FrameInput::default());
         assert_eq!(g.app.model.sort, [(2, false), (1, false)]);
-        g.find_access(AccessRole::Button, "Stock [1 asc]").unwrap();
+        let stock_header = g.find_access(AccessRole::Button, "Stock [1 asc]").unwrap();
+        let sample = irui::core::measure_text_size("Stock [1 desc]", Style::default().font_size);
+        assert!(stock_header.rect.w >= sample.w + 8.0);
         assert!(
             g.find_access(AccessRole::Button, "Item [2 asc]")
                 .unwrap()
