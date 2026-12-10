@@ -8,7 +8,9 @@
 //! [`Document`] can be the built-in [`Lines`] (also a capped log buffer) or a
 //! rope (`irui-layout`'s `rope` feature).
 
-use crate::text_edit::{next_word_boundary, prev_word_boundary, KeyMods, Segmenter};
+use crate::text_edit::{
+    next_word_boundary, prev_word_boundary, EditCore, Group, KeyMods, Segmenter,
+};
 use alloc::borrow::Cow;
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -275,123 +277,62 @@ pub enum DocMotion {
     EndOfDoc,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Group {
-    None,
-    Typing,
-    Backspace,
-    Delete,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Rec {
-    from: Pos,
-    removed: String,
-    inserted: String,
-    before: (Pos, Option<Pos>),
-    after: (Pos, Option<Pos>),
-}
-
 /// Caret, selection and undo history over a [`Document`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DocEdit {
-    cursor: Pos,
-    anchor: Option<Pos>,
-    goal: Option<usize>,
-    undo: Vec<Rec>,
-    redo: Vec<Rec>,
-    revision: Option<DocumentRevision>,
-    group: Option<Group>,
-}
-
-fn floor(s: &str, at: usize) -> usize {
-    let mut at = at.min(s.len());
-    while !s.is_char_boundary(at) {
-        at -= 1;
-    }
-    at
+    core: EditCore<Pos, DocumentRevision>,
 }
 
 impl DocEdit {
     /// Caret position.
     pub fn cursor(&self) -> Pos {
-        self.cursor
+        self.core.cursor
     }
     /// Selection anchor, if text is selected.
     pub fn anchor(&self) -> Option<Pos> {
-        self.anchor
+        self.core.anchor
     }
     /// Ordered selection (empty at the caret when nothing is selected).
     pub fn selection(&self) -> (Pos, Pos) {
-        let a = self.anchor.unwrap_or(self.cursor);
-        (a.min(self.cursor), a.max(self.cursor))
+        self.core.selection()
     }
     /// Whether any text is selected.
     pub fn has_selection(&self) -> bool {
-        self.anchor.is_some_and(|a| a != self.cursor)
+        self.core.has_selection()
     }
     /// Whether there is an edit to undo.
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.core.can_undo()
     }
     /// Drop the undo and redo history.
     pub fn clear_history(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-        self.revision = None;
-        self.group = None;
-    }
-
-    fn discard_stale_history(&mut self, doc: &dyn Document) {
-        if self
-            .revision
-            .is_some_and(|revision| revision != doc.revision())
-        {
-            self.clear_history();
-        }
+        self.core.clear_history();
     }
 
     /// `p` moved onto the document: valid line, char boundary.
     pub fn clamp_pos(doc: &dyn Document, p: Pos) -> Pos {
         let line = p.line.min(doc.line_count().saturating_sub(1));
-        Pos::new(line, floor(&doc.line(line), p.col))
+        Pos::new(line, doc.line(line).floor_char_boundary(p.col))
     }
 
     /// Move the caret and anchor onto valid positions of `doc`.
     pub fn clamp(&mut self, doc: &dyn Document) {
-        self.cursor = Self::clamp_pos(doc, self.cursor);
-        self.anchor = self
-            .anchor
-            .map(|a| Self::clamp_pos(doc, a))
-            .filter(|&a| a != self.cursor);
+        self.core.clamp_with(|p| Self::clamp_pos(doc, p));
     }
 
     /// Shift positions after the document dropped `n` lines from its front.
     pub fn lines_dropped(&mut self, n: usize) {
-        fn shift(p: Pos, n: usize) -> Pos {
+        self.core.clamp_with(|p| {
             p.line
                 .checked_sub(n)
                 .map_or(Pos::default(), |l| Pos::new(l, p.col))
-        }
-        self.cursor = shift(self.cursor, n);
-        self.anchor = self.anchor.map(|a| shift(a, n));
+        });
         self.clear_history();
     }
 
     /// Put the caret at `p`; with `extend`, keep or start a selection.
     pub fn set_cursor(&mut self, doc: &dyn Document, p: Pos, extend: bool) {
-        let p = Self::clamp_pos(doc, p);
-        if extend {
-            self.anchor.get_or_insert(self.cursor);
-        } else {
-            self.anchor = None;
-        }
-        self.cursor = p;
-        if self.anchor == Some(p) {
-            self.anchor = None;
-        }
-        self.goal = None;
-        self.group = None;
+        self.core.set_cursor_raw(Self::clamp_pos(doc, p), extend);
     }
 
     /// Select the whole document.
@@ -453,16 +394,14 @@ impl DocEdit {
         seg: &dyn Segmenter,
     ) {
         self.clamp(doc);
-        let goal = self.goal.take();
-        let p = self.cursor;
+        let goal = self.core.goal_col.take();
         if !mods.shift
-            && self.has_selection()
             && matches!(motion, DocMotion::Left | DocMotion::Right)
+            && self.core.collapse_selection(motion == DocMotion::Left)
         {
-            let (a, b) = self.selection();
-            self.set_cursor(doc, if motion == DocMotion::Left { a } else { b }, false);
             return;
         }
+        let p = self.core.cursor;
         let vertical = match motion {
             DocMotion::Up => Some(-1isize),
             DocMotion::Down => Some(1),
@@ -473,7 +412,8 @@ impl DocEdit {
         let (to, keep) = match (vertical, motion) {
             (Some(d), _) => {
                 let line = doc.line(p.line);
-                let col = goal.unwrap_or_else(|| line[..floor(&line, p.col)].chars().count());
+                let col =
+                    goal.unwrap_or_else(|| line[..line.floor_char_boundary(p.col)].chars().count());
                 let last = doc.line_count().saturating_sub(1) as isize;
                 let target = p.line as isize + d;
                 let to = if target < 0 {
@@ -496,7 +436,7 @@ impl DocEdit {
             (None, m) => (Self::step(doc, p, m, mods.word, seg), None),
         };
         self.set_cursor(doc, to, mods.shift);
-        self.goal = keep;
+        self.core.goal_col = keep;
     }
 
     fn apply(
@@ -507,59 +447,21 @@ impl DocEdit {
         with: &str,
         group: Group,
     ) -> bool {
-        self.discard_stale_history(doc);
+        self.core.discard_stale(|&rev| rev == doc.revision());
         let removed = doc.text_range(from, to);
         if !doc.replace(from, to, with) {
             return false;
         }
-        self.revision = Some(doc.revision());
-        let before = (self.cursor, self.anchor);
-        self.cursor = end_of_insert(from, with);
-        self.anchor = None;
-        self.goal = None;
-        self.redo.clear();
-        let after = (self.cursor, None);
-        let merged = match (self.group, self.undo.last_mut()) {
-            (Some(g), Some(last)) if g == group && group != Group::None => match group {
-                Group::Typing
-                    if removed.is_empty()
-                        && !with.contains('\n')
-                        && end_of_insert(last.from, &last.inserted) == from
-                        && !(with.starts_with(char::is_whitespace)
-                            && !last.inserted.ends_with(char::is_whitespace)) =>
-                {
-                    last.inserted.push_str(with);
-                    last.after = after;
-                    true
-                }
-                Group::Backspace if with.is_empty() && to == last.from => {
-                    last.removed.insert_str(0, &removed);
-                    last.from = from;
-                    last.after = after;
-                    true
-                }
-                Group::Delete if with.is_empty() && from == last.from => {
-                    last.removed.push_str(&removed);
-                    last.after = after;
-                    true
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        if !merged {
-            if self.undo.len() == crate::text_edit::UNDO_LIMIT {
-                self.undo.remove(0);
-            }
-            self.undo.push(Rec {
-                from,
-                removed,
-                inserted: with.into(),
-                before,
-                after,
-            });
-        }
-        self.group = Some(group);
+        self.core.record_edit(
+            from,
+            to,
+            removed,
+            with,
+            doc.revision(),
+            group,
+            !with.contains('\n'),
+            end_of_insert,
+        );
         true
     }
 
@@ -598,8 +500,8 @@ impl DocEdit {
             } else {
                 DocMotion::Right
             };
-            let p = Self::step(doc, self.cursor, m, word, seg);
-            (a, b) = (p.min(self.cursor), p.max(self.cursor));
+            let p = Self::step(doc, self.core.cursor, m, word, seg);
+            (a, b) = (p.min(self.core.cursor), p.max(self.core.cursor));
             if back {
                 Group::Backspace
             } else {
@@ -627,37 +529,14 @@ impl DocEdit {
     }
 
     fn undo_step(&mut self, doc: &mut dyn Document, undo: bool) -> bool {
-        self.discard_stale_history(doc);
-        let Some(r) = (if undo {
-            self.undo.pop()
-        } else {
-            self.redo.pop()
-        }) else {
-            return false;
-        };
-        let (cur, new, pos) = if undo {
-            (&r.inserted, &r.removed, r.before)
-        } else {
-            (&r.removed, &r.inserted, r.after)
-        };
-        let end = end_of_insert(r.from, cur);
-        let fits = end.line < doc.line_count()
-            && doc.line(end.line).len() >= end.col
-            && doc.text_range(r.from, end) == *cur;
-        if !fits || !doc.replace(r.from, end, new) {
-            self.clear_history();
-            return false;
-        }
-        self.revision = Some(doc.revision());
-        (self.cursor, self.anchor) = pos;
-        self.group = None;
-        self.goal = None;
-        if undo {
-            self.redo.push(r)
-        } else {
-            self.undo.push(r)
-        }
-        true
+        self.core.discard_stale(|&rev| rev == doc.revision());
+        self.core.step_history(undo, |from, cur, new| {
+            let end = end_of_insert(from, cur);
+            let fits = end.line < doc.line_count()
+                && doc.line(end.line).len() >= end.col
+                && doc.text_range(from, end) == cur;
+            (fits && doc.replace(from, end, new)).then(|| doc.revision())
+        })
     }
 
     /// Undo the last edit; `false` if none or the document changed underneath.

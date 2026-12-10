@@ -217,13 +217,7 @@ impl Patch {
     /// Decodes wire format v1 or v2.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut c = Cursor { bytes, pos: 0 };
-        if c.bytes(4)? != MAGIC.as_slice() {
-            return Err(DecodeError::BadMagic);
-        }
-        let version = c.byte()?;
-        if version != 1 && version != WIRE_VERSION {
-            return Err(DecodeError::UnsupportedVersion(version));
-        }
+        let version = c.header(MAGIC, &[1, WIRE_VERSION])?;
         let flags = c.byte()?;
         let allowed = if version == 1 {
             FLAG_VIEWPORT
@@ -237,15 +231,9 @@ impl Patch {
         let viewport = (flags & FLAG_VIEWPORT != 0)
             .then(|| Ok((c.f32()?, c.f32()?)))
             .transpose()?;
-        let damage = (0..c.uvarint()?)
-            .map(|_| c.rect())
-            .collect::<Result<_, _>>()?;
-        let removes = (0..c.uvarint()?)
-            .map(|_| c.u64())
-            .collect::<Result<_, _>>()?;
-        let upserts = (0..c.uvarint()?)
-            .map(|_| c.node())
-            .collect::<Result<_, _>>()?;
+        let damage = c.list(Cursor::rect)?;
+        let removes = c.list(Cursor::u64)?;
+        let upserts = c.list(Cursor::node)?;
         c.eof()?;
         Ok(Self {
             seq,
@@ -257,7 +245,7 @@ impl Patch {
     }
 }
 
-fn tag_of<T: PartialEq>(table: &[T], val: T) -> u8 {
+pub(crate) fn tag_of<T: PartialEq>(table: &[T], val: T) -> u8 {
     table.iter().position(|x| *x == val).unwrap() as u8
 }
 
@@ -283,7 +271,7 @@ fn put_f32s(out: &mut Vec<u8>, vals: &[f32]) {
     }
 }
 
-fn put_opt<T>(out: &mut Vec<u8>, v: Option<T>, f: impl FnOnce(&mut Vec<u8>, T)) {
+pub(crate) fn put_opt<T>(out: &mut Vec<u8>, v: Option<T>, f: impl FnOnce(&mut Vec<u8>, T)) {
     match v {
         Some(x) => {
             out.push(1);
@@ -405,7 +393,27 @@ impl Cursor<'_> {
             Ok(None)
         }
     }
-    fn tag<T: Copy>(&mut self, table: &[T], err: &'static str) -> Result<T, DecodeError> {
+    pub(crate) fn header(&mut self, magic: &[u8; 4], versions: &[u8]) -> Result<u8, DecodeError> {
+        if self.bytes(4)? != magic.as_slice() {
+            return Err(DecodeError::BadMagic);
+        }
+        let version = self.byte()?;
+        versions
+            .contains(&version)
+            .then_some(version)
+            .ok_or(DecodeError::UnsupportedVersion(version))
+    }
+    pub(crate) fn list<T>(
+        &mut self,
+        mut f: impl FnMut(&mut Self) -> Result<T, DecodeError>,
+    ) -> Result<Vec<T>, DecodeError> {
+        (0..self.uvarint()?).map(|_| f(self)).collect()
+    }
+    pub(crate) fn tag<T: Copy>(
+        &mut self,
+        table: &[T],
+        err: &'static str,
+    ) -> Result<T, DecodeError> {
         table
             .get(self.byte()? as usize)
             .copied()
@@ -487,11 +495,11 @@ impl Cursor<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use alloc::{borrow::ToOwned, boxed::Box, vec};
+    use alloc::{borrow::ToOwned, vec};
 
-    fn snap(
+    pub(crate) fn snap(
         id: u64,
         parent: Option<u64>,
         kind: Kind,
@@ -577,7 +585,6 @@ mod tests {
             ),
             (Some(Color::rgb(10, 20, 30)), Some(120.0), Some(2), 6.0)
         );
-        let _ = Box::new(());
 
         let v1 = Patch::decode(b"IRUI\x01\x00\0\0\0").unwrap();
         assert_eq!(v1.seq, None);

@@ -1669,7 +1669,6 @@ dependencies = [
  "irui-core",
  "irui-frontends",
  "irui-layout",
- "kurbo",
  "pollster",
  "ui-events-winit",
  "vello",

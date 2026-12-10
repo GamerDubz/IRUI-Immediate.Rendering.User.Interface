@@ -495,9 +495,6 @@ pub fn wrap_lines<F: Fn(&str) -> f32>(text: &str, max_w: f32, measure: F) -> Vec
         }
         lines.push(cur);
     }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
     lines
 }
 
@@ -616,11 +613,15 @@ pub struct TextCache {
     sys: Option<Rc<dyn TextSystem>>,
 }
 impl TextCache {
+    #[inline]
+    pub(crate) fn active_system(&self) -> &dyn TextSystem {
+        self.sys.as_deref().unwrap_or(&DefaultTextSystem)
+    }
     fwd! {
         /// The installed text system, if any.
         pub fn system(&self) -> Option<&dyn TextSystem> => self.sys.as_deref();
         /// Width of `s` at size `fs`, measured directly (not cached).
-        #[inline] pub fn measure_any(&self, s: &str, fs: f32) -> f32 => self.sys.as_deref().map_or_else(|| measure_text_size(s, fs).w, |t| t.measure(s, fs).w);
+        #[inline] pub fn measure_any(&self, s: &str, fs: f32) -> f32 => self.active_system().measure(s, fs).w;
         /// Number of cached entries.
         pub fn len(&self) -> usize => self.sizes.len().max(self.map.len());
         /// Whether the cache is empty.
@@ -637,14 +638,14 @@ impl TextCache {
     fn cached(
         &mut self,
         key: (InternId, u32, u32),
-        f: impl FnOnce(&Option<Rc<dyn TextSystem>>) -> Size,
+        f: impl FnOnce(&dyn TextSystem) -> Size,
     ) -> Size {
         if let Some(&sz) = self.sizes.get(&key) {
             self.hits += 1;
             return sz;
         }
         self.misses += 1;
-        let sz = f(&self.sys);
+        let sz = f(self.active_system());
         self.sizes.insert(key, sz);
         sz
     }
@@ -652,9 +653,7 @@ impl TextCache {
     #[inline]
     pub fn measure_size(&mut self, inr: &Interner, text: InternId, fs: f32) -> Size {
         self.cached((text, fs.to_bits(), 0), |sys| {
-            let s = inr.resolve(text);
-            sys.as_deref()
-                .map_or_else(|| measure_text_size(s, fs), |t| t.measure(s, fs))
+            sys.measure(inr.resolve(text), fs)
         })
     }
     /// Shapes interned `text` at size `fs`, from the cache when possible.
@@ -700,9 +699,7 @@ impl TextCache {
         max_w: f32,
     ) -> Size {
         self.cached((text, fs.to_bits(), max_w.to_bits()), |sys| {
-            sys.as_deref()
-                .unwrap_or(&DefaultTextSystem)
-                .measure_wrapped(inr.resolve(text), fs, max_w)
+            sys.measure_wrapped(inr.resolve(text), fs, max_w)
         })
     }
 }
@@ -768,9 +765,9 @@ impl TextEditor {
             .next()
             .map_or(0, char::len_utf8)
     }
-    fwd! {
-        /// Number of lines, counting a trailing empty line.
-        pub fn line_count(&self) -> usize => self.text.matches('\n').count() + 1;
+    /// Number of lines, counting a trailing empty line.
+    pub fn line_count(&self) -> usize {
+        self.text.matches('\n').count() + 1
     }
     fwd_mut! {
         /// Inserts `s` at the cursor and moves the cursor past it.
@@ -903,13 +900,7 @@ impl<T: Clone + PartialEq> Signal<T> {
     pub fn get(&self) -> T {
         let (v, _ver) = self.inner.borrow().clone();
         #[cfg(feature = "std")]
-        TRACK_STACK.with(|s| {
-            if let Some(top) = s.borrow_mut().last_mut() {
-                if !top.iter().any(|&(i, _)| i == self.id) {
-                    top.push((self.id, _ver));
-                }
-            }
-        });
+        report_deps(&[(self.id, _ver)]);
         v
     }
     /// The current value, without recording a dependency.

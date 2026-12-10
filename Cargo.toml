@@ -53,8 +53,8 @@ required-features = ["mcp"]
 # `default-features = false`; the irui-core crate itself never has deps.
 default = ["window", "accesskit-winit"]
 # Real window + GPU backend (winit + wgpu) over the batched scene, with
-# HiDPI scale-factor handling. (facade wgpu/winit/pollster deps kept only for
-# examples/vello_windowed.rs, which uses them directly; the backend crates
+# HiDPI scale-factor handling. (facade wgpu/winit/pollster deps kept for
+# examples/vello_windowed.rs and examples/ray_viewport.rs; the backend crates
 # carry their own.)
 window = ["dep:wgpu", "dep:winit", "dep:pollster", "irui-backend-gpu/window"]
 # Real text shaping/rasterization via cosmic-text (HarfBuzz-class shaping,
@@ -110,7 +110,7 @@ ui-events-winit = [
     "window",
 ]
 # GPU vello backend (scene encoding -> wgpu surfaces/textures).
-vello = ["dep:wgpu", "dep:pollster", "irui-backend-gpu/vello"]
+vello = ["irui-backend-gpu/vello"]
 # tiny-skia CPU backend with damage-scoped repaint.
 tiny-skia = ["irui-backend-cpu/tiny-skia"]
 # Terminal (ANSI/crossterm) runner over the same scene.

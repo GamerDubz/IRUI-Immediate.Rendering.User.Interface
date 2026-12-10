@@ -187,123 +187,76 @@ impl Panels {
     }
 }
 
-enum Demo {}
-impl Program for Demo {
-    type Model = Panels;
-    type Msg = ();
-    fn update(_: &mut Panels, _: ()) -> Task<Self::Msg> {
-        Task::none()
-    }
-    fn view(m: &mut Panels, ui: &mut Ui<'_, ()>) {
+type Demo = Immediate<Panels>;
+impl ImmediateApp for Panels {
+    fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+        let btn = |ui: &mut Ui<'_, NoMsg>, label: &str, enabled: bool, style: Option<Style>| {
+            let b = Button::new(label).enabled(enabled).focusable(true);
+            ui.add(match style {
+                Some(s) => b.style(s),
+                None => b,
+            })
+            .clicked()
+        };
         ui.column(Style::default().grow(1.0), |ui| {
             ui.column(Style::default().padding_all(12.0).gap(6.0), |ui| {
                 ui.row(Style::default().gap(8.0), |ui| {
-                    if ui
-                        .add(
-                            Button::new(if m.preview {
-                                "Hide Preview"
-                            } else {
-                                "Show Preview"
-                            })
-                            .enabled(m.inspector)
-                            .focusable(true),
-                        )
-                        .clicked()
-                    {
-                        m.preview = !m.preview;
+                    let prev_lbl = if self.preview {
+                        "Hide Preview"
+                    } else {
+                        "Show Preview"
+                    };
+                    if btn(ui, prev_lbl, self.inspector, None) {
+                        self.preview = !self.preview;
                     }
-                    if ui
-                        .add(
-                            Button::new(if m.inspector {
-                                "Hide Inspector"
-                            } else {
-                                "Show Inspector"
-                            })
-                            .enabled(m.preview)
-                            .focusable(true),
-                        )
-                        .clicked()
-                    {
-                        m.inspector = !m.inspector;
+                    let insp_lbl = if self.inspector {
+                        "Hide Inspector"
+                    } else {
+                        "Show Inspector"
+                    };
+                    if btn(ui, insp_lbl, self.preview, None) {
+                        self.inspector = !self.inspector;
                     }
-                    let (split, both) = (m.ratio.peek(), m.preview && m.inspector);
-                    if ui
-                        .add(
-                            Button::new("Shrink Preview")
-                                .enabled(both && split > MIN)
-                                .focusable(true),
-                        )
-                        .clicked()
-                    {
-                        m.ratio.set(split.saturating_sub(50).max(MIN));
+                    let (split, both) = (self.ratio.peek(), self.preview && self.inspector);
+                    if btn(ui, "Shrink Preview", both && split > MIN, None) {
+                        self.ratio.set(split.saturating_sub(50).max(MIN));
                     }
-                    if ui
-                        .add(
-                            Button::new("Grow Preview")
-                                .enabled(both && split < MAX)
-                                .focusable(true),
-                        )
-                        .clicked()
-                    {
-                        m.ratio.set((split + 50).min(MAX));
+                    if btn(ui, "Grow Preview", both && split < MAX, None) {
+                        self.ratio.set((split + 50).min(MAX));
                     }
                 });
                 ui.row(Style::default().gap(8.0), |ui| {
                     let act = Style::default()
                         .height(44.0)
                         .padding(Edges::symmetric(10.0, 7.0));
-                    if ui
-                        .add(
-                            Button::new("Save layout")
-                                .enabled(m.path.is_some())
-                                .focusable(true)
-                                .style(act.clone()),
-                        )
-                        .clicked()
-                    {
+                    if btn(ui, "Save layout", self.path.is_some(), Some(act.clone())) {
                         let l = Layout {
-                            split: m.ratio.peek(),
-                            preview: m.preview,
-                            inspector: m.inspector,
+                            split: self.ratio.peek(),
+                            preview: self.preview,
+                            inspector: self.inspector,
                         };
-                        m.status = if l.save(m.path.as_deref().unwrap()).is_ok() {
+                        self.status = if l.save(self.path.as_deref().unwrap()).is_ok() {
                             "Saved layout"
                         } else {
                             "Could not save layout"
                         };
                     }
-                    if ui
-                        .add(
-                            Button::new("Reload layout")
-                                .enabled(m.path.is_some())
-                                .focusable(true)
-                                .style(act.clone()),
-                        )
-                        .clicked()
-                    {
-                        m.reload();
+                    if btn(ui, "Reload layout", self.path.is_some(), Some(act.clone())) {
+                        self.reload();
                     }
-                    if ui
-                        .add(
-                            Button::new("Reset layout")
-                                .enabled(true)
-                                .focusable(true)
-                                .style(act),
-                        )
-                        .clicked()
-                    {
-                        m.ratio.set(Layout::default().split);
-                        (m.preview, m.inspector, m.status) = (true, true, "Reset");
+                    if btn(ui, "Reset layout", true, Some(act)) {
+                        self.ratio.set(Layout::default().split);
+                        (self.preview, self.inspector, self.status) = (true, true, "Reset");
                     }
                 });
-                if !m.status.is_empty() {
-                    ui.label(m.status);
+                if !self.status.is_empty() {
+                    ui.label(self.status);
                 }
             });
-            let ratio = f32::from(m.ratio.get());
+            let ratio = f32::from(self.ratio.get());
             ui.row(Style::default().grow(1.0), |ui| {
                 let panel = Style::default().width(0.0).padding_all(14.0);
-                if m.preview {
+                if self.preview {
                     ui.key(1);
                     ui.column(
                         panel.clone().grow(ratio).bg(Color::from_hex(0x203145)),
@@ -312,16 +265,16 @@ impl Program for Demo {
                         },
                     );
                 }
-                if m.preview && m.inspector {
+                if self.preview && self.inspector {
                     ui.custom(
                         Box::new(Divider {
-                            ratio: m.ratio.clone(),
-                            drag: m.drag.clone(),
+                            ratio: self.ratio.clone(),
+                            drag: self.drag.clone(),
                         }),
                         Style::default().width(DIVIDER),
                     );
                 }
-                if m.inspector {
+                if self.inspector {
                     ui.key(2);
                     ui.column(
                         panel.grow(1000.0 - ratio).bg(Color::from_hex(0x29303a)),
@@ -387,9 +340,8 @@ mod tests {
                 && Layout::parse("irui-panels-v1\nsplit=500\npanle=preview\n").is_none()
         );
 
-        let dir = std::env::temp_dir().join(format!("irui-panels-test-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let path = dir.join("layout");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout");
         let mut app = TestHarness::<Demo>::new(Panels::open(Some(path.clone())), SIZE);
         let div = app
             .find_access(AccessRole::Generic, "Panel divider")
@@ -467,6 +419,5 @@ mod tests {
                 .right()
                 <= 400.0
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }

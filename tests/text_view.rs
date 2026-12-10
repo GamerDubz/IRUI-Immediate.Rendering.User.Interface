@@ -1,31 +1,12 @@
 //! `Ui::text_view`: the virtualized editor / log viewer.
 
+mod common;
+use common::{SHIFT, WORD};
 use irui::*;
-
-macro_rules! view_app {
-    ($name:ident, $model:ty, |$m:pat_param, $ui:ident| $body:expr) => {
-        struct $name;
-        impl Program for $name {
-            type Model = $model;
-            type Msg = ();
-            fn update(_: &mut $model, _: ()) -> irui::Task<()> {
-                irui::Task::none()
-            }
-            fn view($m: &mut $model, $ui: &mut Ui<'_, ()>) {
-                $body
-            }
-        }
-    };
-}
 
 view_app!(View, TextView<Lines>, |m, ui| {
     ui.text_view(m, Style::default().height(202.0));
 });
-
-const SHIFT: KeyMods = KeyMods {
-    shift: true,
-    word: false,
-};
 
 fn harness(tv: TextView<Lines>) -> TestHarness<View> {
     let mut h = TestHarness::<View>::new(tv, Size::new(600.0, 240.0));
@@ -110,22 +91,10 @@ fn million_line_log_builds_only_visible_rows_and_follows_tail() {
 #[test]
 fn page_and_jump_through_a_million_lines() {
     let mut h = harness(TextView::editor(million()));
-    h.press_with(
-        KeyAction::End,
-        KeyMods {
-            shift: false,
-            word: true,
-        },
-    );
+    h.press_with(KeyAction::End, WORD);
     assert_eq!(h.app.model.edit.cursor().line, 1_000_000);
     assert!(h.app.model.first_visible_line() > 999_980);
-    h.press_with(
-        KeyAction::Home,
-        KeyMods {
-            shift: false,
-            word: true,
-        },
-    );
+    h.press_with(KeyAction::Home, WORD);
     assert_eq!(
         (h.app.model.edit.cursor(), h.app.model.first_visible_line()),
         (Pos::new(0, 0), 0)
@@ -208,13 +177,7 @@ fn capped_log_keeps_numbering_and_caret() {
     let t = h.texts();
     let i = t.iter().position(|s| s == "line 30").unwrap();
     assert_eq!(t[i - 1], "31", "{t:?}");
-    h.press_with(
-        KeyAction::End,
-        KeyMods {
-            shift: false,
-            word: true,
-        },
-    );
+    h.press_with(KeyAction::End, WORD);
     assert!(h.texts().contains(&"61".to_string()), "{:?}", h.texts());
 }
 

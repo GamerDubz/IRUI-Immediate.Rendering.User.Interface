@@ -26,7 +26,7 @@ macro_rules! methods {
 }
 
 /// A position in logical pixels, with y growing downward.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Point {
     /// Horizontal position.
     pub x: f32,
@@ -34,7 +34,7 @@ pub struct Point {
     pub y: f32,
 }
 /// A width and height in logical pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Size {
     /// Width.
     pub w: f32,
@@ -42,7 +42,7 @@ pub struct Size {
     pub h: f32,
 }
 /// An axis-aligned rectangle: top-left corner plus size.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Rect {
     /// Left edge.
     pub x: f32,
@@ -132,6 +132,22 @@ methods! {
             let (r, b) = (self.right().min(o.right()), self.bottom().min(o.bottom()));
             if r <= x || b <= y { Rect::EMPTY } else { Self::new(x, y, r - x, b - y) }
         }
+        /// Snaps this rectangle outward to whole pixel bounds `(x, y, width, height)`
+        /// clipped to `(w, h)`, or `None` when empty, non-finite, or outside the surface.
+        pub fn pixel_bounds(&self, w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+            if self.is_empty() || !(self.x.is_finite() && self.y.is_finite()) {
+                return None;
+            }
+            let snap = |lo: f32, hi: f32, max: u32| -> Option<(u32, u32)> {
+                let a = lo.max(0.0) as u32;
+                let hi = hi.clamp(0.0, max as f32);
+                let b = (hi as u32 + u32::from((hi as u32 as f32) < hi)).min(max);
+                (a < b).then(|| (a, b - a))
+            };
+            let (x, cw) = snap(self.x, self.right(), w)?;
+            let (y, ch) = snap(self.y, self.bottom(), h)?;
+            Some((x, y, cw, ch))
+        }
     }
     impl Edges {
         /// Zero on every side.
@@ -157,7 +173,7 @@ methods! {
         /// A colour from red, green, blue and alpha.
         pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self { Self { r, g, b, a } }
         /// An opaque colour from `0xRRGGBB`.
-        pub fn from_hex(h: u32) -> Self { Self::rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
+        pub const fn from_hex(h: u32) -> Self { Self::rgb((h >> 16) as u8, (h >> 8) as u8, h as u8) }
         /// This colour with its alpha replaced.
         pub fn with_alpha(&self, a: u8) -> Self { Self { a, ..*self } }
         /// Packed 0xAARRGGBB as stored in the CPU framebuffer.
@@ -170,9 +186,22 @@ methods! {
         }
         /// Linear blend in sRGB space: `t = 0` gives `self`, `t = 1` gives `o`.
         pub fn lerp(&self, o: Color, t: f32) -> Color {
-            let c = |a: u8, b: u8| roundf(a as f32 + (b as f32 - a as f32) * t).clamp(0.0, 255.0) as u8;
-            Self::rgba(c(self.r, o.r), c(self.g, o.g), c(self.b, o.b), c(self.a, o.a))
+            Self::rgba(lerp_u8(self.r, o.r, t), lerp_u8(self.g, o.g, t), lerp_u8(self.b, o.b, t), lerp_u8(self.a, o.a, t))
         }
+    }
+}
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    roundf(a as f32 + (b as f32 - a as f32) * t).clamp(0.0, 255.0) as u8
+}
+
+#[cfg(feature = "std")]
+pub(crate) fn srgb_to_linear(v: u8) -> f32 {
+    let s = v as f32 / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
     }
 }
 
@@ -181,15 +210,11 @@ impl Color {
     /// Converts to OKLab `[L, a, b]`, a perceptually uniform space for blending and contrast.
     #[allow(clippy::inconsistent_digit_grouping, clippy::excessive_precision)]
     pub fn to_oklab(&self) -> [f32; 3] {
-        let lin = |v: u8| {
-            let s = v as f32 / 255.0;
-            if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        let (r, g, b) = (lin(self.r), lin(self.g), lin(self.b));
+        let (r, g, b) = (
+            srgb_to_linear(self.r),
+            srgb_to_linear(self.g),
+            srgb_to_linear(self.b),
+        );
         let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
         let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
         let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
@@ -256,10 +281,10 @@ impl Color {
             h2 = h1;
         }
         let dh = (h2 - h1 + 540.0).rem_euclid(360.0) - 180.0;
-        let a = (self.a as f32 + (o.a as f32 - self.a as f32) * t)
-            .round()
-            .clamp(0.0, 255.0) as u8;
-        Self::from_oklch([l1 + (l2 - l1) * t, c1 + (c2 - c1) * t, h1 + dh * t], a)
+        Self::from_oklch(
+            [l1 + (l2 - l1) * t, c1 + (c2 - c1) * t, h1 + dh * t],
+            lerp_u8(self.a, o.a, t),
+        )
     }
     /// Parse a CSS `oklch()` token: `oklch(L C H)` or with alpha
     /// `oklch(L C H / A)`. L accepts 0..1 or percent, C a plain number or
@@ -300,64 +325,32 @@ impl Color {
 // and Iced (`Point`, `Size`, `Color`, `Padding`) users expect, so values can
 // be written as tuples or arrays wherever `Into<_>` is accepted.
 
-impl Default for Point {
-    /// The origin, like [`Point::ZERO`].
-    fn default() -> Self {
-        Self::ZERO
-    }
+macro_rules! impl_pair_conv {
+    ($ty:ty, $a:ident, $b:ident) => {
+        impl From<(f32, f32)> for $ty {
+            fn from(($a, $b): (f32, f32)) -> Self {
+                Self { $a, $b }
+            }
+        }
+        impl From<[f32; 2]> for $ty {
+            fn from([$a, $b]: [f32; 2]) -> Self {
+                Self { $a, $b }
+            }
+        }
+        impl From<$ty> for (f32, f32) {
+            fn from(v: $ty) -> Self {
+                (v.$a, v.$b)
+            }
+        }
+        impl From<$ty> for [f32; 2] {
+            fn from(v: $ty) -> Self {
+                [v.$a, v.$b]
+            }
+        }
+    };
 }
-impl Default for Size {
-    /// Zero by zero, like [`Size::ZERO`].
-    fn default() -> Self {
-        Self::ZERO
-    }
-}
-impl Default for Rect {
-    /// The empty rectangle at the origin, like [`Rect::EMPTY`].
-    fn default() -> Self {
-        Self::EMPTY
-    }
-}
-impl From<(f32, f32)> for Point {
-    fn from((x, y): (f32, f32)) -> Self {
-        Self { x, y }
-    }
-}
-impl From<[f32; 2]> for Point {
-    fn from([x, y]: [f32; 2]) -> Self {
-        Self { x, y }
-    }
-}
-impl From<Point> for (f32, f32) {
-    fn from(p: Point) -> Self {
-        (p.x, p.y)
-    }
-}
-impl From<Point> for [f32; 2] {
-    fn from(p: Point) -> Self {
-        [p.x, p.y]
-    }
-}
-impl From<(f32, f32)> for Size {
-    fn from((w, h): (f32, f32)) -> Self {
-        Self { w, h }
-    }
-}
-impl From<[f32; 2]> for Size {
-    fn from([w, h]: [f32; 2]) -> Self {
-        Self { w, h }
-    }
-}
-impl From<Size> for (f32, f32) {
-    fn from(s: Size) -> Self {
-        (s.w, s.h)
-    }
-}
-impl From<Size> for [f32; 2] {
-    fn from(s: Size) -> Self {
-        [s.w, s.h]
-    }
-}
+impl_pair_conv!(Point, x, y);
+impl_pair_conv!(Size, w, h);
 impl From<f32> for Edges {
     /// The same length on every side, like [`Edges::all`].
     fn from(v: f32) -> Self {

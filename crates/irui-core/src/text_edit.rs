@@ -58,11 +58,11 @@ pub struct CharSegmenter;
 
 impl Segmenter for CharSegmenter {
     fn prev(&self, text: &str, at: usize) -> usize {
-        let at = floor(text, at);
+        let at = text.floor_char_boundary(at);
         text[..at].char_indices().next_back().map_or(0, |(i, _)| i)
     }
     fn next(&self, text: &str, at: usize) -> usize {
-        let at = floor(text, at);
+        let at = text.floor_char_boundary(at);
         text[at..]
             .chars()
             .next()
@@ -117,7 +117,7 @@ pub enum Motion {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Group {
+pub(crate) enum Group {
     /// Never merges with the next edit.
     None,
     Typing,
@@ -126,12 +126,194 @@ enum Group {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Edit {
-    at: usize,
+pub(crate) struct EditRec<P> {
+    at: P,
     removed: String,
     inserted: String,
-    before: (usize, Option<usize>),
-    after: (usize, Option<usize>),
+    before: (P, Option<P>),
+    after: (P, Option<P>),
+}
+
+/// Shared caret, selection, and coalescing undo/redo engine used by both
+/// [`EditState`] (byte offsets) and [`DocEdit`](crate::text_doc::DocEdit) (line/column).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EditCore<P, S> {
+    pub(crate) cursor: P,
+    pub(crate) anchor: Option<P>,
+    undo: Vec<EditRec<P>>,
+    redo: Vec<EditRec<P>>,
+    stamp: Option<S>,
+    group: Option<Group>,
+    pub(crate) goal_col: Option<usize>,
+}
+
+impl<P: Default, S> Default for EditCore<P, S> {
+    fn default() -> Self {
+        Self {
+            cursor: P::default(),
+            anchor: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            stamp: None,
+            group: None,
+            goal_col: None,
+        }
+    }
+}
+
+impl<P: Copy + Ord + Default, S> EditCore<P, S> {
+    pub(crate) fn selection(&self) -> (P, P) {
+        let a = self.anchor.unwrap_or(self.cursor);
+        (a.min(self.cursor), a.max(self.cursor))
+    }
+
+    pub(crate) fn has_selection(&self) -> bool {
+        self.anchor.is_some_and(|a| a != self.cursor)
+    }
+
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub(crate) fn clear_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.stamp = None;
+        self.group = None;
+    }
+
+    pub(crate) fn discard_stale(&mut self, same: impl FnOnce(&S) -> bool) {
+        if self.stamp.as_ref().is_some_and(|s| !same(s)) {
+            self.clear_history();
+        }
+    }
+
+    pub(crate) fn clamp_with(&mut self, clamp: impl Fn(P) -> P) {
+        self.cursor = clamp(self.cursor);
+        self.anchor = self.anchor.map(clamp).filter(|&a| a != self.cursor);
+    }
+
+    pub(crate) fn set_cursor_raw(&mut self, at: P, extend: bool) {
+        if extend {
+            self.anchor.get_or_insert(self.cursor);
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = at;
+        if self.anchor == Some(at) {
+            self.anchor = None;
+        }
+        self.group = None;
+        self.goal_col = None;
+    }
+
+    pub(crate) fn collapse_selection(&mut self, to_start: bool) -> bool {
+        if !self.has_selection() {
+            return false;
+        }
+        let (a, b) = self.selection();
+        self.set_cursor_raw(if to_start { a } else { b }, false);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_edit(
+        &mut self,
+        from: P,
+        to: P,
+        removed: String,
+        with: &str,
+        stamp: S,
+        group: Group,
+        allow_typing_merge: bool,
+        end_of: impl Fn(P, &str) -> P,
+    ) {
+        let before = (self.cursor, self.anchor);
+        self.stamp = Some(stamp);
+        self.cursor = end_of(from, with);
+        self.anchor = None;
+        self.goal_col = None;
+        self.redo.clear();
+        let after = (self.cursor, None);
+        let merged = match (self.group, self.undo.last_mut()) {
+            (Some(g), Some(last)) if g == group && group != Group::None => match group {
+                Group::Typing
+                    if allow_typing_merge
+                        && removed.is_empty()
+                        && end_of(last.at, &last.inserted) == from
+                        && !(with.starts_with(char::is_whitespace)
+                            && !last.inserted.ends_with(char::is_whitespace)) =>
+                {
+                    last.inserted.push_str(with);
+                    last.after = after;
+                    true
+                }
+                Group::Backspace if with.is_empty() && to == last.at => {
+                    last.removed.insert_str(0, &removed);
+                    last.at = from;
+                    last.after = after;
+                    true
+                }
+                Group::Delete if with.is_empty() && from == last.at => {
+                    last.removed.push_str(&removed);
+                    last.after = after;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !merged {
+            if self.undo.len() == UNDO_LIMIT {
+                self.undo.remove(0);
+            }
+            self.undo.push(EditRec {
+                at: from,
+                removed,
+                inserted: with.into(),
+                before,
+                after,
+            });
+        }
+        self.group = Some(group);
+    }
+
+    pub(crate) fn step_history(
+        &mut self,
+        undo: bool,
+        apply: impl FnOnce(P, &str, &str) -> Option<S>,
+    ) -> bool {
+        let Some(e) = (if undo {
+            self.undo.pop()
+        } else {
+            self.redo.pop()
+        }) else {
+            return false;
+        };
+        let (cur, new, pos) = if undo {
+            (&e.inserted, &e.removed, e.before)
+        } else {
+            (&e.removed, &e.inserted, e.after)
+        };
+        let Some(stamp) = apply(e.at, cur, new) else {
+            self.clear_history();
+            return false;
+        };
+        self.stamp = Some(stamp);
+        (self.cursor, self.anchor) = pos;
+        self.group = None;
+        self.goal_col = None;
+        if undo {
+            self.redo.push(e);
+        } else {
+            self.undo.push(e);
+        }
+        true
+    }
 }
 
 /// Most undo steps kept per field.
@@ -140,21 +322,7 @@ pub const UNDO_LIMIT: usize = 512;
 /// Caret, selection and undo history for one text field.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EditState {
-    cursor: usize,
-    anchor: Option<usize>,
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
-    edited_text: Option<String>,
-    group: Option<Group>,
-    goal_col: Option<usize>,
-}
-
-fn floor(text: &str, at: usize) -> usize {
-    let mut at = at.min(text.len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    at
+    core: EditCore<usize, String>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -176,7 +344,10 @@ fn class(c: char) -> Class {
 
 /// Start of the word before `at`, skipping whitespace first.
 pub fn prev_word_boundary(text: &str, at: usize) -> usize {
-    let mut it = text[..floor(text, at)].char_indices().rev().peekable();
+    let mut it = text[..text.floor_char_boundary(at)]
+        .char_indices()
+        .rev()
+        .peekable();
     while it.next_if(|&(_, c)| class(c) == Class::Space).is_some() {}
     let Some(&(mut start, c)) = it.peek() else {
         return 0;
@@ -193,7 +364,7 @@ pub fn prev_word_boundary(text: &str, at: usize) -> usize {
 
 /// End of the word after `at`, skipping whitespace first.
 pub fn next_word_boundary(text: &str, at: usize) -> usize {
-    let at = floor(text, at);
+    let at = text.floor_char_boundary(at);
     let mut it = text[at..].char_indices().peekable();
     while it.next_if(|&(_, c)| class(c) == Class::Space).is_some() {}
     let Some(&(_, c)) = it.peek() else {
@@ -210,7 +381,7 @@ pub fn next_word_boundary(text: &str, at: usize) -> usize {
 
 /// The word (or run of spaces or punctuation) around `at`, for double-click.
 pub fn word_at(text: &str, at: usize) -> Range<usize> {
-    let at = floor(text, at);
+    let at = text.floor_char_boundary(at);
     let Some(c) = text[at..]
         .chars()
         .next()
@@ -288,7 +459,7 @@ impl FieldGeom {
         }
         let y = rect.y + (rect.h - measure(text).h) / 2.0;
         let scroll = caret.map_or(0.0, |c| {
-            (measure(&text[..floor(text, c)]).w - inner_w + 2.0).max(0.0)
+            (measure(&text[..text.floor_char_boundary(c)]).w - inner_w + 2.0).max(0.0)
         });
         Self {
             x,
@@ -302,13 +473,13 @@ impl FieldGeom {
 
     /// The line holding byte `at`: (index, start byte).
     pub fn line_of(text: &str, at: usize) -> (usize, usize) {
-        let at = floor(text, at);
+        let at = text.floor_char_boundary(at);
         (text[..at].matches('\n').count(), line_start(text, at))
     }
 
     /// Caret rectangle (1.5 px wide) at byte `at`.
     pub fn caret_rect(&self, text: &str, at: usize, measure: Measure<'_>) -> crate::geom::Rect {
-        let at = floor(text, at);
+        let at = text.floor_char_boundary(at);
         let (line, ls) = Self::line_of(text, at);
         let x = self.x + measure(&text[ls..at]).w - self.scroll;
         let x = x.clamp(self.x, self.x + self.inner_w);
@@ -369,77 +540,52 @@ impl EditState {
     /// A state with the caret at `cursor` and no selection.
     pub fn new(cursor: usize) -> Self {
         Self {
-            cursor,
-            ..Self::default()
+            core: EditCore {
+                cursor,
+                ..EditCore::default()
+            },
         }
     }
 
     /// Caret byte offset.
     pub fn cursor(&self) -> usize {
-        self.cursor
+        self.core.cursor
     }
     /// Selection anchor, if text is selected.
     pub fn anchor(&self) -> Option<usize> {
-        self.anchor
+        self.core.anchor
     }
     /// The selected byte range (empty at the caret when nothing is selected).
     pub fn selection(&self) -> Range<usize> {
-        let a = self.anchor.unwrap_or(self.cursor);
-        a.min(self.cursor)..a.max(self.cursor)
+        let (a, b) = self.core.selection();
+        a..b
     }
     /// Whether any text is selected.
     pub fn has_selection(&self) -> bool {
-        self.anchor.is_some_and(|a| a != self.cursor)
+        self.core.has_selection()
     }
     /// Whether there is an edit to undo.
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.core.can_undo()
     }
     /// Whether there is an undone edit to redo.
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.core.can_redo()
     }
     /// Drop the undo and redo history.
     pub fn clear_history(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-        self.edited_text = None;
-        self.group = None;
-    }
-
-    fn discard_stale_history(&mut self, text: &str) {
-        if self
-            .edited_text
-            .as_deref()
-            .is_some_and(|edited| edited != text)
-        {
-            self.clear_history();
-        }
+        self.core.clear_history();
     }
 
     /// Clamp the caret and anchor to `text`.
     pub fn clamp(&mut self, text: &str) {
-        self.cursor = floor(text, self.cursor);
-        self.anchor = self
-            .anchor
-            .map(|a| floor(text, a))
-            .filter(|&a| a != self.cursor);
+        self.core.clamp_with(|p| text.floor_char_boundary(p));
     }
 
     /// Put the caret at `at`; with `extend`, keep or start a selection.
     pub fn set_cursor(&mut self, text: &str, at: usize, extend: bool) {
-        let at = floor(text, at);
-        if extend {
-            self.anchor.get_or_insert(self.cursor);
-        } else {
-            self.anchor = None;
-        }
-        self.cursor = at;
-        if self.anchor == Some(at) {
-            self.anchor = None;
-        }
-        self.group = None;
-        self.goal_col = None;
+        self.core
+            .set_cursor_raw(text.floor_char_boundary(at), extend);
     }
 
     /// Select `range` with the caret at its end.
@@ -456,7 +602,7 @@ impl EditState {
     /// The selected text, if any.
     pub fn selected_text<'t>(&self, text: &'t str) -> Option<&'t str> {
         let r = self.selection();
-        let r = floor(text, r.start)..floor(text, r.end);
+        let r = text.floor_char_boundary(r.start)..text.floor_char_boundary(r.end);
         (!r.is_empty()).then(|| &text[r])
     }
 
@@ -465,21 +611,14 @@ impl EditState {
     /// collapse an existing selection to its edge.
     pub fn move_caret(&mut self, text: &str, motion: Motion, mods: KeyMods, seg: &dyn Segmenter) {
         self.clamp(text);
-        let goal = self.goal_col.take();
-        let c = self.cursor;
-        if !mods.shift && self.has_selection() && matches!(motion, Motion::Left | Motion::Right) {
-            let r = self.selection();
-            self.set_cursor(
-                text,
-                if motion == Motion::Left {
-                    r.start
-                } else {
-                    r.end
-                },
-                false,
-            );
+        let goal = self.core.goal_col.take();
+        if !mods.shift
+            && matches!(motion, Motion::Left | Motion::Right)
+            && self.core.collapse_selection(motion == Motion::Left)
+        {
             return;
         }
+        let c = self.core.cursor;
         let mut keep_goal = None;
         let to = match motion {
             Motion::Left if mods.word => prev_word_boundary(text, c),
@@ -514,62 +653,26 @@ impl EditState {
             }
         };
         self.set_cursor(text, to, mods.shift);
-        self.goal_col = keep_goal;
+        self.core.goal_col = keep_goal;
     }
 
     fn apply(&mut self, buf: &mut dyn TextBuffer, range: Range<usize>, with: &str, group: Group) {
-        let before = (self.cursor, self.anchor);
         let text = buf.text();
-        self.discard_stale_history(&text);
+        self.core.discard_stale(|edited| edited == text.as_ref());
         let removed = String::from(&text[range.clone()]);
         drop(text);
         buf.replace(range.clone(), with);
-        self.edited_text = Some(buf.text().into_owned());
-        self.cursor = range.start + with.len();
-        self.anchor = None;
-        self.goal_col = None;
-        self.redo.clear();
-        let after = (self.cursor, None);
-        let merged = match (self.group, self.undo.last_mut()) {
-            (Some(g), Some(last)) if g == group && group != Group::None => match group {
-                Group::Typing
-                    if removed.is_empty()
-                        && last.at + last.inserted.len() == range.start
-                        && !(with.starts_with(char::is_whitespace)
-                            && !last.inserted.ends_with(char::is_whitespace)) =>
-                {
-                    last.inserted.push_str(with);
-                    last.after = after;
-                    true
-                }
-                Group::Backspace if with.is_empty() && range.end == last.at => {
-                    last.removed.insert_str(0, &removed);
-                    last.at = range.start;
-                    last.after = after;
-                    true
-                }
-                Group::Delete if with.is_empty() && range.start == last.at => {
-                    last.removed.push_str(&removed);
-                    last.after = after;
-                    true
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        if !merged {
-            if self.undo.len() == UNDO_LIMIT {
-                self.undo.remove(0);
-            }
-            self.undo.push(Edit {
-                at: range.start,
-                removed,
-                inserted: with.into(),
-                before,
-                after,
-            });
-        }
-        self.group = Some(group);
+        let stamp = buf.text().into_owned();
+        self.core.record_edit(
+            range.start,
+            range.end,
+            removed,
+            with,
+            stamp,
+            group,
+            true,
+            |at, s| at + s.len(),
+        );
     }
 
     fn insert_as(&mut self, buf: &mut dyn TextBuffer, s: &str, group: Group) -> bool {
@@ -608,7 +711,7 @@ impl EditState {
         let group = if !r.is_empty() {
             Group::None
         } else {
-            let c = self.cursor;
+            let c = self.core.cursor;
             r = match (back, word) {
                 (true, true) => prev_word_boundary(&text, c)..c,
                 (true, false) => seg.prev(&text, c)..c,
@@ -652,38 +755,16 @@ impl EditState {
 
     fn step(&mut self, buf: &mut dyn TextBuffer, undo: bool) -> bool {
         let text = buf.text();
-        self.discard_stale_history(&text);
-        let Some(e) = (if undo {
-            self.undo.pop()
-        } else {
-            self.redo.pop()
-        }) else {
-            return false;
-        };
-        let (cur, new, pos) = if undo {
-            (&e.inserted, &e.removed, e.before)
-        } else {
-            (&e.removed, &e.inserted, e.after)
-        };
-        let r = e.at..e.at + cur.len();
-        // The buffer was changed by someone else: the history no longer fits.
-        if text.get(r.clone()) != Some(cur.as_str()) {
-            drop(text);
-            self.clear_history();
-            return false;
-        }
+        self.core.discard_stale(|edited| edited == text.as_ref());
         drop(text);
-        buf.replace(r, new);
-        self.edited_text = Some(buf.text().into_owned());
-        (self.cursor, self.anchor) = pos;
-        self.group = None;
-        self.goal_col = None;
-        if undo {
-            self.redo.push(e)
-        } else {
-            self.undo.push(e)
-        }
-        true
+        self.core.step_history(undo, |at, cur, new| {
+            let r = at..at + cur.len();
+            if buf.text().get(r.clone()) != Some(cur) {
+                return None;
+            }
+            buf.replace(r, new);
+            Some(buf.text().into_owned())
+        })
     }
 
     /// Undo the last edit; `false` if none or the text changed underneath.
@@ -706,12 +787,15 @@ impl EditState {
         preedit_cursor: Option<usize>,
     ) -> (String, usize, Range<usize>) {
         let r = self.selection();
-        let (s, e) = (floor(text, r.start), floor(text, r.end));
+        let (s, e) = (
+            text.floor_char_boundary(r.start),
+            text.floor_char_boundary(r.end),
+        );
         let mut out = String::with_capacity(text.len() + preedit.len());
         out.push_str(&text[..s]);
         out.push_str(preedit);
         out.push_str(&text[e..]);
-        let caret = s + preedit_cursor.map_or(preedit.len(), |c| floor(preedit, c));
+        let caret = s + preedit_cursor.map_or(preedit.len(), |c| preedit.floor_char_boundary(c));
         (out, caret, s..s + preedit.len())
     }
 }

@@ -92,7 +92,7 @@ impl<M> Ui<'_, M> {
         self.ext.mem.insert(id, v);
     }
 
-    fn hovered_rect(&self, r: Rect) -> bool {
+    pub(super) fn hovered_rect(&self, r: Rect) -> bool {
         self.input
             .mouse
             .is_some_and(|m| r.contains(m) && !self.occluded(m))
@@ -102,7 +102,7 @@ impl<M> Ui<'_, M> {
         self.ext.prev_mouse_down && !self.input.mouse_down
     }
 
-    fn key_activated(&mut self, id: NodeId) -> bool {
+    pub(super) fn key_activated(&mut self, id: NodeId) -> bool {
         let target = self.focus_target == Some(id);
         let focused = self.focus_register(id);
         target && focused && matches!(self.input.key, Some(KeyAction::Enter | KeyAction::Space))
@@ -142,7 +142,7 @@ impl<M> Ui<'_, M> {
         self.floating(pos, style, f)
     }
 
-    fn last_node_id(&self) -> Option<NodeId> {
+    pub(super) fn last_node_id(&self) -> Option<NodeId> {
         let parent = self.stack.last()?.arena_idx;
         self.arena
             .get(parent)
@@ -254,13 +254,10 @@ impl<M> Ui<'_, M> {
             });
             ui.label(text);
         });
-        let label = format!("{text}: {}", if state { "on" } else { "off" });
-        self.access.insert(
+        self.set_access(
             id,
-            AccessInfo {
-                role: AccessRole::Button,
-                label,
-            },
+            AccessRole::Button,
+            format!("{text}: {}", if state { "on" } else { "off" }),
         );
         hit
     }
@@ -332,13 +329,10 @@ impl<M> Ui<'_, M> {
             );
             ui.label_styled(title, Style::default().font_size(t.font_size_lg));
         });
-        let label = format!("{title} ({})", if open { "expanded" } else { "collapsed" });
-        self.access.insert(
+        self.set_access(
             id,
-            AccessInfo {
-                role: AccessRole::Button,
-                label,
-            },
+            AccessRole::Button,
+            format!("{title} ({})", if open { "expanded" } else { "collapsed" }),
         );
         if open {
             self.next_key = Some(mix_u64(id, BODY_KEY));
@@ -361,15 +355,8 @@ impl<M> Ui<'_, M> {
         let trigger = self.activated(id) | self.key_activated(id);
         if trigger {
             open = !open;
-        } else if open && self.input.click_edge {
-            let inside = self
-                .input
-                .mouse
-                .zip(self.prev_rect(popup))
-                .is_some_and(|(m, r)| r.contains(m));
-            if !inside {
-                open = false;
-            }
+        } else if open && self.input.click_edge && !self.pointer_in(popup) {
+            open = false;
         }
         self.set_mem(id, open as u64);
         open
@@ -398,6 +385,26 @@ impl<M> Ui<'_, M> {
         }
     }
 
+    fn popup_below(
+        &mut self,
+        id: NodeId,
+        open: &mut bool,
+        min_w: f32,
+        f: impl FnOnce(&mut Self, &mut bool),
+    ) {
+        if *open {
+            if let Some(r) = self.prev_rect(id) {
+                let style = self.popup_style().width(r.w.max(min_w));
+                let at = Point::new(r.x, r.bottom() + self.ext.theme.space_sm);
+                let popup = self.floating_keyed(mix_u64(id, POPUP_KEY), at, style, |ui| {
+                    f(ui, open);
+                });
+                self.set_mem(mix_u64(id, POPUP_KEY), popup);
+            }
+        }
+        self.set_mem(id, *open as u64);
+    }
+
     /// A drop-down list. Shows `options[*selected]`; clicking opens the
     /// list, and picking an entry sets `*selected` and closes it. Clicking
     /// anywhere else also closes it. Returns true when the selection
@@ -424,33 +431,19 @@ impl<M> Ui<'_, M> {
             ui.label_styled(current, Style::default().grow(1.0));
             ui.label_styled("v", Style::default().fg(t.text_muted));
         });
-        self.access.insert(
-            id,
-            AccessInfo {
-                role: AccessRole::Button,
-                label: current.to_owned(),
-            },
-        );
+        self.set_access(id, AccessRole::Button, current);
         let mut changed = false;
-        if open {
-            if let Some(r) = self.prev_rect(id) {
-                let style = self.popup_style().width(r.w);
-                let at = Point::new(r.x, r.bottom() + t.space_sm);
-                let popup = self.floating_keyed(mix_u64(id, POPUP_KEY), at, style, |ui| {
-                    for (i, opt) in options.iter().enumerate() {
-                        ui.key(i as u64);
-                        let s = ui.item_style(i == *selected);
-                        if ui.add(Button::new(*opt).style(s)).clicked() {
-                            changed = *selected != i;
-                            *selected = i;
-                            open = false;
-                        }
-                    }
-                });
-                self.set_mem(mix_u64(id, POPUP_KEY), popup);
+        self.popup_below(id, &mut open, 0.0, |ui, open| {
+            for (i, opt) in options.iter().enumerate() {
+                ui.key(i as u64);
+                let s = ui.item_style(i == *selected);
+                if ui.add(Button::new(*opt).style(s)).clicked() {
+                    changed = *selected != i;
+                    *selected = i;
+                    *open = false;
+                }
             }
-        }
-        self.set_mem(id, open as u64);
+        });
         changed
     }
 
@@ -475,26 +468,14 @@ impl<M> Ui<'_, M> {
                 Color::TRANSPARENT
             });
         self.container(trigger, |ui| ui.label(text));
-        self.access.insert(
-            id,
-            AccessInfo {
-                role: AccessRole::Button,
-                label: text.to_owned(),
-            },
-        );
-        if open {
-            if let Some(r) = self.prev_rect(id) {
-                let style = self.popup_style().width(r.w.max(160.0));
-                let at = Point::new(r.x, r.bottom() + t.space_sm);
-                let outer = self.ext.close_popup;
-                self.ext.close_popup = false;
-                let popup = self.floating_keyed(mix_u64(id, POPUP_KEY), at, style, f);
-                self.set_mem(mix_u64(id, POPUP_KEY), popup);
-                open &= !self.ext.close_popup;
-                self.ext.close_popup = outer;
-            }
-        }
-        self.set_mem(id, open as u64);
+        self.set_access(id, AccessRole::Button, text);
+        self.popup_below(id, &mut open, 160.0, |ui, open| {
+            let outer = ui.ext.close_popup;
+            ui.ext.close_popup = false;
+            f(ui);
+            *open &= !ui.ext.close_popup;
+            ui.ext.close_popup = outer;
+        });
         open
     }
 
@@ -524,10 +505,7 @@ impl<M> Ui<'_, M> {
             .justify(Justify::Center);
         let key = fnv1a(0x6d6f_6461_6c00, title.as_bytes());
         self.floating_keyed(key, Point::ZERO, backdrop, |ui| {
-            let modal = ui
-                .stack
-                .last()
-                .map(|frame| ui.arena.get(frame.arena_idx).id);
+            let modal = ui.stack.last().map(|f| f.parent_id);
             ui.ext.modal = modal;
             let start = ui.focusables.len();
             let win = Style::default()
@@ -549,9 +527,8 @@ impl<M> Ui<'_, M> {
     pub fn drag_source(&mut self, key: u64, style: Style, f: impl FnOnce(&mut Self)) -> bool {
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
-        let prev = self.prev_rect(id);
-        if let (Some(r), Some(m)) = (prev, self.input.mouse) {
-            if self.input.click_edge && r.contains(m) && !self.occluded(m) {
+        if let (Some(r), Some(m)) = (self.prev_rect(id), self.input.mouse) {
+            if self.clicked_rect(r) {
                 self.ext.drag = Some(Drag {
                     key,
                     source: id,
@@ -600,11 +577,7 @@ impl<M> Ui<'_, M> {
         let drag = self.ext.drag.filter(|d| d.active);
         // Plain containment: the drag ghost floats right under the pointer
         // and must not hide the target from itself.
-        let over = drag.is_some()
-            && self
-                .prev_rect(id)
-                .zip(self.input.mouse)
-                .is_some_and(|(r, m)| r.contains(m));
+        let over = drag.is_some() && self.pointer_in(id);
         let style = if over {
             style.border(t.accent).bg(t.accent.with_alpha(40))
         } else {
@@ -639,10 +612,7 @@ mod tests {
     use super::*;
 
     const VP: Size = Size { w: 400.0, h: 300.0 };
-
-    fn center(r: Rect) -> Point {
-        Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)
-    }
+    use super::rect_center as center;
 
     struct Themed;
     impl Program for Themed {

@@ -1,7 +1,7 @@
 //! Replay only the built-in, headless demo, with no host input.
 
-use super::cli::{write_image, VIEWPORT};
-use irui::{AccessRole, App, Button, FrameInput, KeyAction, Point, Program, Size, Style, Task, Ui};
+use super::cli::{demo_app, write_image, CounterApp, VIEWPORT};
+use irui::{AccessRole, App, FrameInput, KeyAction, Point};
 use serde_json::{json, Value};
 use std::{
     ffi::{OsStr, OsString},
@@ -12,23 +12,6 @@ use std::{
 
 const MAX_BYTES: u64 = 64 * 1024;
 const MAX_EVENTS: usize = 256;
-
-struct ReplayCounter;
-impl Program for ReplayCounter {
-    type Model = u32;
-    type Msg = ();
-    fn update(_: &mut u32, _: ()) -> Task<Self::Msg> {
-        Task::none()
-    }
-    fn view(count: &mut u32, ui: &mut Ui<'_, ()>) {
-        ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
-            ui.label_fmt(format_args!("count: {count}"));
-            if ui.add(Button::new("+").focusable(true)).clicked() {
-                *count += 1;
-            }
-        });
-    }
-}
 
 fn event(input: &Value, w: u32, h: u32) -> Option<FrameInput> {
     let obj = input.as_object().filter(|o| o.len() == 1)?;
@@ -61,7 +44,7 @@ fn event(input: &Value, w: u32, h: u32) -> Option<FrameInput> {
     })
 }
 
-fn tree(app: &App<ReplayCounter>) -> Vec<Value> {
+fn tree(app: &App<CounterApp>) -> Vec<Value> {
     let nodes = app.accessibility_tree();
     nodes
         .iter()
@@ -101,13 +84,11 @@ fn read_events(input: &OsStr) -> Result<Vec<Value>, (u8, String)> {
     serde_json::from_slice(&bytes).map_err(|e| (2, format!("invalid replay trace: {e}")))
 }
 
-fn replay(events: &[Value], render: bool) -> Result<App<ReplayCounter>, (u8, String)> {
+fn replay(events: &[Value], render: bool) -> Result<App<CounterApp>, (u8, String)> {
     if events.len() > MAX_EVENTS {
         return Err((2, format!("replay trace exceeds {MAX_EVENTS} events")));
     }
-    let mut app = App::<ReplayCounter>::new(0, if render { VIEWPORT } else { Size::ZERO });
-    app.viewport = VIEWPORT;
-    app.frame(&FrameInput::default());
+    let mut app = demo_app(render);
     for (i, input) in events.iter().enumerate() {
         let fi = event(input, VIEWPORT.w as u32, VIEWPORT.h as u32).ok_or_else(|| (
             2,
@@ -121,7 +102,7 @@ fn replay(events: &[Value], render: bool) -> Result<App<ReplayCounter>, (u8, Str
     Ok(app)
 }
 
-fn report(app: &App<ReplayCounter>, events: usize) -> Value {
+fn report(app: &App<CounterApp>, events: usize) -> Value {
     json!({"scene": "counter", "width": app.viewport.w as u32, "height": app.viewport.h as u32, "events": events, "nodes": tree(app)})
 }
 

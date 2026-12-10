@@ -62,6 +62,3 @@ windows = { version = "0.101", optional = true, features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
-
-[target.'cfg(windows)'.dev-dependencies]
-irui-frontends = { path = "../irui-frontends", version = "0.2.0" }

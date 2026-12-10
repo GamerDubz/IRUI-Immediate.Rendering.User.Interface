@@ -60,11 +60,29 @@ impl CosmicTextSystem {
             );
             Some((key, g.w))
         });
-        if inner.glyph_keys.len() == 4096 {
+        if inner.glyph_keys.len() == MAX_RASTER_KEYS {
             inner.glyph_keys.clear();
         }
         inner.glyph_keys.insert(id, mapped);
         mapped
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().expect("cosmic-text lock poisoned")
+    }
+
+    fn measure_inner(&self, text: &str, font_size: f32, max_w: Option<f32>) -> Size {
+        if text.is_empty() && max_w.is_none() {
+            return Size::new(0.0, font_size * 1.25);
+        }
+        let (wrap, limit) = match max_w {
+            Some(w) if w > 0.0 => (Wrap::Word, w),
+            _ => (Wrap::None, 1_000_000.0),
+        };
+        let mut inner = self.lock();
+        let buf = Self::shape_wrap(&mut inner, text, font_size, wrap, limit);
+        let (w, h) = Self::measure_buf(&buf, font_size);
+        Size::new(if wrap == Wrap::Word { w.min(limit) } else { w }, h)
     }
 
     fn shape_wrap(inner: &mut Inner, text: &str, font_size: f32, wrap: Wrap, width: f32) -> Buffer {
@@ -99,11 +117,11 @@ impl TextSystem for CosmicTextSystem {
 
     fn glyph_outline(&self, ch: char, px: f32) -> Option<(f32, Vec<OutlineCmd>)> {
         use cosmic_text::Command;
-        let mut inner = self.inner.lock().expect("cosmic-text lock poisoned");
+        let mut inner = self.lock();
         let (key, advance) = Self::glyph_key(&mut inner, ch, px)?;
         let Inner { fs, cache, .. } = &mut *inner;
-        let cmds = cache.get_outline_commands(fs, key)?.to_owned();
-        let out = cmds
+        let out = cache
+            .get_outline_commands(fs, key)?
             .iter()
             .map(|c| match c {
                 Command::MoveTo(p) => OutlineCmd::MoveTo(p.x, -p.y),
@@ -119,27 +137,15 @@ impl TextSystem for CosmicTextSystem {
     }
 
     fn measure(&self, text: &str, font_size: f32) -> Size {
-        if text.is_empty() {
-            return Size::new(0.0, font_size * 1.25);
-        }
-        let mut inner = self.inner.lock().expect("cosmic-text lock poisoned");
-        let buf = Self::shape_wrap(&mut inner, text, font_size, Wrap::None, 1_000_000.0);
-        let (w, h) = Self::measure_buf(&buf, font_size);
-        Size::new(w, h)
+        self.measure_inner(text, font_size, None)
     }
 
     fn measure_wrapped(&self, text: &str, font_size: f32, max_w: f32) -> Size {
-        if max_w <= 0.0 {
-            return self.measure(text, font_size);
-        }
-        let mut inner = self.inner.lock().expect("cosmic-text lock poisoned");
-        let buf = Self::shape_wrap(&mut inner, text, font_size, Wrap::Word, max_w);
-        let (w, h) = Self::measure_buf(&buf, font_size);
-        Size::new(w.min(max_w), h)
+        self.measure_inner(text, font_size, (max_w > 0.0).then_some(max_w))
     }
 
     fn glyph(&self, ch: char, px: f32) -> Option<GlyphImage> {
-        let mut inner = self.inner.lock().expect("cosmic-text lock poisoned");
+        let mut inner = self.lock();
         let (key, advance) = Self::glyph_key(&mut inner, ch, px)?;
         let Inner { fs, cache, .. } = &mut *inner;
         if cache.image_cache.len() >= MAX_RASTER_KEYS && !cache.image_cache.contains_key(&key) {

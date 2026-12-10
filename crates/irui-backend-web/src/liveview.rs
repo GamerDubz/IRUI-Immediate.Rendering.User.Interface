@@ -6,7 +6,6 @@
 //! browser shell or test double drives.
 
 use alloc::collections::BTreeMap;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write as _};
@@ -107,8 +106,7 @@ fn tag_for(kind: Kind) -> &'static str {
     }
 }
 
-fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+fn write_escaped(out: &mut String, text: &str) {
     for ch in text.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
@@ -119,15 +117,18 @@ fn escape_html(text: &str) -> String {
             _ => out.push(ch),
         }
     }
-    out
 }
 
-fn attrs_for(node: &NodeSnapshot, origin: Point) -> String {
+fn write_attrs(s: &mut String, node: &NodeSnapshot, origin: Point) {
     let r = &node.rect;
-    let mut s =
-        format!(
+    let _ = write!(
+        s,
         " data-irui-id=\"{}\" style=\"position:absolute;left:{}px;top:{}px;width:{}px;height:{}px",
-        node.id, r.x - origin.x, r.y - origin.y, r.w, r.h
+        node.id,
+        r.x - origin.x,
+        r.y - origin.y,
+        r.w,
+        r.h
     );
     if let Some(bg) = node.style.bg {
         let _ = write!(s, ";background:#{:02x}{:02x}{:02x}", bg.r, bg.g, bg.b);
@@ -140,7 +141,9 @@ fn attrs_for(node: &NodeSnapshot, origin: Point) -> String {
     let pct = (node.value.clamp(0.0, 1.0) * 100.0) as i32;
     match node.kind {
         Kind::TextInput => {
-            let _ = write!(s, " type=\"text\" value=\"{}\"", escape_html(&node.text));
+            s.push_str(" type=\"text\" value=\"");
+            write_escaped(s, &node.text);
+            s.push('"');
         }
         Kind::Checkbox => {
             s.push_str(" type=\"checkbox\"");
@@ -155,11 +158,12 @@ fn attrs_for(node: &NodeSnapshot, origin: Point) -> String {
             let _ = write!(s, " max=\"100\" value=\"{pct}\"");
         }
         Kind::Image => {
-            let _ = write!(s, " src=\"{}\"", escape_html(&node.text));
+            s.push_str(" src=\"");
+            write_escaped(s, &node.text);
+            s.push('"');
         }
         _ => {}
     }
-    s
 }
 
 /// Project a node map to HTML: siblings ordered by `sibling_index`,
@@ -197,11 +201,14 @@ fn render_node(
         return;
     }
     let tag = tag_for(node.kind);
-    let _ = write!(html, "<{tag}{}>", attrs_for(node, origin));
+    html.push('<');
+    html.push_str(tag);
+    write_attrs(html, node, origin);
+    html.push('>');
     if matches!(tag, "input" | "img") {
         return;
     }
-    html.push_str(&escape_html(&node.text));
+    write_escaped(html, &node.text);
     if let Some(kids) = children.get(&Some(node.id)) {
         let origin = Point::new(node.rect.x, node.rect.y);
         for kid in kids {
@@ -370,14 +377,10 @@ pub fn encode_events(events: &[ClientEvent]) -> Vec<u8> {
             }
             ClientEvent::Key { node, key } => {
                 out.push(4);
-                match node {
-                    Some(id) => {
-                        out.push(1);
-                        out.extend_from_slice(&id.to_le_bytes());
-                    }
-                    None => out.push(0),
-                }
-                out.push(KEYS.iter().position(|k| k == key).unwrap() as u8);
+                crate::put_opt(&mut out, *node, |o, id| {
+                    o.extend_from_slice(&id.to_le_bytes());
+                });
+                out.push(crate::tag_of(&KEYS, *key));
             }
         }
     }
@@ -388,37 +391,27 @@ pub fn encode_events(events: &[ClientEvent]) -> Vec<u8> {
 /// errors, never guesses.
 pub fn decode_events(bytes: &[u8]) -> Result<Vec<ClientEvent>, DecodeError> {
     let mut c = crate::Cursor { bytes, pos: 0 };
-    if c.bytes(4)? != EVENT_MAGIC.as_slice() {
-        return Err(DecodeError::BadMagic);
-    }
-    let version = c.byte()?;
-    if version != EVENT_WIRE_VERSION {
-        return Err(DecodeError::UnsupportedVersion(version));
-    }
-    let events = (0..c.uvarint()?)
-        .map(|_| match c.byte()? {
-            0 => Ok(ClientEvent::Click { id: c.u64()? }),
-            1 => Ok(ClientEvent::Input {
-                id: c.u64()?,
-                value: c.string()?,
-            }),
-            2 => Ok(ClientEvent::Toggle {
-                id: c.u64()?,
-                checked: c.bool("bad checked tag")?,
-            }),
-            3 => Ok(ClientEvent::Slider {
-                id: c.u64()?,
-                value: f64::from_bits(c.u64()?),
-            }),
-            4 => Ok(ClientEvent::Key {
-                node: c.opt("bad node tag", crate::Cursor::u64)?,
-                key: *KEYS
-                    .get(c.byte()? as usize)
-                    .ok_or(DecodeError::InvalidData("unknown key code"))?,
-            }),
-            _ => Err(DecodeError::InvalidData("unknown event tag")),
-        })
-        .collect::<Result<_, _>>()?;
+    c.header(EVENT_MAGIC, &[EVENT_WIRE_VERSION])?;
+    let events = c.list(|c| match c.byte()? {
+        0 => Ok(ClientEvent::Click { id: c.u64()? }),
+        1 => Ok(ClientEvent::Input {
+            id: c.u64()?,
+            value: c.string()?,
+        }),
+        2 => Ok(ClientEvent::Toggle {
+            id: c.u64()?,
+            checked: c.bool("bad checked tag")?,
+        }),
+        3 => Ok(ClientEvent::Slider {
+            id: c.u64()?,
+            value: f64::from_bits(c.u64()?),
+        }),
+        4 => Ok(ClientEvent::Key {
+            node: c.opt("bad node tag", crate::Cursor::u64)?,
+            key: c.tag(&KEYS, "unknown key code")?,
+        }),
+        _ => Err(DecodeError::InvalidData("unknown event tag")),
+    })?;
     c.eof()?;
     Ok(events)
 }
@@ -426,29 +419,9 @@ pub fn decode_events(bytes: &[u8]) -> Result<Vec<ClientEvent>, DecodeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::snap;
     use crate::{diff, to_state};
-    use alloc::{borrow::ToOwned, vec};
-    use irui_core::core::Rect;
-
-    fn snap(
-        id: u64,
-        parent: Option<u64>,
-        kind: Kind,
-        text: &str,
-        r: (f32, f32, f32, f32),
-    ) -> NodeSnapshot {
-        NodeSnapshot {
-            id,
-            parent,
-            sibling_index: 0,
-            kind,
-            text: text.to_owned(),
-            rect: Rect::new(r.0, r.1, r.2, r.3),
-            style: Style::default(),
-            value: 0.0,
-            checked: false,
-        }
-    }
+    use alloc::vec;
 
     #[test]
     fn wire_projection_escaping_and_layout() {

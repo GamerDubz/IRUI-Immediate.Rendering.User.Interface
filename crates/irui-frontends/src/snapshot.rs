@@ -191,23 +191,13 @@ fn assert_snapshot_in(dir: &Path, update: bool, name: &str, actual: &str) {
     }
 }
 
-/// How different two images may be and still match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How different two images may be and still match. Default is an exact match.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tolerance {
     /// Largest per-channel difference (0-255) that still counts as equal.
     pub channel: u8,
     /// How many pixels may exceed `channel` before the snapshot fails.
     pub pixels: usize,
-}
-
-impl Default for Tolerance {
-    /// Exact match: the CPU renderer is deterministic.
-    fn default() -> Self {
-        Self {
-            channel: 0,
-            pixels: 0,
-        }
-    }
 }
 
 /// An RGBA8 image, row-major, as stored in pixel snapshots.
@@ -262,41 +252,36 @@ impl Image {
         png::decode(bytes).map_err(PngError)
     }
 
+    fn pixel_pairs<'a>(
+        &'a self,
+        other: &'a Image,
+    ) -> impl Iterator<Item = (&'a [u8; 4], &'a [u8; 4])> {
+        self.rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(other.rgba.as_chunks::<4>().0.iter())
+    }
+
+    fn pixel_differs(a: &[u8; 4], b: &[u8; 4], channel: u8) -> bool {
+        a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > channel)
+    }
+
     /// Count pixels whose largest channel difference exceeds `channel`;
     /// `None` when the sizes differ.
     pub fn diff_count(&self, other: &Image, channel: u8) -> Option<usize> {
-        if (self.width, self.height) != (other.width, other.height) {
-            return None;
-        }
-        Some(
-            self.rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(other.rgba.as_chunks::<4>().0.iter())
-                .filter(|(a, b)| {
-                    a.iter()
-                        .zip(b.iter())
-                        .any(|(x, y)| x.abs_diff(*y) > channel)
-                })
-                .count(),
-        )
+        ((self.width, self.height) == (other.width, other.height)).then(|| {
+            self.pixel_pairs(other)
+                .filter(|(a, b)| Self::pixel_differs(a, b, channel))
+                .count()
+        })
     }
 
     /// A diff image: changed pixels red, unchanged ones dimmed.
     pub fn diff_image(&self, other: &Image, channel: u8) -> Image {
         let mut rgba = Vec::with_capacity(self.rgba.len());
-        for (a, b) in self
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(other.rgba.as_chunks::<4>().0.iter())
-        {
-            if a.iter()
-                .zip(b.iter())
-                .any(|(x, y)| x.abs_diff(*y) > channel)
-            {
+        for (a, b) in self.pixel_pairs(other) {
+            if Self::pixel_differs(a, b, channel) {
                 rgba.extend_from_slice(&[255, 0, 0, 255]);
             } else {
                 rgba.extend_from_slice(&[a[0] / 3, a[1] / 3, a[2] / 3, 255]);

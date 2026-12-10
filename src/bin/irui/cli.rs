@@ -29,22 +29,19 @@ Events: {\"click\":[x,y]} in viewport pixels, or {\"key\":\"Tab\"} (also BackTab
 
 pub(super) const VIEWPORT: Size = Size { w: 400.0, h: 300.0 };
 
-#[derive(Clone)]
-pub(super) enum Msg {
-    Inc,
-}
 pub(super) struct CounterApp;
 impl Program for CounterApp {
     type Model = i32;
-    type Msg = Msg;
-    fn update(m: &mut i32, _: Msg) -> Task<Self::Msg> {
-        *m += 1;
+    type Msg = ();
+    fn update(_: &mut i32, _: ()) -> Task<Self::Msg> {
         Task::none()
     }
-    fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
+    fn view(m: &mut i32, ui: &mut Ui<'_, ()>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
-            ui.label(&format!("count: {m}"));
-            ui.add(Button::new("+").on_press(Msg::Inc));
+            ui.label_fmt(format_args!("count: {m}"));
+            if ui.add(Button::new("+").focusable(true)).clicked() {
+                *m += 1;
+            }
         });
     }
 }

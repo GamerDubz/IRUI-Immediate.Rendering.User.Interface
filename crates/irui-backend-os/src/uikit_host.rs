@@ -12,63 +12,19 @@
 //! commit, and there is no menu-bar surface to project menus onto.
 //! CI type-checks this module for iOS (`cargo check --target aarch64-apple-ios`).
 
+use crate::apple_common::{as_ctrl, key_of, ns, EventSink};
 use crate::{relative_rect, ControlEvents, HostError, NativeHost};
 use irui_core::core::{FastMap, NodeId};
 use irui_core::tree::{Kind, NodeSnapshot};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject};
-use objc2::{
-    define_class, msg_send, sel, AnyThread, ClassType, DefinedClass, MainThreadMarker,
-    MainThreadOnly, Message,
-};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_ui_kit::{
     UIButton, UIButtonType, UIControlEvents, UIControlState, UILabel, UIProgressView, UISlider,
     UISwitch, UITextField, UIView, UIViewController, UIWindow,
 };
-use std::cell::RefCell;
 
-define_class!(
-    // SAFETY: NSObject has no subclassing requirements; EventSink has no Drop.
-    #[unsafe(super(NSObject))]
-    #[ivars = RefCell<ControlEvents>]
-    #[derive(Debug)]
-    struct EventSink;
-
-    impl EventSink {
-        #[unsafe(method(clicked:))]
-        fn clicked(&self, s: &AnyObject) {
-            self.ivars().borrow_mut().click(s as *const AnyObject as usize);
-        }
-        #[unsafe(method(textChanged:))]
-        fn text_changed(&self, s: &UITextField) {
-            self.ivars().borrow_mut().text_edited(s as *const UITextField as *const AnyObject as usize);
-        }
-        #[unsafe(method(sliderMoved:))]
-        fn slider_moved(&self, s: &UISlider) {
-            self.ivars().borrow_mut().slider_moved(s as *const UISlider as *const AnyObject as usize);
-        }
-    }
-);
-
-impl EventSink {
-    fn new_sink() -> Retained<Self> {
-        let this = Self::alloc().set_ivars(RefCell::new(ControlEvents::default()));
-        // SAFETY: `this` has initialized ivars; `init` is NSObject's designated initializer.
-        unsafe { msg_send![super(this), init] }
-    }
-}
-
-fn key_of(view: &UIView) -> usize {
-    view as *const UIView as usize
-}
-fn as_ctrl<T: ClassType + Message>(v: &Retained<UIView>) -> Retained<T> {
-    // SAFETY: host only stores views matching their NodeSnapshot::kind.
-    unsafe { Retained::cast_unchecked::<T>(v.clone()) }
-}
-fn ns(s: &str) -> Retained<NSString> {
-    NSString::from_str(s)
-}
 fn field_text(f: &UITextField) -> String {
     f.text().map(|t| t.to_string()).unwrap_or_default()
 }
@@ -210,7 +166,7 @@ impl UIKitHost {
                 TouchUpInside
             ),
             Kind::Checkbox => wire!(UISwitch::new(mtm), clicked, ValueChanged),
-            Kind::TextInput => wire!(UITextField::new(mtm), textChanged, EditingChanged),
+            Kind::TextInput => wire!(UITextField::new(mtm), textEdited, EditingChanged),
             Kind::Slider => {
                 let s = UISlider::new(mtm);
                 s.setMinimumValue(0.0);
@@ -234,7 +190,6 @@ impl NativeHost for UIKitHost {
             .parent
             .and_then(|p| self.map.get(&p).cloned())
             .unwrap_or_else(|| self.root.clone());
-        view.setFrame(self.frame_for(node));
         parent.addSubview(&view);
         self.state(|s| s.register(key_of(&view), node.kind, node.id));
         self.map.insert(node.id, view.clone());

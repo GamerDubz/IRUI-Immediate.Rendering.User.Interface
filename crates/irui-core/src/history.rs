@@ -77,12 +77,16 @@ impl<T> History<T> {
         self.group = None;
     }
 
-    fn push(&mut self, before: T) {
-        self.redo.clear();
+    fn push_undo(&mut self, before: T) {
         if self.undo.len() == self.limit {
             self.undo.pop_front();
         }
         self.undo.push_back(before);
+    }
+
+    fn push(&mut self, before: T) {
+        self.redo.clear();
+        self.push_undo(before);
     }
 
     /// Restore the previous state into `current`, keeping what it replaced
@@ -104,10 +108,7 @@ impl<T> History<T> {
         };
         self.group = None;
         let before = core::mem::replace(current, next);
-        if self.undo.len() == self.limit {
-            self.undo.pop_front();
-        }
-        self.undo.push_back(before);
+        self.push_undo(before);
         true
     }
 
@@ -140,17 +141,29 @@ impl<T> History<T> {
 }
 
 impl<T: Clone + PartialEq> History<T> {
-    /// Run `f` on `state` and record the old value if `f` changed it.
-    /// Returns whether it changed. A no-op edit leaves the history alone, so
-    /// a button that sets a value to what it already was adds no undo step.
-    pub fn edit<R>(&mut self, state: &mut T, f: impl FnOnce(&mut T) -> R) -> bool {
+    fn edit_with<R>(
+        &mut self,
+        state: &mut T,
+        group: Option<u64>,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> bool {
         let before = state.clone();
         f(state);
         let changed = *state != before;
         if changed {
-            self.record(before);
+            match group {
+                Some(g) => self.record_grouped(before, g),
+                None => self.record(before),
+            }
         }
         changed
+    }
+
+    /// Run `f` on `state` and record the old value if `f` changed it.
+    /// Returns whether it changed. A no-op edit leaves the history alone, so
+    /// a button that sets a value to what it already was adds no undo step.
+    pub fn edit<R>(&mut self, state: &mut T, f: impl FnOnce(&mut T) -> R) -> bool {
+        self.edit_with(state, None, f)
     }
 
     /// Like [`edit`](Self::edit) but coalesced with the previous edit of the
@@ -161,13 +174,7 @@ impl<T: Clone + PartialEq> History<T> {
         group: u64,
         f: impl FnOnce(&mut T) -> R,
     ) -> bool {
-        let before = state.clone();
-        f(state);
-        let changed = *state != before;
-        if changed {
-            self.record_grouped(before, group);
-        }
-        changed
+        self.edit_with(state, Some(group), f)
     }
 }
 

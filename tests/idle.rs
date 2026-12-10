@@ -3,6 +3,8 @@
 //!
 //! These are the guarantees behind "zero idle cost". `scripts/idle_e2e.py`
 //! checks the same thing end to end on a real window.
+mod common;
+use common::center;
 use irui::*;
 use std::time::Duration;
 
@@ -146,7 +148,7 @@ fn a_change_repaints_only_what_changed_then_idles_again() {
     // Hovering a button repaints that button, not the screen.
     let b = app.find_rect("Add one").unwrap();
     let over = FrameInput {
-        mouse: Some(Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0)),
+        mouse: Some(center(b)),
         ..Default::default()
     };
     let s = app.frame_with(&over, &mut gpu);
@@ -191,20 +193,12 @@ fn timers_wake_once_then_the_app_sleeps() {
 
 #[test]
 fn finished_animations_stop_waking_the_app() {
-    struct Slide;
-    impl Program for Slide {
-        type Model = f32;
-        type Msg = ();
-        fn update(_: &mut f32, _: ()) -> irui::Task<()> {
-            irui::Task::none()
-        }
-        fn view(x: &mut f32, ui: &mut Ui<'_, ()>) {
-            ui.row(Style::default().padding_all(*x), |ui| {
-                ui.motion(7, Spring::new(0.0, 0.0));
-                ui.label("moving");
-            });
-        }
-    }
+    view_app!(Slide, f32, |x, ui| {
+        ui.row(Style::default().padding_all(*x), |ui| {
+            ui.motion(7, Spring::new(0.0, 0.0));
+            ui.label("moving");
+        });
+    });
     let mut app = App::<Slide>::new(0.0, Size::new(400.0, 200.0));
     let mut gpu = CountingGpu::default();
     app.frame_with(&FrameInput::default(), &mut gpu);

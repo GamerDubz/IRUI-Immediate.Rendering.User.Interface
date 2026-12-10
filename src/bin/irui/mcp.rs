@@ -432,43 +432,8 @@ fn screenshot_png(reply: &Value) -> Result<Vec<u8>, String> {
 }
 
 fn tools() -> Value {
-    let mut list: Vec<Value> = [
-        ("irui_version", "Report the IRUI version."),
-        ("irui_features", "List enabled Cargo features."),
-        (
-            "irui_scene_texts",
-            "Read the built-in counter demo texts and frame counts.",
-        ),
-        (
-            "irui_inspect",
-            "Inspect the built-in counter demo: viewport, texts and frame counts.",
-        ),
-    ]
-    .into_iter()
-    .map(|(n, d)| {
-        json!({
-            "name": n, "description": d,
-            "inputSchema": {"type": "object", "additionalProperties": false},
-            "annotations": {"readOnlyHint": true, "openWorldHint": false}
-        })
-    })
-    .collect();
-    list.push(json!({
-        "name": "irui_replay",
-        "description": "Replay inline events on a fresh built-in 400×300 counter. Returns the final accessibility tree; no files, pixels or host input.",
-        "inputSchema": {
-            "type": "object", "required": ["events"], "additionalProperties": false,
-            "properties": {"events": {"type": "array", "maxItems": 256, "items": {"oneOf": [
-                {"type": "object", "required": ["click"], "additionalProperties": false,
-                 "properties": {"click": {"type": "array", "minItems": 2, "maxItems": 2,
-                    "prefixItems": [{"type": "number", "minimum": 0, "exclusiveMaximum": 400},
-                                    {"type": "number", "minimum": 0, "exclusiveMaximum": 300}]}}},
-                {"type": "object", "required": ["key"], "additionalProperties": false,
-                 "properties": {"key": {"enum": ["Tab", "BackTab", "Enter", "Space"]}}}
-            ]}}}
-        },
-        "annotations": {"readOnlyHint": true, "openWorldHint": false}
-    }));
+    let empty = json!({"type": "object", "additionalProperties": false});
+    let obj = |props: Value, required: &[&str]| json!({"type": "object", "additionalProperties": false, "required": required, "properties": props});
     let target = json!({
         "node": {"type": "string", "description": "Node id from irui_tree"},
         "label": {"type": "string", "description": "Exact accessible label, e.g. a button's text"},
@@ -476,41 +441,51 @@ fn tools() -> Value {
         "x": {"type": "number", "minimum": 0, "description": "Viewport x in pixels"},
         "y": {"type": "number", "minimum": 0, "description": "Viewport y in pixels"}
     });
-    let with = |extra: Value, required: &[&str]| {
+    let with_target = |extra: Value, required: &[&str]| {
         let mut props = target.as_object().cloned().unwrap_or_default();
         if let Value::Object(e) = extra {
             props.extend(e);
         }
-        json!({"type": "object", "additionalProperties": false, "properties": props, "required": required})
+        obj(Value::Object(props), required)
     };
-    let app_tools = [
+    let replay_schema = obj(
+        json!({"events": {"type": "array", "maxItems": 256, "items": {"oneOf": [
+            obj(json!({"click": {"type": "array", "minItems": 2, "maxItems": 2,
+                "prefixItems": [{"type": "number", "minimum": 0, "exclusiveMaximum": 400},
+                                {"type": "number", "minimum": 0, "exclusiveMaximum": 300}]}}), &["click"]),
+            obj(json!({"key": {"enum": ["Tab", "BackTab", "Enter", "Space"]}}), &["key"])
+        ]}}}),
+        &["events"],
+    );
+    let specs = [
+        ("irui_version", "Report the IRUI version.", empty.clone(), true),
+        ("irui_features", "List enabled Cargo features.", empty.clone(), true),
+        ("irui_scene_texts", "Read the built-in counter demo texts and frame counts.", empty.clone(), true),
+        ("irui_inspect", "Inspect the built-in counter demo: viewport, texts and frame counts.", empty.clone(), true),
+        ("irui_replay", "Replay inline events on a fresh built-in 400×300 counter. Returns the final accessibility tree; no files, pixels or host input.", replay_schema, true),
         ("irui_attach", "Attach to a running IRUI app started with IRUI_AUTOMATION=1 (it prints its loopback address). Until then, app tools drive a built-in demo counter.",
-         json!({"type": "object", "additionalProperties": false, "required": ["address"], "properties": {"address": {"type": "string", "description": "Loopback address, e.g. 127.0.0.1:47000"}}}), false),
-        ("irui_detach", "Detach from the running app; app tools go back to the built-in demo.",
-         json!({"type": "object", "additionalProperties": false}), false),
-        ("irui_tree", "Read the app's accessibility tree: node ids, roles, labels, rects, focus and disabled state.",
-         json!({"type": "object", "additionalProperties": false}), true),
-        ("irui_stats", "Read the app's frame counters (frames, skipped frames, paint-skipped frames).",
-         json!({"type": "object", "additionalProperties": false}), true),
-        ("irui_screenshot", "Take a PNG screenshot of the app's current scene.",
-         json!({"type": "object", "additionalProperties": false}), true),
-        ("irui_click", "Click a node (by node id or label) or a point. Returns the updated tree.",
-         with(json!({}), &[]), false),
-        ("irui_focus", "Move keyboard focus to a node (by node id or label). Returns the updated tree.",
-         with(json!({}), &[]), false),
-        ("irui_scroll", "Scroll by dy pixels (positive scrolls down) at a node or point. Returns the updated tree.",
-         with(json!({"dy": {"type": "number"}}), &["dy"]), false),
+         obj(json!({"address": {"type": "string", "description": "Loopback address, e.g. 127.0.0.1:47000"}}), &["address"]), false),
+        ("irui_detach", "Detach from the running app; app tools go back to the built-in demo.", empty.clone(), false),
+        ("irui_tree", "Read the app's accessibility tree: node ids, roles, labels, rects, focus and disabled state.", empty.clone(), true),
+        ("irui_stats", "Read the app's frame counters (frames, skipped frames, paint-skipped frames).", empty.clone(), true),
+        ("irui_screenshot", "Take a PNG screenshot of the app's current scene.", empty, true),
+        ("irui_click", "Click a node (by node id or label) or a point. Returns the updated tree.", with_target(json!({}), &[]), false),
+        ("irui_focus", "Move keyboard focus to a node (by node id or label). Returns the updated tree.", with_target(json!({}), &[]), false),
+        ("irui_scroll", "Scroll by dy pixels (positive scrolls down) at a node or point. Returns the updated tree.", with_target(json!({"dy": {"type": "number"}}), &["dy"]), false),
         ("irui_type", "Type text into the focused text input. Returns the updated tree.",
-         json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 4096}}}), false),
+         obj(json!({"text": {"type": "string", "maxLength": 4096}}), &["text"]), false),
         ("irui_key", "Press a key in the app. Returns the updated tree.",
-         json!({"type": "object", "additionalProperties": false, "required": ["key"], "properties": {"key": {"enum": ["Tab", "BackTab", "Enter", "Space", "Left", "Right", "Home", "End", "Delete", "Backspace", "PageUp", "PageDown"]}}}), false),
+         obj(json!({"key": {"enum": ["Tab", "BackTab", "Enter", "Space", "Left", "Right", "Home", "End", "Delete", "Backspace", "PageUp", "PageDown"]}}), &["key"]), false),
     ];
-    for (n, d, schema, read_only) in app_tools {
-        list.push(json!({
-            "name": n, "description": d, "inputSchema": schema,
-            "annotations": {"readOnlyHint": read_only, "openWorldHint": false}
-        }));
-    }
+    let list: Vec<Value> = specs
+        .into_iter()
+        .map(|(n, d, schema, read_only)| {
+            json!({
+                "name": n, "description": d, "inputSchema": schema,
+                "annotations": {"readOnlyHint": read_only, "openWorldHint": false}
+            })
+        })
+        .collect();
     json!({"tools": list})
 }
 

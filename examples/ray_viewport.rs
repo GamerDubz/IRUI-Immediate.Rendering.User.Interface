@@ -214,31 +214,25 @@ impl Model {
     }
 }
 
-enum Viewport {}
-impl Program for Viewport {
-    type Model = Model;
-    type Msg = ();
-    fn update(_: &mut Model, _: ()) -> Task<Self::Msg> {
-        Task::none()
-    }
-    fn view(m: &mut Model, ui: &mut Ui<'_, ()>) {
+type Viewport = Immediate<Model>;
+impl ImmediateApp for Model {
+    fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
         ui.column(Style::default().padding_all(16.0).gap(10.0), |ui| {
-            ui.label(m.mode);
+            ui.label(self.mode);
             if ui
                 .add(
                     Button::new("Switch camera")
-                        .enabled(true)
                         .focusable(true)
                         .style(Style::default().height(44.0)),
                 )
                 .clicked()
             {
-                m.camera = !m.camera;
+                self.camera = !self.camera;
             }
             ui.custom(
                 Box::new(Preview {
-                    camera: m.camera,
-                    runs: Rc::clone(&m.frames[usize::from(m.camera)]),
+                    camera: self.camera,
+                    runs: Rc::clone(&self.frames[usize::from(self.camera)]),
                 }),
                 Style::default().size(W as f32 * SCALE, H as f32 * SCALE),
             );

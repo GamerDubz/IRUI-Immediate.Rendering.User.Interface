@@ -5,7 +5,6 @@
 //! wgpu texture. Images use the same deterministic tint as the other
 //! backends (placeholder parity — there is no texture upload path yet).
 
-use crate::gpu::border_rects;
 use crate::wgpu30::{present_surface, request_offscreen, request_surface, rgba8, tex2d, tex_view};
 use crate::GpuError;
 use ::wgpu30 as wgpu;
@@ -13,12 +12,18 @@ use ::wgpu30 as wgpu;
 pub use ::wgpu30 as vello_wgpu;
 use irui_core::core::*;
 use irui_core::render::*;
-use kurbo::{
+use std::rc::Rc;
+use vello::kurbo::{
     Affine, BezPath, Point as KPoint, Rect as KRect, RoundedRect, RoundedRectRadii, Shape,
 };
-use std::rc::Rc;
 use vello::peniko::{Color as VkColor, Fill};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
+
+struct VelloSurface {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    blitter: wgpu::util::TextureBlitter,
+}
 
 /// GPU device that renders the scene with vello's compute pipeline.
 pub struct VelloDevice {
@@ -26,9 +31,7 @@ pub struct VelloDevice {
     queue: wgpu::Queue,
     renderer: Renderer,
     texture: wgpu::Texture,
-    surface: Option<wgpu::Surface<'static>>,
-    config: Option<wgpu::SurfaceConfiguration>,
-    blitter: Option<wgpu::util::TextureBlitter>,
+    surface: Option<VelloSurface>,
     /// Target width in pixels.
     pub width: u32,
     /// Target height in pixels.
@@ -124,8 +127,6 @@ impl VelloDevice {
             renderer,
             texture,
             surface: None,
-            config: None,
-            blitter: None,
             width,
             height,
             frames: 0,
@@ -153,7 +154,11 @@ impl VelloDevice {
         })?;
         let blitter = wgpu::util::TextureBlitter::new(&dev, cfg.format);
         let mut v = Self::new_with(dev, q, w, h)?;
-        (v.surface, v.config, v.blitter) = (Some(surface), Some(cfg), Some(blitter));
+        v.surface = Some(VelloSurface {
+            surface,
+            config: cfg,
+            blitter,
+        });
         Ok(v)
     }
 
@@ -161,9 +166,9 @@ impl VelloDevice {
     pub fn resize(&mut self, w: u32, h: u32) {
         (self.width, self.height) = (w.max(1), h.max(1));
         self.texture = target_texture(&self.device, self.width, self.height);
-        if let (Some(s), Some(cfg)) = (&self.surface, &mut self.config) {
-            (cfg.width, cfg.height) = (self.width, self.height);
-            s.configure(&self.device, cfg);
+        if let Some(st) = &mut self.surface {
+            (st.config.width, st.config.height) = (self.width, self.height);
+            st.surface.configure(&self.device, &st.config);
         }
     }
 
@@ -234,7 +239,7 @@ impl GpuDevice for VelloDevice {
         }
         let view = tex_view(&self.texture);
         let params = RenderParams {
-            base_color: paint(Color::from_hex(0x14141a)),
+            base_color: paint(DEFAULT_CLEAR),
             width: self.width,
             height: self.height,
             antialiasing_method: AaConfig::Area,
@@ -246,19 +251,19 @@ impl GpuDevice for VelloDevice {
             eprintln!("irui vello: render failed: {e:?}");
             return;
         }
-        if let (Some(surface), Some(blitter)) = (&self.surface, &self.blitter) {
+        if let Some(st) = &self.surface {
             present_surface(
-                surface,
+                &st.surface,
                 &self.device,
                 &self.queue,
-                self.config.as_ref(),
+                Some(&st.config),
                 |dst| {
                     let mut enc =
                         self.device
                             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                 label: Some("irui-vello-blit"),
                             });
-                    blitter.copy(&self.device, &mut enc, &view, dst);
+                    st.blitter.copy(&self.device, &mut enc, &view, dst);
                     self.queue.submit(Some(enc.finish()));
                 },
             );

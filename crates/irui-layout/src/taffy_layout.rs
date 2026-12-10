@@ -6,43 +6,6 @@ use irui_core::tree::{children, measure_ex, LayoutCache, Node, WidgetRegistry};
 
 fn to_taffy_style(style: &Style) -> taffy::Style {
     use taffy::prelude::*;
-    let mut ts = taffy::Style {
-        display: if style.grid_cols.is_some() {
-            Display::Grid
-        } else {
-            Display::Flex
-        },
-        ..Default::default()
-    };
-    if let Some(cols) = style.grid_cols {
-        ts.grid_template_columns = vec![
-            GridTemplateComponent::Single(TrackSizingFunction {
-                min: MinTrackSizingFunction::AUTO,
-                max: MaxTrackSizingFunction::fr(1.0)
-            });
-            cols.max(1)
-        ];
-    }
-    ts.flex_direction = match style.direction {
-        Direction::Row => FlexDirection::Row,
-        Direction::Column => FlexDirection::Column,
-    };
-    ts.align_items = match style.align {
-        Align::Start => AlignItems::FLEX_START,
-        Align::Center => AlignItems::CENTER,
-        Align::End => AlignItems::FLEX_END,
-        Align::Stretch => AlignItems::STRETCH,
-    };
-    ts.justify_content = match style.justify {
-        Justify::Start => JustifyContent::FLEX_START,
-        Justify::Center => JustifyContent::CENTER,
-        Justify::End => JustifyContent::FLEX_END,
-        Justify::SpaceBetween => JustifyContent::SPACE_BETWEEN,
-    };
-    ts.gap = Size {
-        width: length(style.gap),
-        height: length(style.gap),
-    };
     fn edges<T: FromLength>(e: Edges) -> taffy::Rect<T> {
         taffy::Rect {
             left: length(e.left),
@@ -51,16 +14,50 @@ fn to_taffy_style(style: &Style) -> taffy::Style {
             bottom: length(e.bottom),
         }
     }
-    ts.padding = edges(style.padding);
-    ts.margin = edges(style.margin);
-    ts.flex_grow = style.grow;
-    if let Some(w) = style.width {
-        ts.size.width = Dimension::length(w);
+    taffy::Style {
+        display: if style.grid_cols.is_some() {
+            Display::Grid
+        } else {
+            Display::Flex
+        },
+        grid_template_columns: style.grid_cols.map_or_else(Vec::new, |cols| {
+            vec![
+                GridTemplateComponent::Single(TrackSizingFunction {
+                    min: MinTrackSizingFunction::AUTO,
+                    max: MaxTrackSizingFunction::fr(1.0),
+                });
+                cols.max(1)
+            ]
+        }),
+        flex_direction: match style.direction {
+            Direction::Row => FlexDirection::Row,
+            Direction::Column => FlexDirection::Column,
+        },
+        align_items: match style.align {
+            Align::Start => AlignItems::FLEX_START,
+            Align::Center => AlignItems::CENTER,
+            Align::End => AlignItems::FLEX_END,
+            Align::Stretch => AlignItems::STRETCH,
+        },
+        justify_content: match style.justify {
+            Justify::Start => JustifyContent::FLEX_START,
+            Justify::Center => JustifyContent::CENTER,
+            Justify::End => JustifyContent::FLEX_END,
+            Justify::SpaceBetween => JustifyContent::SPACE_BETWEEN,
+        },
+        gap: Size {
+            width: length(style.gap),
+            height: length(style.gap),
+        },
+        padding: edges(style.padding),
+        margin: edges(style.margin),
+        flex_grow: style.grow,
+        size: Size {
+            width: style.width.map_or(Dimension::AUTO, Dimension::length),
+            height: style.height.map_or(Dimension::AUTO, Dimension::length),
+        },
+        ..Default::default()
     }
-    if let Some(h) = style.height {
-        ts.size.height = Dimension::length(h);
-    }
-    ts
 }
 
 /// Whole-tree arrangement via taffy (feature `taffy-layout`): builds a
@@ -80,8 +77,7 @@ pub fn arrange_taffy(
 ) {
     use taffy::TaffyTree;
     fn build(
-        tree: &mut TaffyTree<()>,
-        map: &mut Vec<(taffy::NodeId, NodeId, usize)>,
+        tree: &mut TaffyTree<usize>,
         arena: &Arena<Node>,
         idx: usize,
         root: (usize, Size),
@@ -97,62 +93,64 @@ pub fn arrange_taffy(
             };
         }
         let kids = children(arena, idx);
-        let tid = if kids.is_empty() {
-            tree.new_leaf(style).expect("taffy leaf")
+        if kids.is_empty() {
+            tree.new_leaf_with_context(style, idx).expect("taffy leaf")
         } else {
             let ctids: Vec<_> = kids
                 .iter()
-                .map(|&c| build(tree, map, arena, c, root, order))
+                .map(|&c| build(tree, arena, c, root, order))
                 .collect();
-            tree.new_with_children(style, &ctids)
-                .expect("taffy container")
-        };
-        map.push((tid, node.id, idx));
-        tid
+            let tid = tree
+                .new_with_children(style, &ctids)
+                .expect("taffy container");
+            tree.set_node_context(tid, Some(idx))
+                .expect("taffy context");
+            tid
+        }
     }
     fn walk(
-        tree: &TaffyTree<()>,
-        map: &FastMap<taffy::NodeId, NodeId>,
+        tree: &TaffyTree<usize>,
+        arena: &Arena<Node>,
         tid: taffy::NodeId,
         parent: Point,
         rects: &mut FastMap<NodeId, Rect>,
     ) {
         let l = tree.layout(tid).expect("taffy layout");
         let abs = Point::new(parent.x + l.location.x, parent.y + l.location.y);
-        if let Some(&id) = map.get(&tid) {
-            rects.insert(id, Rect::new(abs.x, abs.y, l.size.width, l.size.height));
+        if let Some(&ai) = tree.get_node_context(tid) {
+            rects.insert(
+                arena.get(ai).id,
+                Rect::new(abs.x, abs.y, l.size.width, l.size.height),
+            );
         }
         for c in tree.children(tid).unwrap_or_default() {
-            walk(tree, map, c, abs, rects);
+            walk(tree, arena, c, abs, rects);
         }
     }
 
-    let (mut tree, mut entries) = (TaffyTree::<()>::new(), Vec::new());
+    let mut tree = TaffyTree::<usize>::new();
     tree.disable_rounding();
     let root_tid = build(
         &mut tree,
-        &mut entries,
         arena,
         idx,
         (idx, Size::new(rect.w, rect.h)),
         order,
     );
-    let map: FastMap<_, _> = entries.iter().map(|&(t, id, _)| (t, id)).collect();
-    let arena_idx: FastMap<_, _> = entries.iter().map(|&(t, _, ai)| (t, ai)).collect();
     let _ = tree.compute_layout_with_measure(
         root_tid,
         taffy::Size {
             width: taffy::AvailableSpace::Definite(rect.w),
             height: taffy::AvailableSpace::Definite(rect.h),
         },
-        |input, tid, _, _| {
+        |input, _, ctx, _| {
             let (known, avail) = (input.known_dimensions, input.available_space);
             let dim = |a, k: Option<f32>, fb| match a {
                 taffy::AvailableSpace::Definite(v) => v,
                 _ => k.unwrap_or(fb),
             };
-            let size = match arena_idx.get(&tid) {
-                Some(&ai) => {
+            let size = match ctx {
+                Some(&mut ai) => {
                     let s = measure_ex(
                         arena,
                         interner,
@@ -180,5 +178,5 @@ pub fn arrange_taffy(
             out
         },
     );
-    walk(&tree, &map, root_tid, Point::new(rect.x, rect.y), rects);
+    walk(&tree, arena, root_tid, Point::new(rect.x, rect.y), rects);
 }

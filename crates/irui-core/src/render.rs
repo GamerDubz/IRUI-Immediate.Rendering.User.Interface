@@ -68,28 +68,56 @@ pub fn image_tint(path: &str) -> Color {
     )
 }
 
+/// Default dark canvas background shared across backends (`#14141a`).
+pub const DEFAULT_CLEAR: Color = Color::rgb(20, 20, 26);
+
+/// The four 1 px edge strips forming the outline of `r`.
+pub fn border_rects(r: Rect) -> [Rect; 4] {
+    [
+        Rect::new(r.x, r.y, r.w, 1.0),
+        Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0),
+        Rect::new(r.x, r.y, 1.0, r.h),
+        Rect::new(r.right() - 1.0, r.y, 1.0, r.h),
+    ]
+}
+
+fn for_each_char_cell(
+    rows: &[u8; 7],
+    x: f32,
+    y: f32,
+    adv: f32,
+    rh: f32,
+    mut f: impl FnMut(f32, f32, f32, f32),
+) {
+    let cw = adv / 5.0;
+    for (row, &bits) in rows.iter().enumerate() {
+        if bits == 0 {
+            continue;
+        }
+        for col in 0..5 {
+            if bits & (1u8 << (4 - col)) != 0 {
+                f(
+                    x + col as f32 * cw,
+                    y + row as f32 * rh,
+                    cw * 0.85,
+                    rh * 0.85,
+                );
+            }
+        }
+    }
+}
+
+fn bitmap_text_bottom(y: f32, lh: f32, rh: f32) -> f32 {
+    ((y + 6.0 * rh) + rh * 0.85).max((y + rh) + (lh - 2.0 * rh))
+}
+
 /// Iterate every lit 5x7 bitmap cell `(x, y, w, h)` for a `TextItem`.
 pub fn for_each_glyph_cell(t: &TextItem, inr: &Interner, mut f: impl FnMut(f32, f32, f32, f32)) {
     let (rh, mut x) = (t.size * 1.25 / 7.0, t.origin.x);
     for ch in visual_order(inr.resolve(t.text)).chars() {
         let adv = char_advance(ch, t.size);
         if let Some(rows) = glyph_rows(ch) {
-            let cw = adv / 5.0;
-            for (row, &bits) in rows.iter().enumerate() {
-                if bits == 0 {
-                    continue;
-                }
-                for col in 0..5 {
-                    if bits & (1u8 << (4 - col)) != 0 {
-                        f(
-                            x + col as f32 * cw,
-                            t.origin.y + row as f32 * rh,
-                            cw * 0.85,
-                            rh * 0.85,
-                        );
-                    }
-                }
-            }
+            for_each_char_cell(rows, x, t.origin.y, adv, rh, &mut f);
         }
         x += adv;
     }
@@ -115,9 +143,8 @@ struct InkMetrics {
 impl InkMetrics {
     fn y_span(self, t: &TextItem) -> Option<(f32, f32)> {
         let (y, line) = (t.origin.y, t.size * 1.25);
-        let row = line / 7.0;
         let mut top = y;
-        let mut bot = ((y + 6.0 * row) + row * 0.85).max((y + row) + (line - 2.0 * row));
+        let mut bot = bitmap_text_bottom(y, line, line / 7.0);
         if let Some((lo, hi, last)) = self.rows {
             let base = y + t.size * 0.9;
             top = top.min(base - hi as f32);
@@ -285,35 +312,40 @@ pub fn cull_to_viewport(items: &mut Vec<DisplayItem>, vp: Rect) -> usize {
     before - items.len()
 }
 
+fn transform_item(it: &DisplayItem, scale: f32, dx: f32, dy: f32) -> DisplayItem {
+    let tr = |r: &Rect| Rect::new(r.x * scale + dx, r.y * scale + dy, r.w * scale, r.h * scale);
+    match it {
+        DisplayItem::Rect {
+            rect,
+            color,
+            radius,
+            border,
+        } => DisplayItem::Rect {
+            rect: tr(rect),
+            color: *color,
+            radius: radius * scale,
+            border: *border,
+        },
+        DisplayItem::Text(t) => DisplayItem::Text(TextItem {
+            origin: Point::new(t.origin.x * scale + dx, t.origin.y * scale + dy),
+            size: t.size * scale,
+            ..*t
+        }),
+        DisplayItem::Image { rect, path, radius } => DisplayItem::Image {
+            rect: tr(rect),
+            path: *path,
+            radius: radius * scale,
+        },
+    }
+}
+
 /// Shift every item by `(dx, dy)` (rects and text origins). The XR
 /// evaluation's per-eye scene copies are built with this; painter's
 /// order is preserved.
 pub fn translate_items(items: &[DisplayItem], dx: f32, dy: f32) -> Vec<DisplayItem> {
-    let mv = |r: &Rect| Rect::new(r.x + dx, r.y + dy, r.w, r.h);
     items
         .iter()
-        .map(|it| match it {
-            DisplayItem::Rect {
-                rect,
-                color,
-                radius,
-                border,
-            } => DisplayItem::Rect {
-                rect: mv(rect),
-                color: *color,
-                radius: *radius,
-                border: *border,
-            },
-            DisplayItem::Text(t) => DisplayItem::Text(TextItem {
-                origin: Point::new(t.origin.x + dx, t.origin.y + dy),
-                ..*t
-            }),
-            DisplayItem::Image { rect, path, radius } => DisplayItem::Image {
-                rect: mv(rect),
-                path: *path,
-                radius: *radius,
-            },
-        })
+        .map(|it| transform_item(it, 1.0, dx, dy))
         .collect()
 }
 
@@ -324,31 +356,8 @@ pub fn translate_items(items: &[DisplayItem], dx: f32, dy: f32) -> Vec<DisplayIt
 /// physical resolution on HiDPI displays, so text is rasterized at its real
 /// pixel size instead of being stretched.
 pub fn scale_items_into(items: &[DisplayItem], scale: f32, out: &mut Vec<DisplayItem>) {
-    let sr = |r: &Rect| Rect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
     out.clear();
-    out.extend(items.iter().map(|it| match it {
-        DisplayItem::Rect {
-            rect,
-            color,
-            radius,
-            border,
-        } => DisplayItem::Rect {
-            rect: sr(rect),
-            color: *color,
-            radius: radius * scale,
-            border: *border,
-        },
-        DisplayItem::Text(t) => DisplayItem::Text(TextItem {
-            origin: Point::new(t.origin.x * scale, t.origin.y * scale),
-            size: t.size * scale,
-            ..*t
-        }),
-        DisplayItem::Image { rect, path, radius } => DisplayItem::Image {
-            rect: sr(rect),
-            path: *path,
-            radius: radius * scale,
-        },
-    }));
+    out.extend(items.iter().map(|it| transform_item(it, scale, 0.0, 0.0)));
 }
 
 /// Anything that can turn the batched scene into pixels: wgpu/metal/gl backend
@@ -388,17 +397,23 @@ pub struct CpuRenderer<B = Vec<u32>> {
     /// Scene items painted since creation.
     pub items_painted: u64,
 }
-impl CpuRenderer {
-    /// An owned framebuffer of `w` × `h` filled with `clear`.
-    pub fn new(w: u32, h: u32, clear: Color) -> Self {
+impl<B> CpuRenderer<B> {
+    fn with_fb(w: u32, h: u32, clear: Color, fb: B) -> Self {
         Self {
-            fb: vec![clear.to_argb(); (w * h) as usize],
+            fb,
             w,
             h,
             clear,
             pixels_written: 0,
             items_painted: 0,
         }
+    }
+}
+
+impl CpuRenderer {
+    /// An owned framebuffer of `w` × `h` filled with `clear`.
+    pub fn new(w: u32, h: u32, clear: Color) -> Self {
+        Self::with_fb(w, h, clear, vec![clear.to_argb(); (w * h) as usize])
     }
     /// Render a fresh frame into a reusable, tightly packed ARGB strip.
     ///
@@ -454,14 +469,7 @@ impl CpuRenderer {
             if clear.a != 255 {
                 px.fill(clear.to_argb());
             }
-            let mut strip = CpuRenderer {
-                fb: px,
-                w,
-                h,
-                clear,
-                pixels_written: 0,
-                items_painted: 0,
-            };
+            let mut strip = CpuRenderer::with_fb(w, h, clear, px);
             let clip = Rect::new(ax as f32, first as f32, (ax1 - ax) as f32, rows as f32);
             strip.render_rects_at::<true>(items, inr, &[clip], None, None, first);
             emit(first, strip.fb);
@@ -487,14 +495,7 @@ impl<'a> CpuRenderer<&'a mut [u32]> {
         if w > i32::MAX as u32 || h > i32::MAX as u32 || fb.len() != w.checked_mul(h)? as usize {
             return None;
         }
-        Some(Self {
-            fb,
-            w,
-            h,
-            clear,
-            pixels_written: 0,
-            items_painted: 0,
-        })
+        Some(Self::with_fb(w, h, clear, fb))
     }
 }
 
@@ -763,8 +764,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
     ) {
         let (lh, rh) = (t.size * 1.25, t.size * 1.25 / 7.0);
         if sys.is_none() && lh.is_finite() && lh > 0.0 && t.origin.y.is_finite() {
-            let bot =
-                ((t.origin.y + 6.0 * rh) + rh * 0.85).max((t.origin.y + rh) + (lh - 2.0 * rh));
+            let bot = bitmap_text_bottom(t.origin.y, lh, rh);
             if t.origin.y >= clip.bottom() || bot <= clip.y {
                 return;
             }
@@ -824,23 +824,16 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                 }
             }
             if let Some(rows) = glyph_rows(ch) {
-                let cw = adv / 5.0;
-                for (row, &bits) in rows.iter().enumerate() {
-                    if bits == 0 {
-                        continue;
-                    }
-                    for col in 0..5 {
-                        if bits & (1u8 << (4 - col)) != 0 {
-                            let r = Rect::new(
-                                x + col as f32 * cw,
-                                t.origin.y + row as f32 * rh,
-                                cw * 0.85,
-                                rh * 0.85,
-                            );
-                            self.fill_at::<STRIP>(r, t.color, 0.0, None, clip, first);
-                        }
-                    }
-                }
+                for_each_char_cell(rows, x, t.origin.y, adv, rh, |cx, cy, cw, ch| {
+                    self.fill_at::<STRIP>(
+                        Rect::new(cx, cy, cw, ch),
+                        t.color,
+                        0.0,
+                        None,
+                        clip,
+                        first,
+                    );
+                });
             } else if ch != ' ' {
                 let r = Rect::new(x, t.origin.y + rh, adv * 0.8, lh - 2.0 * rh);
                 self.fill_at::<STRIP>(r, t.color, 0.0, Some(t.color), clip, first);

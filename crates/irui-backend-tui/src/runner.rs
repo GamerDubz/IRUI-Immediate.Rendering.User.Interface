@@ -85,13 +85,8 @@ impl PointerState {
         };
         if let Event::Mouse(m) = event {
             self.position = frame.mouse;
-            match m.kind {
-                MouseEventKind::Down(MouseButton::Left)
-                | MouseEventKind::Drag(MouseButton::Left) => {
-                    self.is_down = true;
-                }
-                MouseEventKind::Up(MouseButton::Left) => self.is_down = false,
-                _ => {}
+            if !matches!(m.kind, MouseEventKind::Moved) {
+                self.is_down = frame.mouse_down;
             }
         }
         (frame.mouse, frame.mouse_down) = (self.position, self.is_down);

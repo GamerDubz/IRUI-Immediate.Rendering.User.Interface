@@ -96,6 +96,10 @@ pub fn language(tag: &str) -> String {
         .to_ascii_lowercase()
 }
 
+fn is_script(p: &str) -> bool {
+    p.len() == 4 && p.chars().all(|c| c.is_ascii_alphabetic())
+}
+
 /// Normalise a locale tag: `en_US.UTF-8` -> `en-US`. Language lower-case,
 /// region upper-case, script title-case; encoding and modifiers dropped.
 pub fn normalize_tag(tag: &str) -> String {
@@ -107,7 +111,7 @@ pub fn normalize_tag(tag: &str) -> String {
         }
         if i == 0 {
             out.push_str(&part.to_ascii_lowercase());
-        } else if part.len() == 4 && part.chars().all(|c| c.is_ascii_alphabetic()) {
+        } else if is_script(part) {
             let mut cs = part.chars();
             if let Some(f) = cs.next() {
                 out.push(f.to_ascii_uppercase());
@@ -143,16 +147,9 @@ pub fn fallback_chain(tag: &str) -> Vec<String> {
 /// Use it to mirror layouts (`Justify::End`, reversed rows).
 pub fn is_rtl(tag: &str) -> bool {
     let t = normalize_tag(tag);
-    if t.split('-')
-        .any(|p| matches!(p, "Arab" | "Hebr" | "Thaa" | "Syrc" | "Nkoo" | "Adlm"))
-    {
-        return true;
-    }
-    if t.split('-')
-        .any(|p| p.len() == 4 && p != "Arab" && p.chars().all(|c| c.is_ascii_alphabetic()))
-    {
-        // An explicit non-RTL script (sd-Deva, ku-Latn) wins over the language.
-        return false;
+    if let Some(script) = t.split('-').skip(1).find(|p| is_script(p)) {
+        // An explicit script (sd-Deva, ku-Latn, sr-Arab) wins over the language.
+        return matches!(script, "Arab" | "Hebr" | "Thaa" | "Syrc" | "Nkoo" | "Adlm");
     }
     matches!(
         language(&t).as_str(),
@@ -180,113 +177,74 @@ pub fn plural_category(tag: &str, n: f64) -> PluralCategory {
     // i: integer part; meaningful for integers and the `one` checks below.
     let i = if n < 1e15 { n as u64 } else { u64::MAX };
     let (i10, i100) = (i % 10, i % 100);
-    match language(tag).as_str() {
+    let lang = language(tag);
+    let slavic_few = (2..=4).contains(&i10) && !(12..=14).contains(&i100);
+    match lang.as_str() {
         "ja" | "zh" | "ko" | "vi" | "th" | "id" | "ms" | "lo" | "my" | "km" | "yue" => Other,
-        "fr" | "pt" => {
-            // pt here is Brazilian; European Portuguese (pt-PT) follows English.
-            if language(tag) == "pt" && normalize_tag(tag).ends_with("-PT") {
-                if int && i == 1 {
-                    One
-                } else {
-                    Other
-                }
-            } else if i <= 1 {
-                One
-            } else {
-                Other
-            }
-        }
-        "ru" | "uk" | "be" | "sr" | "hr" | "bs" => {
-            let east = !matches!(language(tag).as_str(), "sr" | "hr" | "bs");
-            if !int {
-                Other
-            } else if i10 == 1 && i100 != 11 {
-                One
-            } else if (2..=4).contains(&i10) && !(12..=14).contains(&i100) {
-                Few
-            } else if east {
-                Many
-            } else {
-                Other
-            }
-        }
-        "pl" => {
-            if !int {
-                Other
-            } else if i == 1 {
-                One
-            } else if (2..=4).contains(&i10) && !(12..=14).contains(&i100) {
-                Few
-            } else {
-                Many
-            }
-        }
-        "cs" | "sk" => {
-            if !int {
-                Many
-            } else if i == 1 {
-                One
-            } else if (2..=4).contains(&i) {
-                Few
-            } else {
-                Other
-            }
-        }
-        "ar" => {
-            if !int {
-                Other
-            } else if i == 0 {
-                Zero
-            } else if i == 1 {
-                One
-            } else if i == 2 {
-                Two
-            } else if (3..=10).contains(&i100) {
-                Few
-            } else if (11..=99).contains(&i100) {
-                Many
-            } else {
-                Other
-            }
-        }
-        "he" | "iw" => {
-            if (int && i == 1) || (i == 0 && !int) {
-                One
-            } else if int && i == 2 {
-                Two
-            } else {
-                Other
-            }
-        }
-        "lt" => {
-            if !int {
-                Many
-            } else if i10 == 1 && !(11..=19).contains(&i100) {
-                One
-            } else if (2..=9).contains(&i10) && !(11..=19).contains(&i100) {
-                Few
-            } else {
-                Other
-            }
-        }
-        "lv" => {
-            if int && (i10 == 0 || (11..=19).contains(&i100)) {
-                Zero
-            } else if int && i10 == 1 && i100 != 11 {
-                One
-            } else {
-                Other
-            }
-        }
-        "ro" => {
+        // pt here is Brazilian; European Portuguese (pt-PT) follows English.
+        "pt" if normalize_tag(tag).ends_with("-PT") => {
             if int && i == 1 {
                 One
-            } else if !int || i == 0 || (2..=19).contains(&i100) {
-                Few
             } else {
                 Other
             }
         }
+        "fr" | "pt" => {
+            if i <= 1 {
+                One
+            } else {
+                Other
+            }
+        }
+        "ru" | "uk" | "be" | "sr" | "hr" | "bs" => match int {
+            false => Other,
+            true if i10 == 1 && i100 != 11 => One,
+            true if slavic_few => Few,
+            true if !matches!(lang.as_str(), "sr" | "hr" | "bs") => Many,
+            true => Other,
+        },
+        "pl" => match int {
+            false => Other,
+            true if i == 1 => One,
+            true if slavic_few => Few,
+            true => Many,
+        },
+        "cs" | "sk" => match (int, i) {
+            (false, _) => Many,
+            (true, 1) => One,
+            (true, 2..=4) => Few,
+            _ => Other,
+        },
+        "ar" => match (int, i, i100) {
+            (false, _, _) => Other,
+            (true, 0, _) => Zero,
+            (true, 1, _) => One,
+            (true, 2, _) => Two,
+            (true, _, 3..=10) => Few,
+            (true, _, 11..=99) => Many,
+            _ => Other,
+        },
+        "he" | "iw" => match (int, i) {
+            (true, 1) | (false, 0) => One,
+            (true, 2) => Two,
+            _ => Other,
+        },
+        "lt" => match int {
+            false => Many,
+            true if i10 == 1 && !(11..=19).contains(&i100) => One,
+            true if (2..=9).contains(&i10) && !(11..=19).contains(&i100) => Few,
+            true => Other,
+        },
+        "lv" => match int {
+            true if i10 == 0 || (11..=19).contains(&i100) => Zero,
+            true if i10 == 1 && i100 != 11 => One,
+            _ => Other,
+        },
+        "ro" => match (int, i, i100) {
+            (true, 1, _) => One,
+            (false, _, _) | (true, 0, _) | (true, _, 2..=19) => Few,
+            _ => Other,
+        },
         "ga" => match (int, i) {
             (true, 1) => One,
             (true, 2) => Two,
@@ -302,13 +260,8 @@ pub fn plural_category(tag: &str, n: f64) -> PluralCategory {
             (true, 6) => Many,
             _ => Other,
         },
-        _ => {
-            if int && i == 1 {
-                One
-            } else {
-                Other
-            }
-        }
+        _ if int && i == 1 => One,
+        _ => Other,
     }
 }
 
@@ -417,10 +370,13 @@ impl Catalog {
                 cat.insert_plural(key, pc, &value).map_err(err)?;
             } else {
                 valid_key(lhs).map_err(err)?;
-                if cat.messages.contains_key(lhs) {
+                if cat
+                    .messages
+                    .insert(lhs.to_owned(), Message::Simple(value))
+                    .is_some()
+                {
                     return Err(err("duplicate key"));
                 }
-                cat.messages.insert(lhs.to_owned(), Message::Simple(value));
             }
         }
         for (k, m) in &cat.messages {
@@ -516,57 +472,59 @@ fn unescape(s: &str) -> String {
     out
 }
 
-fn check_placeholders(s: &str) -> Result<(), String> {
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
+enum TemplatePart<'a> {
+    Char(char),
+    Placeholder(&'a str),
+}
+
+fn scan_template(
+    s: &str,
+    mut f: impl FnMut(TemplatePart<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut it = s.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
         match c {
-            '{' if it.peek() == Some(&'{') => {
+            '{' if it.peek().is_some_and(|&(_, n)| n == '{') => {
                 it.next();
+                f(TemplatePart::Char('{'))?;
             }
-            '}' if it.peek() == Some(&'}') => {
+            '}' if it.peek().is_some_and(|&(_, n)| n == '}') => {
                 it.next();
+                f(TemplatePart::Char('}'))?;
             }
             '{' => {
-                let mut name = String::new();
-                loop {
+                let start = i + 1;
+                let end = loop {
                     match it.next() {
-                        Some('}') => break,
-                        Some(ch) => name.push(ch),
+                        Some((j, '}')) => break j,
+                        Some(_) => {}
                         None => return Err("unclosed `{`".to_string()),
                     }
-                }
-                if valid_key(name.trim()).is_err() {
-                    return Err(format!("bad placeholder `{{{name}}}`"));
-                }
+                };
+                f(TemplatePart::Placeholder(&s[start..end]))?;
             }
             '}' => return Err("stray `}` (write `}}` for a literal brace)".to_string()),
-            _ => {}
+            _ => f(TemplatePart::Char(c))?,
         }
     }
     Ok(())
 }
 
+fn check_placeholders(s: &str) -> Result<(), String> {
+    scan_template(s, |part| match part {
+        TemplatePart::Placeholder(name) if valid_key(name.trim()).is_err() => {
+            Err(format!("bad placeholder `{{{name}}}`"))
+        }
+        _ => Ok(()),
+    })
+}
+
 fn format_into(out: &mut String, pattern: &str, args: &[(&str, Arg)]) {
-    let mut it = pattern.chars().peekable();
-    while let Some(c) = it.next() {
-        match c {
-            '{' if it.peek() == Some(&'{') => {
-                it.next();
-                out.push('{');
-            }
-            '}' if it.peek() == Some(&'}') => {
-                it.next();
-                out.push('}');
-            }
-            '{' => {
-                let mut name = String::new();
-                for ch in it.by_ref() {
-                    if ch == '}' {
-                        break;
-                    }
-                    name.push(ch);
-                }
-                let name = name.trim();
+    let _ = scan_template(pattern, |part| {
+        match part {
+            TemplatePart::Char(c) => out.push(c),
+            TemplatePart::Placeholder(raw) => {
+                let name = raw.trim();
                 match args.iter().find(|(k, _)| *k == name) {
                     Some((_, v)) => {
                         use core::fmt::Write;
@@ -579,9 +537,9 @@ fn format_into(out: &mut String, pattern: &str, args: &[(&str, Arg)]) {
                     }
                 }
             }
-            _ => out.push(c),
         }
-    }
+        Ok(())
+    });
 }
 
 /// Looks messages up across catalogs for the current locale.
@@ -659,12 +617,14 @@ impl Localizer {
         self.catalogs.iter().map(|c| c.locale.as_str())
     }
 
+    fn catalog(&self, locale: &str) -> Option<&Catalog> {
+        self.catalogs.iter().find(|c| c.locale == locale)
+    }
+
     fn lookup(&self, key: &str) -> Option<(&str, &Message)> {
         self.chain.iter().find_map(|t| {
-            self.catalogs
-                .iter()
-                .find(|c| &c.locale == t)
-                .and_then(|c| c.messages.get(key).map(|m| (c.locale.as_str(), m)))
+            let c = self.catalog(t)?;
+            c.messages.get(key).map(|m| (c.locale.as_str(), m))
         })
     }
 
@@ -726,17 +686,15 @@ impl Localizer {
     /// Keys present in the fallback locale's catalog but absent from
     /// `locale`'s chain: what a translator still has to do.
     pub fn untranslated(&self, locale: &str) -> Vec<String> {
-        let Some(base) = self.catalogs.iter().find(|c| c.locale == self.fallback) else {
+        let Some(base) = self.catalog(&self.fallback) else {
             return Vec::new();
         };
         let chain = fallback_chain(locale);
         base.keys()
             .filter(|k| {
-                !chain.iter().any(|t| {
-                    self.catalogs
-                        .iter()
-                        .any(|c| &c.locale == t && c.contains(k))
-                })
+                !chain
+                    .iter()
+                    .any(|t| self.catalog(t).is_some_and(|c| c.contains(k)))
             })
             .map(str::to_owned)
             .collect()

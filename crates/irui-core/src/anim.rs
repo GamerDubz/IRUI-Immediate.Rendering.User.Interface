@@ -116,10 +116,7 @@ impl Easing {
             Self::EaseIn => t * t,
             Self::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
             Self::EaseInOut if t < 0.5 => 2.0 * t * t,
-            Self::EaseInOut => {
-                let d = -2.0 * t + 2.0;
-                1.0 - d * d / 2.0
-            }
+            Self::EaseInOut => 1.0 - 2.0 * (1.0 - t) * (1.0 - t),
             Self::Smoothstep => t * t * (3.0 - 2.0 * t),
         }
     }

@@ -18,7 +18,7 @@ renderer = ["dep:wgpu", "dep:pollster"]
 # Real window + GPU backend (winit runner + wgpu renderer).
 window = ["renderer", "dep:winit", "irui-frontends/winit-input"]
 # GPU vello backend (scene encoding -> wgpu surfaces/textures).
-vello = ["dep:vello", "dep:kurbo", "dep:wgpu30", "renderer"]
+vello = ["dep:vello", "dep:wgpu30", "renderer"]
 # AccessKit tree conversion (forwarded; runner matches on its types).
 accesskit = ["dep:accesskit", "irui-frontends/accesskit"]
 # Live platform accessibility via accesskit_winit (winit adapter).
@@ -29,7 +29,7 @@ ui-events-winit = ["dep:ui-events-winit", "ui-events", "window"]
 # Ctrl+V paste in the winit runner via arboard.
 clipboard = ["dep:arboard"]
 # cosmic-text text system in the runner (pure forwarding feature).
-shaped-text = ["irui-layout/shaped-text"]
+shaped-text = ["dep:irui-layout", "irui-layout/shaped-text"]
 # Atlas packing evaluation: etagere skyline allocator comparison.
 etagere = ["dep:etagere"]
 # Glyphon text-renderer evaluation: measured comparison test only.
@@ -38,7 +38,7 @@ glyphon-eval = ["dep:glyphon", "dep:wgpu30"]
 [dependencies]
 irui-core = { path = "../irui-core", version = "0.2.0" }
 irui-frontends = { path = "../irui-frontends", version = "0.2.0" }
-irui-layout = { path = "../irui-layout", version = "0.2.0" }
+irui-layout = { path = "../irui-layout", version = "0.2.0", optional = true }
 wgpu = { version = "31", optional = true }
 wgpu30 = { package = "wgpu", version = "30", optional = true }
 winit = { version = "0.30", optional = true }
@@ -46,7 +46,6 @@ pollster = { version = "1.0", optional = true }
 etagere = { version = "0.3", optional = true }
 glyphon = { version = "0.12", optional = true }
 vello = { version = "0.12", optional = true }
-kurbo = { version = "0.13", optional = true }
 accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true }
 ui-events-winit = { version = "0.3", optional = true }

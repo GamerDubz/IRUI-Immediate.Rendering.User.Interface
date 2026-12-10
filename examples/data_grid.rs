@@ -114,14 +114,17 @@ impl Grid {
     }
 }
 
-enum Demo {}
-impl Program for Demo {
-    type Model = Grid;
-    type Msg = ();
-    fn update(_: &mut Grid, _: ()) -> Task<Self::Msg> {
-        Task::none()
-    }
-    fn view(m: &mut Grid, ui: &mut Ui<'_, ()>) {
+type Demo = Immediate<Grid>;
+impl ImmediateApp for Grid {
+    fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+        let btn = |ui: &mut Ui<'_, NoMsg>, label: &str, enabled: bool| {
+            ui.add(Button::new(label).enabled(enabled).focusable(true))
+                .clicked()
+        };
+        let cell_btn = |ui: &mut Ui<'_, NoMsg>, label: &str, style: Style| {
+            ui.add(Button::new(label).focusable(true).style(style))
+                .clicked()
+        };
         let page = ROW_H * VISIBLE as f32;
         let cell = Style::default().height(ROW_H).padding_all(4.0);
         ui.root_style(
@@ -133,62 +136,27 @@ impl Program for Demo {
         ui.label("Inventory | 100,000 synthetic records");
         ui.label("Headers sort. Shift+click or Shift+Enter adds a sort. Wheel scrolls.");
         ui.row(Style::default().gap(8.0), |ui| {
-            if ui
-                .add(
-                    Button::new("Previous page")
-                        .enabled(m.first() > 0)
-                        .focusable(true),
-                )
-                .clicked()
-            {
-                m.scroll_by(-page);
+            if btn(ui, "Previous page", self.first() > 0) {
+                self.scroll_by(-page);
             }
-            if ui
-                .add(
-                    Button::new("Next page")
-                        .enabled(m.first() < ROWS - VISIBLE)
-                        .focusable(true),
-                )
-                .clicked()
-            {
-                m.scroll_by(page);
+            if btn(ui, "Next page", self.first() < ROWS - VISIBLE) {
+                self.scroll_by(page);
             }
-            if ui
-                .add(
-                    Button::new("Copy row as TSV")
-                        .enabled(m.clipboard.is_some())
-                        .focusable(true),
-                )
-                .clicked()
-            {
-                m.copy();
+            if btn(ui, "Copy row as TSV", self.clipboard.is_some()) {
+                self.copy();
             }
-            ui.label(if m.clipboard.is_some() {
-                m.copy_status
+            ui.label(if self.clipboard.is_some() {
+                self.copy_status
             } else {
                 "Clipboard unavailable"
             });
         });
-        for (col, val) in ["ID", "Stock"].into_iter().zip(&mut m.widths) {
+        for (col, val) in ["ID", "Stock"].into_iter().zip(&mut self.widths) {
             ui.row(Style::default().gap(8.0), |ui| {
-                if ui
-                    .add(
-                        Button::new(format!("Decrease {col} width"))
-                            .enabled(*val > 0.0)
-                            .focusable(true),
-                    )
-                    .clicked()
-                {
+                if btn(ui, &format!("Decrease {col} width"), *val > 0.0) {
                     *val = (*val - 0.1).max(0.0);
                 }
-                if ui
-                    .add(
-                        Button::new(format!("Increase {col} width"))
-                            .enabled(*val < 1.0)
-                            .focusable(true),
-                    )
-                    .clicked()
-                {
+                if btn(ui, &format!("Increase {col} width"), *val < 1.0) {
                     *val = (*val + 0.1).min(1.0);
                 }
                 *val = ui
@@ -196,54 +164,45 @@ impl Program for Demo {
                     .1;
             });
         }
-        let widths = m.column_widths();
+        let widths = self.column_widths();
         ui.row(Style::default(), |ui| {
             for (c, title) in COLUMNS.into_iter().enumerate() {
-                let lbl = if let Some((i, &(_, desc))) =
-                    m.sort.iter().enumerate().find(|&(_, &(col, _))| col == c)
+                let lbl = if let Some((i, &(_, desc))) = self
+                    .sort
+                    .iter()
+                    .enumerate()
+                    .find(|&(_, &(col, _))| col == c)
                 {
                     format!("{title} [{} {}]", i + 1, if desc { "desc" } else { "asc" })
                 } else {
                     title.into()
                 };
-                if ui
-                    .add(
-                        Button::new(&lbl)
-                            .enabled(true)
-                            .focusable(true)
-                            .style(cell.clone().width(widths[c])),
-                    )
-                    .clicked()
-                {
-                    m.sort_by(c, ui.input().mods.shift);
+                if cell_btn(ui, &lbl, cell.clone().width(widths[c])) {
+                    self.sort_by(c, ui.input().mods.shift);
                 }
             }
         });
         ui.column(Style::default().height(page), |ui| {
-            m.scroll_by(ui.scroll_y());
-            let start = m.first();
+            self.scroll_by(ui.scroll_y());
+            let start = self.first();
             for i in start..start + VISIBLE {
-                let id = m.order[i];
+                let id = self.order[i];
                 ui.key(id as u64);
                 ui.row(Style::default().height(ROW_H), |ui| {
                     for (c, val) in cells(id).into_iter().enumerate() {
-                        let bg = if m.selected == (id, c) {
+                        let bg = if self.selected == (id, c) {
                             0x25806d
                         } else if i % 2 == 0 {
                             0x273348
                         } else {
                             0x303e55
                         };
-                        if ui
-                            .add(
-                                Button::new(&val)
-                                    .enabled(true)
-                                    .focusable(true)
-                                    .style(cell.clone().width(widths[c]).bg(Color::from_hex(bg))),
-                            )
-                            .clicked()
-                        {
-                            (m.selected, m.copy_status) = ((id, c), "");
+                        if cell_btn(
+                            ui,
+                            &val,
+                            cell.clone().width(widths[c]).bg(Color::from_hex(bg)),
+                        ) {
+                            (self.selected, self.copy_status) = ((id, c), "");
                         }
                     }
                 });
@@ -251,10 +210,10 @@ impl Program for Demo {
         });
         ui.label_fmt(format_args!(
             "Rows {}-{} | Selected record {} ({})",
-            m.first() + 1,
-            m.first() + VISIBLE,
-            m.selected.0,
-            COLUMNS[m.selected.1]
+            self.first() + 1,
+            self.first() + VISIBLE,
+            self.selected.0,
+            COLUMNS[self.selected.1]
         ));
     }
 }

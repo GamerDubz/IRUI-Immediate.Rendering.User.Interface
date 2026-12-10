@@ -22,7 +22,7 @@ use wgpu::{
 #[path = "glyph_atlas.rs"]
 mod glyph_atlas;
 
-#[cfg_attr(not(feature = "shaped-text"), allow(dead_code))]
+#[cfg(feature = "shaped-text")]
 #[path = "glyph_atlas_shelf.rs"]
 mod shelf;
 
@@ -66,7 +66,9 @@ const QUAD_CORNERS: [[f32; 2]; 6] = [
     [0.0, 1.0],
 ];
 const ATLAS_W: u32 = 512;
-const ATLAS_H: u32 = shelf::BITMAP_ATLAS_H;
+const ATLAS_H: u32 = 7;
+#[cfg(feature = "shaped-text")]
+const _: () = assert!(ATLAS_H == shelf::BITMAP_ATLAS_H);
 
 /// Coverage and layout metrics of a packed glyph.
 #[derive(Debug, Clone, Copy)]
@@ -105,15 +107,6 @@ fn c4_lin(c: Color, lin: bool) -> [f32; 4] {
         }
     };
     [f(c.r), f(c.g), f(c.b), c.a as f32 / 255.0]
-}
-
-pub(crate) fn border_rects(r: Rect) -> [Rect; 4] {
-    [
-        Rect::new(r.x, r.y, r.w, 1.0),
-        Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0),
-        Rect::new(r.x, r.y, 1.0, r.h),
-        Rect::new(r.right() - 1.0, r.y, 1.0, r.h),
-    ]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -317,20 +310,20 @@ fn build_instances(
     }
 }
 
-fn is_srgb(f: TextureFormat) -> bool {
-    use TextureFormat as F;
-    matches!(
-        f,
-        F::Rgba8UnormSrgb
-            | F::Bgra8UnormSrgb
-            | F::Bc1RgbaUnormSrgb
-            | F::Bc2RgbaUnormSrgb
-            | F::Bc3RgbaUnormSrgb
-            | F::Bc7RgbaUnormSrgb
-            | F::Etc2Rgb8UnormSrgb
-            | F::Etc2Rgba8UnormSrgb
-            | F::Etc2Rgb8A1UnormSrgb
-    )
+fn size_bytes(s: Size) -> [u8; 8] {
+    let ([w0, w1, w2, w3], [h0, h1, h2, h3]) = (s.w.to_le_bytes(), s.h.to_le_bytes());
+    [w0, w1, w2, w3, h0, h1, h2, h3]
+}
+
+struct SurfaceTarget {
+    surface: Surface<'static>,
+    config: SurfaceConfiguration,
+}
+
+struct TimestampProfiler {
+    query_set: wgpu::QuerySet,
+    query_buf: Buffer,
+    read_buf: Buffer,
 }
 
 fn vattr(offset: u64, shader_location: u32, format: wgpu::VertexFormat) -> wgpu::VertexAttribute {
@@ -361,19 +354,14 @@ pub struct WgpuRenderer {
     vbuf_cap: u64,
     instances: Vec<InstanceData>,
     instance_bytes: Vec<u8>,
-    viewport: Size,
-    surface: Option<Surface<'static>>,
-    config: Option<SurfaceConfiguration>,
+    surface: Option<SurfaceTarget>,
     offscreen: Option<Texture>,
     /// Name of the GPU adapter in use.
     pub adapter_name: String,
     linearize: bool,
     /// Frames submitted so far.
     pub frames_presented: u64,
-    query_set: Option<wgpu::QuerySet>,
-    query_buf: Option<Buffer>,
-    query_read_buf: Option<Buffer>,
-    profiling: bool,
+    profiler: Option<TimestampProfiler>,
     last_gpu_us: Option<f64>,
     bind_layout: BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -442,11 +430,7 @@ impl WgpuRenderer {
             8,
             BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         );
-        queue.write_buffer(
-            &uniform,
-            0,
-            &[viewport.w.to_le_bytes(), viewport.h.to_le_bytes()].concat(),
-        );
+        queue.write_buffer(&uniform, 0, &size_bytes(viewport));
         let quad_buf = buf(
             &device,
             "irui-quad",
@@ -550,17 +534,12 @@ impl WgpuRenderer {
             vbuf_cap: 0,
             instances: Vec::new(),
             instance_bytes: Vec::new(),
-            viewport,
             surface: None,
-            config: None,
             offscreen: None,
             adapter_name,
-            linearize: is_srgb(format),
+            linearize: format.has_srgb_suffix(),
             frames_presented: 0,
-            query_set: None,
-            query_buf: None,
-            query_read_buf: None,
-            profiling: false,
+            profiler: None,
             last_gpu_us: None,
             bind_layout,
             sampler,
@@ -590,7 +569,6 @@ impl WgpuRenderer {
             &atlas.texture,
             &sampler,
         );
-        self.atlas_size = shelf::ATLAS_SIZE;
         self.shaped = None;
         self.dynamic = Some(atlas);
     }
@@ -676,7 +654,10 @@ impl WgpuRenderer {
                 .or_else(|| fs.first().copied())
         })?;
         let mut r = Self::finish(dev, q, cfg.format, Size::new(w as f32, h as f32), name);
-        (r.surface, r.config) = (Some(surface), Some(cfg));
+        r.surface = Some(SurfaceTarget {
+            surface,
+            config: cfg,
+        });
         Ok(r)
     }
 
@@ -695,15 +676,10 @@ impl WgpuRenderer {
 
     /// Sets the logical viewport size, reconfiguring the surface if there is one.
     pub fn resize(&mut self, size: Size) {
-        self.viewport = size;
-        self.queue.write_buffer(
-            &self.uniform,
-            0,
-            &[size.w.to_le_bytes(), size.h.to_le_bytes()].concat(),
-        );
-        if let (Some(s), Some(cfg)) = (&self.surface, &mut self.config) {
-            (cfg.width, cfg.height) = (size.w.max(1.0) as u32, size.h.max(1.0) as u32);
-            s.configure(&self.device, cfg);
+        self.queue.write_buffer(&self.uniform, 0, &size_bytes(size));
+        if let Some(st) = &mut self.surface {
+            (st.config.width, st.config.height) = (size.w.max(1.0) as u32, size.h.max(1.0) as u32);
+            st.surface.configure(&self.device, &st.config);
         }
     }
 
@@ -758,13 +734,12 @@ impl WgpuRenderer {
             self.queue
                 .write_buffer(self.vbuf.as_ref().unwrap(), 0, &self.instance_bytes);
         }
-        let [r, g, b, _] = c4_lin(Color::rgb(20, 20, 26), self.linearize);
+        let [r, g, b, _] = c4_lin(DEFAULT_CLEAR, self.linearize);
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("irui-enc"),
             });
-        let prof = self.profiling && self.query_set.is_some() && self.query_buf.is_some();
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("irui-pass"),
@@ -783,11 +758,14 @@ impl WgpuRenderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: prof.then(|| wgpu::RenderPassTimestampWrites {
-                    query_set: self.query_set.as_ref().unwrap(),
-                    beginning_of_pass_write_index: Some(0),
-                    end_of_pass_write_index: Some(1),
-                }),
+                timestamp_writes: self
+                    .profiler
+                    .as_ref()
+                    .map(|p| wgpu::RenderPassTimestampWrites {
+                        query_set: &p.query_set,
+                        beginning_of_pass_write_index: Some(0),
+                        end_of_pass_write_index: Some(1),
+                    }),
                 multiview_mask: None,
                 occlusion_query_set: None,
             });
@@ -799,17 +777,12 @@ impl WgpuRenderer {
                 pass.draw(0..6, 0..self.instances.len() as u32);
             }
         }
-        if prof {
-            enc.resolve_query_set(
-                self.query_set.as_ref().unwrap(),
-                0..2,
-                self.query_buf.as_ref().unwrap(),
-                0,
-            );
+        if let Some(p) = &self.profiler {
+            enc.resolve_query_set(&p.query_set, 0..2, &p.query_buf, 0);
         }
         self.queue.submit(Some(enc.finish()));
         self.frames_presented += 1;
-        if prof {
+        if self.profiler.is_some() {
             self.read_timestamps();
         }
     }
@@ -825,42 +798,39 @@ impl WgpuRenderer {
         {
             return false;
         }
-        if self.query_set.is_none() {
-            self.query_set = Some(self.device.create_query_set(&wgpu::QuerySetDescriptor {
+        self.profiler.get_or_insert_with(|| TimestampProfiler {
+            query_set: self.device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("irui-ts"),
                 ty: wgpu::QueryType::Timestamp,
                 count: 2,
-            }));
-            self.query_buf = Some(buf(
+            }),
+            query_buf: buf(
                 &self.device,
                 "irui-ts-resolve",
                 16,
                 BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC,
-            ));
-            self.query_read_buf = Some(buf(
+            ),
+            read_buf: buf(
                 &self.device,
                 "irui-ts-readback",
                 16,
                 BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-            ));
-        }
-        self.profiling = true;
+            ),
+        });
         true
     }
 
     fn read_timestamps(&mut self) {
-        let (Some(src), Some(rb)) = (&self.query_buf, &self.query_read_buf) else {
-            return;
-        };
+        let Some(p) = &self.profiler else { return };
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("irui-ts-copy"),
             });
-        enc.copy_buffer_to_buffer(src, 0, rb, 0, 16);
+        enc.copy_buffer_to_buffer(&p.query_buf, 0, &p.read_buf, 0, 16);
         self.queue.submit(Some(enc.finish()));
         let period = self.queue.get_timestamp_period() as f64;
-        if let Ok(Some(us)) = map_read(&self.device, rb, 5, |m| {
+        if let Ok(Some(us)) = map_read(&self.device, &p.read_buf, 5, |m| {
             (m.len() >= 16).then(|| {
                 let t0 = u64::from_le_bytes(m[0..8].try_into().unwrap());
                 let t1 = u64::from_le_bytes(m[8..16].try_into().unwrap());
@@ -897,18 +867,17 @@ impl GpuDevice for WgpuRenderer {
             self.draw_into(&view, items, inr);
             return;
         }
-        let Some(surface) = self.surface.take() else {
+        let Some(st) = self.surface.take() else {
             return;
         };
-        let cfg = self.config.clone();
         present_surface(
-            &surface,
+            &st.surface,
             &self.device.clone(),
             &self.queue.clone(),
-            cfg.as_ref(),
+            Some(&st.config),
             |v| self.draw_into(v, items, inr),
         );
-        self.surface = Some(surface);
+        self.surface = Some(st);
     }
 }
 

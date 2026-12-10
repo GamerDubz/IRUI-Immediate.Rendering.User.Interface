@@ -156,11 +156,15 @@ impl Toasts {
         self.push_for(ToastLevel::Error, text, None)
     }
 
+    fn retain_changed(&mut self, keep: impl FnMut(&Toast) -> bool) -> bool {
+        let n = self.items.len();
+        self.items.retain(keep);
+        self.items.len() != n
+    }
+
     /// Remove the toast `id`. Returns whether it was there.
     pub fn dismiss(&mut self, id: u64) -> bool {
-        let n = self.items.len();
-        self.items.retain(|t| t.id != id);
-        self.items.len() != n
+        self.retain_changed(|t| t.id != id)
     }
     /// Remove every toast.
     pub fn clear(&mut self) {
@@ -168,9 +172,7 @@ impl Toasts {
     }
     /// Drop toasts that expired by `now`. Returns whether any went.
     pub fn prune(&mut self, now: Instant) -> bool {
-        let n = self.items.len();
-        self.items.retain(|t| t.expires.is_none_or(|e| e > now));
-        self.items.len() != n
+        self.retain_changed(|t| t.expires.is_none_or(|e| e > now))
     }
     /// When the next toast expires.
     pub fn next_deadline(&self) -> Option<Instant> {
@@ -204,6 +206,10 @@ pub fn show_toasts_at<M>(ui: &mut Ui<'_, M>, toasts: &mut Toasts, now: Instant) 
         return;
     }
     let mut dismissed = None;
+    let close = Style::default()
+        .bg(Color::from_hex(0x3a3a46))
+        .padding(Edges::symmetric(6.0, 2.0))
+        .size(24.0, 24.0);
     ui.scope("irui-toasts", |ui| {
         ui.column(Style::default().gap(6.0).align(Align::End), |ui| {
             for t in &toasts.items {
@@ -219,11 +225,7 @@ pub fn show_toasts_at<M>(ui: &mut Ui<'_, M>, toasts: &mut Toasts, now: Instant) 
                     |ui| {
                         ui.spacer(Style::default().size(4.0, 16.0).bg(t.level.color()));
                         ui.label_styled(&t.text, Style::default().fg(Color::WHITE));
-                        let close = Style::default()
-                            .bg(Color::from_hex(0x3a3a46))
-                            .padding(Edges::symmetric(6.0, 2.0))
-                            .size(24.0, 24.0);
-                        if ui.add(Button::new("x").style(close)).clicked() {
+                        if ui.add(Button::new("x").style(close.clone())).clicked() {
                             dismissed = Some(t.id);
                         }
                     },

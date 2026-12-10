@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Byte index of the grapheme boundary strictly before `byte`
 /// (0 when `byte` is at or before the first boundary).
 pub fn prev_grapheme_boundary(text: &str, byte: usize) -> usize {
-    let byte = text.floor_char_boundary(byte.min(text.len()));
+    let byte = text.floor_char_boundary(byte);
     text.grapheme_indices(true)
         .map(|(i, _)| i)
         .take_while(|&i| i < byte)
@@ -22,7 +22,7 @@ pub fn prev_grapheme_boundary(text: &str, byte: usize) -> usize {
 /// Byte index of the grapheme boundary strictly after `byte`
 /// (`text.len()` when already at the last boundary).
 pub fn next_grapheme_boundary(text: &str, byte: usize) -> usize {
-    let byte = text.floor_char_boundary(byte.min(text.len()));
+    let byte = text.floor_char_boundary(byte);
     text.grapheme_indices(true)
         .map(|(i, _)| i)
         .find(|&i| i > byte)
@@ -55,40 +55,41 @@ pub trait GraphemeEdit {
     fn delete_grapheme(&mut self);
 }
 
-impl GraphemeEdit for TextEditor {
-    fn move_left_grapheme(&mut self) {
-        self.cursor = prev_grapheme_boundary(&self.text, self.cursor);
-    }
-    fn move_right_grapheme(&mut self) {
-        self.cursor = next_grapheme_boundary(&self.text, self.cursor);
-    }
-    fn backspace_grapheme(&mut self) {
-        let r = removal_range(&self.text, self.cursor, true);
-        self.cursor = r.start;
-        self.text.drain(r);
-    }
-    fn delete_grapheme(&mut self) {
-        let r = removal_range(&self.text, self.cursor, false);
-        self.cursor = r.start;
-        self.text.drain(r);
-    }
+macro_rules! impl_grapheme_edit {
+    ($ty:ty, $s:ident => $text:expr, ($r:ident) => $remove:expr) => {
+        impl GraphemeEdit for $ty {
+            fn move_left_grapheme(&mut self) {
+                let $s = &*self;
+                self.cursor = prev_grapheme_boundary(&$text, self.cursor);
+            }
+            fn move_right_grapheme(&mut self) {
+                let $s = &*self;
+                self.cursor = next_grapheme_boundary(&$text, self.cursor);
+            }
+            fn backspace_grapheme(&mut self) {
+                let $r = {
+                    let $s = &*self;
+                    removal_range(&$text, self.cursor, true)
+                };
+                let $s = self;
+                $remove;
+            }
+            fn delete_grapheme(&mut self) {
+                let $r = {
+                    let $s = &*self;
+                    removal_range(&$text, self.cursor, false)
+                };
+                let $s = self;
+                $remove;
+            }
+        }
+    };
 }
 
+impl_grapheme_edit!(TextEditor, e => e.text, (r) => { e.cursor = r.start; e.text.drain(r); });
+
 #[cfg(feature = "rope")]
-impl GraphemeEdit for crate::rope_editor::RopeEditor {
-    fn move_left_grapheme(&mut self) {
-        self.cursor = prev_grapheme_boundary(&self.text(), self.cursor);
-    }
-    fn move_right_grapheme(&mut self) {
-        self.cursor = next_grapheme_boundary(&self.text(), self.cursor);
-    }
-    fn backspace_grapheme(&mut self) {
-        self.remove_bytes(removal_range(&self.text(), self.cursor, true));
-    }
-    fn delete_grapheme(&mut self) {
-        self.remove_bytes(removal_range(&self.text(), self.cursor, false));
-    }
-}
+impl_grapheme_edit!(crate::rope_editor::RopeEditor, e => e.text(), (r) => e.remove_bytes(r));
 
 #[cfg(test)]
 mod tests {

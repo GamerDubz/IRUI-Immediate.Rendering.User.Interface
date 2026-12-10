@@ -67,6 +67,20 @@ pub(crate) fn request_device(
     .map_err(|error| GpuError::RequestDevice(Box::new(error)))
 }
 
+pub(crate) fn open_device(
+    adapter: &wgpu::Adapter,
+    label: &str,
+    ts: bool,
+) -> Result<(Device, Queue, String), GpuError> {
+    let feats = if ts {
+        adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+    } else {
+        wgpu::Features::empty()
+    };
+    let (dev, q) = request_device(adapter, label, feats)?;
+    Ok((dev, q, adapter.get_info().name))
+}
+
 pub(crate) fn request_offscreen(
     label: &str,
     ts: bool,
@@ -75,13 +89,7 @@ pub(crate) fn request_offscreen(
         offscreen_instance().request_adapter(&wgpu::RequestAdapterOptions::default()),
     )
     .map_err(|error| GpuError::RequestAdapter(Box::new(error)))?;
-    let feats = if ts {
-        adapter.features() & wgpu::Features::TIMESTAMP_QUERY
-    } else {
-        wgpu::Features::empty()
-    };
-    let (dev, q) = request_device(&adapter, label, feats)?;
-    Ok((dev, q, adapter.get_info().name))
+    open_device(&adapter, label, ts)
 }
 
 pub(crate) fn map_read<T>(

@@ -293,12 +293,15 @@ fn serve_connection(stream: TcpStream, tx: &Sender<Job>, wake: &(dyn Fn() + Send
     }
 }
 
-fn error_reply(id: &Value, msg: &str) -> Value {
-    let mut v = json!({"ok": false, "error": msg});
+fn attach_id(mut v: Value, id: &Value) -> Value {
     if !id.is_null() {
         v["id"] = id.clone();
     }
     v
+}
+
+fn error_reply(id: &Value, msg: &str) -> Value {
+    attach_id(json!({"ok": false, "error": msg}), id)
 }
 
 /// Answer one automation request against `app`. Hosts normally go through
@@ -310,33 +313,45 @@ pub fn handle_request<P: Program>(
     frame: &mut dyn FnMut(&mut App<P>, &FrameInput),
 ) -> Value {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
-    let mut reply = match req.as_object() {
-        Some(obj) => match run(app, obj, frame) {
-            Ok(mut v) => {
-                v["ok"] = Value::Bool(true);
-                v
-            }
-            Err(e) => return error_reply(&id, &e),
-        },
-        None => return error_reply(&id, "expected a JSON object"),
+    let reply = match req
+        .as_object()
+        .ok_or_else(|| "expected a JSON object".to_owned())
+        .and_then(|obj| run(app, obj, frame))
+    {
+        Ok(mut v) => {
+            v["ok"] = Value::Bool(true);
+            v
+        }
+        Err(e) => json!({"ok": false, "error": e}),
     };
-    if !id.is_null() {
-        reply["id"] = id;
-    }
-    reply
+    attach_id(reply, &id)
 }
 
 type Frame<'a, P> = &'a mut dyn FnMut(&mut App<P>, &FrameInput);
+
+fn str_arg<'a>(obj: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("expected a \"{key}\" string"))
+}
+
+fn send_frames<P: Program>(
+    app: &mut App<P>,
+    frame: Frame<'_, P>,
+    inputs: &[FrameInput],
+) -> Result<Value, String> {
+    for input in inputs {
+        frame(app, input);
+    }
+    Ok(json!({ "frames": inputs.len() }))
+}
 
 fn run<P: Program>(
     app: &mut App<P>,
     obj: &Map<String, Value>,
     frame: Frame<'_, P>,
 ) -> Result<Value, String> {
-    let cmd = obj
-        .get("cmd")
-        .and_then(Value::as_str)
-        .ok_or("expected a \"cmd\" string")?;
+    let cmd = str_arg(obj, "cmd")?;
     let idle = FrameInput::default();
     match cmd {
         "info" => Ok(json!({
@@ -359,53 +374,54 @@ fn run<P: Program>(
                 "wakePending": app.wake_deadline().is_some(),
             }))
         }
-        "click" => {
-            let frames = match target(app, obj)? {
-                Target::Node(n) if n.disabled => {
-                    return Err(format!("node {} ({:?}) is disabled", n.id, n.label))
-                }
-                Target::Node(n) if n.role == AccessRole::Button && !app.is_custom_widget(n.id) => {
-                    frame(
-                        app,
-                        &FrameInput {
+        "click" => match target(app, obj)? {
+            Target::Node(n) if n.disabled => {
+                Err(format!("node {} ({:?}) is disabled", n.id, n.label))
+            }
+            Target::Node(n) if n.role == AccessRole::Button && !app.is_custom_widget(n.id) => {
+                send_frames(
+                    app,
+                    frame,
+                    &[
+                        FrameInput {
                             access_click: Some(n.id),
                             ..Default::default()
                         },
-                    );
-                    1
-                }
-                t => {
-                    let p = t.point();
-                    let down = FrameInput {
-                        mouse: Some(p),
-                        click_edge: true,
-                        mouse_down: true,
-                        ..Default::default()
-                    };
-                    frame(app, &down);
-                    frame(
-                        app,
-                        &FrameInput {
+                        idle,
+                    ],
+                )
+            }
+            t => {
+                let p = t.point();
+                send_frames(
+                    app,
+                    frame,
+                    &[
+                        FrameInput {
+                            mouse: Some(p),
+                            click_edge: true,
+                            mouse_down: true,
+                            ..Default::default()
+                        },
+                        FrameInput {
                             mouse: Some(p),
                             ..Default::default()
                         },
-                    );
-                    2
-                }
-            };
-            frame(app, &idle);
-            Ok(json!({ "frames": frames + 1 }))
-        }
+                        idle,
+                    ],
+                )
+            }
+        },
         "hover" => {
             let p = target(app, obj)?.point();
-            frame(
+            send_frames(
                 app,
-                &FrameInput {
+                frame,
+                &[FrameInput {
                     mouse: Some(p),
                     ..Default::default()
-                },
-            );
-            Ok(json!({ "frames": 1 }))
+                }],
+            )
         }
         "scroll" => {
             let dy = obj
@@ -414,16 +430,18 @@ fn run<P: Program>(
                 .filter(|d| d.is_finite())
                 .ok_or("scroll needs a finite \"dy\" in pixels")?;
             let p = target(app, obj)?.point();
-            frame(
+            send_frames(
                 app,
-                &FrameInput {
-                    mouse: Some(p),
-                    scroll_y: dy as f32,
-                    ..Default::default()
-                },
-            );
-            frame(app, &idle);
-            Ok(json!({ "frames": 2 }))
+                frame,
+                &[
+                    FrameInput {
+                        mouse: Some(p),
+                        scroll_y: dy as f32,
+                        ..Default::default()
+                    },
+                    idle,
+                ],
+            )
         }
         "focus" => {
             let n = match target(app, obj)? {
@@ -433,34 +451,25 @@ fn run<P: Program>(
             };
             app.set_focus_by_id(Some(n.id));
             app.request_repaint(n.id);
-            frame(app, &idle);
-            Ok(json!({ "frames": 1 }))
+            send_frames(app, frame, &[idle])
         }
         "type" | "paste" => {
-            let text = obj
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or("expected a \"text\" string")?;
+            let text = str_arg(obj, "text")?.to_owned();
             let input = if cmd == "type" {
                 FrameInput {
-                    text: text.to_owned(),
+                    text,
                     ..Default::default()
                 }
             } else {
                 FrameInput {
-                    paste: Some(text.to_owned()),
+                    paste: Some(text),
                     ..Default::default()
                 }
             };
-            frame(app, &input);
-            frame(app, &idle);
-            Ok(json!({ "frames": 2 }))
+            send_frames(app, frame, &[input, idle])
         }
         "key" => {
-            let name = obj
-                .get("key")
-                .and_then(Value::as_str)
-                .ok_or("expected a \"key\" string")?;
+            let name = str_arg(obj, "key")?;
             let input = if name == "Backspace" {
                 FrameInput {
                     backspace: true,
@@ -472,9 +481,7 @@ fn run<P: Program>(
                     ..Default::default()
                 }
             };
-            frame(app, &input);
-            frame(app, &idle);
-            Ok(json!({ "frames": 2 }))
+            send_frames(app, frame, &[input, idle])
         }
         "screenshot" => {
             let (w, h, rgb) = screenshot(app);
@@ -491,13 +498,10 @@ enum Target {
 impl Target {
     fn point(&self) -> Point {
         match self {
-            Target::Node(n) => center(n.rect),
+            Target::Node(n) => crate::ui::rect_center(n.rect),
             Target::Point(p) => *p,
         }
     }
-}
-fn center(r: Rect) -> Point {
-    Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
 fn target<P: Program>(app: &App<P>, obj: &Map<String, Value>) -> Result<Target, String> {

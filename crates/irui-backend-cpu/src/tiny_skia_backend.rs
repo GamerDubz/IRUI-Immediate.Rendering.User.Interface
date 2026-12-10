@@ -46,12 +46,7 @@ impl TinySkiaDevice {
         self.pixmap
             .pixels()
             .iter()
-            .map(|p| {
-                ((p.alpha() as u32) << 24)
-                    | ((p.red() as u32) << 16)
-                    | ((p.green() as u32) << 8)
-                    | p.blue() as u32
-            })
+            .map(|p| Color::rgba(p.red(), p.green(), p.blue(), p.alpha()).to_argb())
             .collect()
     }
 
@@ -62,7 +57,7 @@ impl TinySkiaDevice {
             0.0,
             pm.width() as f32,
             pm.height() as f32,
-            Color::from_hex(0x14141a),
+            DEFAULT_CLEAR,
         );
         for item in items {
             match item {
@@ -98,14 +93,14 @@ impl TinySkiaDevice {
             scratch.pixels(),
             self.pixmap.pixels_mut(),
         );
-        for r in damage.iter().filter(|r| !r.is_empty()) {
-            let y0 = (r.y.max(0.0) as u32).min(self.height);
-            let y1 = (r.bottom().ceil() as u32).min(self.height);
-            let x0 = (r.x.max(0.0) as u32).min(self.width) as usize;
-            let x1 = (r.right().ceil() as u32).min(self.width) as usize;
-            for y in y0..y1 {
-                let s = y as usize * w + x0;
-                dst[s..y as usize * w + x1].copy_from_slice(&src[s..y as usize * w + x1]);
+        for (x, y, cw, ch) in damage
+            .iter()
+            .filter_map(|r| r.pixel_bounds(self.width, self.height))
+        {
+            let (x0, x1) = (x as usize, (x + cw) as usize);
+            for row in y..y + ch {
+                let s = row as usize * w + x0;
+                dst[s..row as usize * w + x1].copy_from_slice(&src[s..row as usize * w + x1]);
             }
         }
         self.frames += 1;

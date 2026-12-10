@@ -41,15 +41,10 @@ pub(crate) fn request_surface(
     .map_err(|error| GpuError::RequestAdapter(Box::new(error)))?;
     let caps = surface.get_capabilities(&adapter);
     let fmt = pick(&caps.formats).ok_or(GpuError::NoSurfaceFormat)?;
-    let feats = if ts {
-        adapter.features() & wgpu::Features::TIMESTAMP_QUERY
-    } else {
-        wgpu::Features::empty()
-    };
-    let (dev, q) = request_device(&adapter, label, feats)?;
+    let (dev, q, name) = open_device(&adapter, label, ts)?;
     let cfg = surface_config(&caps, fmt, width, height);
     surface.configure(&dev, &cfg);
-    Ok((dev, q, cfg, adapter.get_info().name))
+    Ok((dev, q, cfg, name))
 }
 
 pub(crate) fn present_surface(

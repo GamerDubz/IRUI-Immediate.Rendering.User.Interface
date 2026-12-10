@@ -111,16 +111,19 @@ impl CommandPalette {
     pub fn selected(&self) -> usize {
         self.selected
     }
+    fn visible_rows(&self) -> usize {
+        self.hits.len().min(self.max_rows)
+    }
     /// Move the highlight down, wrapping.
     pub fn select_next(&mut self) {
-        let n = self.hits.len().min(self.max_rows);
+        let n = self.visible_rows();
         if n > 0 {
             self.selected = (self.selected + 1) % n;
         }
     }
     /// Move the highlight up, wrapping.
     pub fn select_prev(&mut self) {
-        let n = self.hits.len().min(self.max_rows);
+        let n = self.visible_rows();
         if n > 0 {
             self.selected = (self.selected + n - 1) % n;
         }
@@ -204,16 +207,20 @@ impl CommandPalette {
                     .bg(Color::from_hex(0x14141a))
                     .padding(Edges::symmetric(8.0, 6.0))
                     .radius(4.0);
-                if self.query.is_empty() {
-                    ui.label_styled(&self.placeholder, field.fg(Color::from_hex(0x8a8a95)));
+                let (label, fg) = if self.query.is_empty() {
+                    (
+                        self.placeholder.as_str(),
+                        Color::from_hex(crate::ui::PLACEHOLDER_FG),
+                    )
                 } else {
-                    ui.label_styled(&self.query, field.fg(Color::WHITE));
-                }
+                    (self.query.as_str(), Color::WHITE)
+                };
+                ui.label_styled(label, field.fg(fg));
                 if self.hits.is_empty() {
                     ui.label_styled(
                         "No matching commands",
                         Style::default()
-                            .fg(Color::from_hex(0x8a8a95))
+                            .fg(Color::from_hex(crate::ui::PLACEHOLDER_FG))
                             .padding(Edges::symmetric(8.0, 4.0)),
                     );
                 }

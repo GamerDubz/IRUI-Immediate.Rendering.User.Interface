@@ -95,7 +95,7 @@ impl<'a> FixedSurface<'a> {
     }
     /// Paint the full scene.
     pub fn render(&mut self, items: &[DisplayItem], interner: &Interner) -> bool {
-        self.paint_strips(items, interner, |_| true)
+        self.paint_area(items, interner, (0, 0, self.w, self.h))
     }
     /// Paint the scene but copy only rows intersecting a damage span
     /// into the framebuffer. An empty damage list (or one whose rects
@@ -107,21 +107,21 @@ impl<'a> FixedSurface<'a> {
         interner: &Interner,
         damage: &[Rect],
     ) -> bool {
-        let h = self.h as f32;
-        self.paint_strips(items, interner, |row| {
-            damage.iter().filter(|r| !r.is_empty()).any(|r| {
-                let y0 = r.y.max(0.0) as u32;
-                let bottom = r.bottom().clamp(0.0, h);
-                let y1 = bottom as u32 + u32::from((bottom as u32 as f32) < bottom);
-                y0 <= row && row < y1
-            })
-        })
+        for r in damage {
+            let Some((_, y, _, ch)) = r.pixel_bounds(self.w, self.h) else {
+                continue;
+            };
+            if !self.paint_area(items, interner, (0, y, self.w, ch)) {
+                return false;
+            }
+        }
+        true
     }
-    fn paint_strips(
+    fn paint_area(
         &mut self,
         items: &[DisplayItem],
         interner: &Interner,
-        mut keep: impl FnMut(u32) -> bool,
+        area: (u32, u32, u32, u32),
     ) -> bool {
         let Self {
             fb,
@@ -131,15 +131,19 @@ impl<'a> FixedSurface<'a> {
             clear,
         } = self;
         let stride = *w as usize;
-        CpuRenderer::render_strips(*w, *h, *clear, items, interner, scratch, |first, strip| {
-            let start = first as usize * stride;
-            for (i, row_px) in strip.chunks(stride).enumerate() {
-                if keep(first + i as u32) {
-                    let at = start + i * stride;
-                    fb[at..at + row_px.len()].copy_from_slice(row_px);
-                }
-            }
-        })
+        CpuRenderer::render_strips_in(
+            *w,
+            *h,
+            area,
+            *clear,
+            items,
+            interner,
+            scratch,
+            |first, strip| {
+                let start = first as usize * stride;
+                fb[start..start + strip.len()].copy_from_slice(strip);
+            },
+        )
     }
 }
 

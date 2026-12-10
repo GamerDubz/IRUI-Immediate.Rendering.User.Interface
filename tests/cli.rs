@@ -5,10 +5,8 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
-    time::SystemTime,
 };
 
 fn irui() -> Command {
@@ -64,27 +62,8 @@ fn mcp(dir: Option<&Path>, lines: &[&str]) -> Vec<Value> {
         .collect()
 }
 
-struct TempDir(PathBuf);
-impl TempDir {
-    fn new() -> Self {
-        Self::new_at(SystemTime::now())
-    }
-    fn new_at(t: SystemTime) -> Self {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let ns = t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
-        let p = std::env::temp_dir().join(format!(
-            "irui-cli-{}-{ns}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn tempdir() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
 }
 
 const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#;
@@ -131,47 +110,49 @@ fn cli_metadata_render_and_errors() {
         )
     );
     assert!(s["stats"]["nodes"].as_u64().unwrap() > 0);
-    let t = SystemTime::now();
-    assert_ne!(TempDir::new_at(t).0, TempDir::new_at(t).0);
 
-    let dir = TempDir::new();
+    let dir = tempdir();
     let path = "--preview é.ppm";
     let r: Value =
-        serde_json::from_slice(&ok_out(Some(&dir.0), &["render", "--json", "--", path])).unwrap();
+        serde_json::from_slice(&ok_out(Some(dir.path()), &["render", "--json", "--", path]))
+            .unwrap();
     assert_eq!((&r["path"], &r["stats"]), (&json!(path), &s["stats"]));
-    let data = fs::read(dir.0.join(path)).unwrap();
+    let data = fs::read(dir.path().join(path)).unwrap();
     assert!(data.starts_with(PPM_HDR) && data.len() == PPM_HDR.len() + 400 * 300 * 3);
 
-    let dir = TempDir::new();
+    let dir = tempdir();
     for args in [
         &["version", "extra"][..],
         &["render", "unexpected.ppm", "extra"],
         &["render", "--unknown"],
         &["mcp", "extra"],
     ] {
-        let out = run_in(Some(&dir.0), args);
+        let out = run_in(Some(dir.path()), args);
         assert!(
             out.status.code() == Some(2) && out.stdout.is_empty() && !out.stderr.is_empty(),
             "{out:?}"
         );
     }
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
-    let out = run_in(Some(&dir.0), &["render", "--json", "missing/preview.ppm"]);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    let out = run_in(
+        Some(dir.path()),
+        &["render", "--json", "missing/preview.ppm"],
+    );
     assert!(
         out.status.code() == Some(1)
             && out.stdout.is_empty()
             && String::from_utf8_lossy(&out.stderr).contains("writing")
     );
-    assert!(String::from_utf8(ok_out(Some(&dir.0), &["inspect"]))
+    assert!(String::from_utf8(ok_out(Some(dir.path()), &["inspect"]))
         .unwrap()
         .contains("count: 0"));
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 
     #[cfg(unix)]
     {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         let out = irui()
-            .current_dir(&dir.0)
+            .current_dir(dir.path())
             .arg("render")
             .arg(OsStr::from_bytes(b"frame-\xff.ppm"))
             .output()
@@ -181,15 +162,15 @@ fn cli_metadata_render_and_errors() {
                 && out.stdout.is_empty()
                 && String::from_utf8_lossy(&out.stderr).contains("must be valid UTF-8")
         );
-        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }
 
 #[test]
 fn cli_replay_bounds_and_image_formats() {
-    let dir = TempDir::new();
-    let replay = |img: &str| ok_out(Some(&dir.0), &["replay", "trace.json", img]);
-    fs::write(dir.0.join("trace.json"), b"[]").unwrap();
+    let dir = tempdir();
+    let replay = |img: &str| ok_out(Some(dir.path()), &["replay", "trace.json", img]);
+    fs::write(dir.path().join("trace.json"), b"[]").unwrap();
     let base: Value = serde_json::from_slice(&replay("initial.ppm")).unwrap();
     let r = &base["nodes"][1]["rect"];
     let (x, y) = (
@@ -197,13 +178,13 @@ fn cli_replay_bounds_and_image_formats() {
         r[1].as_f64().unwrap() + r[3].as_f64().unwrap() / 2.0,
     );
     fs::write(
-        dir.0.join("trace.json"),
+        dir.path().join("trace.json"),
         json!([{"click": [x, y]}, {"key": "Tab"}, {"key": "Enter"}]).to_string(),
     )
     .unwrap();
 
-    let insp = ok_out(Some(&dir.0), &["inspect", "--trace", "trace.json"]);
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    let insp = ok_out(Some(dir.path()), &["inspect", "--trace", "trace.json"]);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     let out = replay("first.ppm");
     assert!(insp == out && out == replay("second.ppm"));
     let rep: Value = serde_json::from_slice(&out).unwrap();
@@ -240,16 +221,16 @@ fn cli_replay_bounds_and_image_formats() {
             &json!(true)
         )
     );
-    let px = fs::read(dir.0.join("first.ppm")).unwrap();
+    let px = fs::read(dir.path().join("first.ppm")).unwrap();
     assert!(
         px.starts_with(PPM_HDR)
             && px.len() == PPM_HDR.len() + 400 * 300 * 3
-            && px == fs::read(dir.0.join("second.ppm")).unwrap()
-            && px != fs::read(dir.0.join("initial.ppm")).unwrap()
+            && px == fs::read(dir.path().join("second.ppm")).unwrap()
+            && px != fs::read(dir.path().join("initial.ppm")).unwrap()
     );
 
-    let dir = TempDir::new();
-    let (trace, img) = (dir.0.join("trace.json"), dir.0.join("image.ppm"));
+    let dir = tempdir();
+    let (trace, img) = (dir.path().join("trace.json"), dir.path().join("image.ppm"));
     for (bad, msg) in [
         ("[".into(), "invalid replay trace"),
         (
@@ -271,7 +252,7 @@ fn cli_replay_bounds_and_image_formats() {
         (" ".repeat(64 * 1024 + 1), "64 KiB"),
     ] {
         fs::write(&trace, bad).unwrap();
-        let out = run_in(Some(&dir.0), &["replay", "trace.json", "image.ppm"]);
+        let out = run_in(Some(dir.path()), &["replay", "trace.json", "image.ppm"]);
         assert!(
             out.status.code() == Some(2)
                 && out.stdout.is_empty()
@@ -279,17 +260,17 @@ fn cli_replay_bounds_and_image_formats() {
                 && !img.exists(),
             "{out:?}"
         );
-        let i = run_in(Some(&dir.0), &["inspect", "--trace", "trace.json"]);
+        let i = run_in(Some(dir.path()), &["inspect", "--trace", "trace.json"]);
         assert_eq!(
             (i.status, i.stdout, i.stderr),
             (out.status, out.stdout, out.stderr)
         );
-        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
     fs::write(&trace, b"[]").unwrap();
     fs::write(&img, b"previous image").unwrap();
     for target in ["trace.json", "image.ppm"] {
-        let out = run_in(Some(&dir.0), &["replay", "trace.json", target]);
+        let out = run_in(Some(dir.path()), &["replay", "trace.json", target]);
         assert!(
             out.status.code() == Some(1)
                 && out.stdout.is_empty()
@@ -303,16 +284,16 @@ fn cli_replay_bounds_and_image_formats() {
 
     #[cfg(feature = "png-output")]
     {
-        let dir = TempDir::new();
+        let dir = tempdir();
         fs::write(
-            dir.0.join("trace.json"),
+            dir.path().join("trace.json"),
             r#"[{"key":"Tab"},{"key":"Enter"}]"#,
         )
         .unwrap();
         for args in [&["render", "--json"][..], &["replay", "trace.json"]] {
             let run = |n| {
                 irui()
-                    .current_dir(&dir.0)
+                    .current_dir(dir.path())
                     .args(args)
                     .arg(n)
                     .output()
@@ -324,9 +305,9 @@ fn cli_replay_bounds_and_image_formats() {
             if args[0] == "replay" {
                 assert_eq!(run("frame.PNG").status.code(), Some(1));
             }
-            let ppm = fs::read(dir.0.join("frame.ppm")).unwrap();
+            let ppm = fs::read(dir.path().join("frame.ppm")).unwrap();
             let mut dec = png::Decoder::new(std::io::BufReader::new(
-                fs::File::open(dir.0.join("frame.PNG")).unwrap(),
+                fs::File::open(dir.path().join("frame.PNG")).unwrap(),
             ))
             .read_info()
             .unwrap();
@@ -342,16 +323,16 @@ fn cli_replay_bounds_and_image_formats() {
                 )
             );
             for n in ["frame.ppm", "frame.PNG"] {
-                fs::remove_file(dir.0.join(n)).unwrap();
+                fs::remove_file(dir.path().join(n)).unwrap();
             }
         }
     }
     #[cfg(not(feature = "png-output"))]
     {
-        let dir = TempDir::new();
-        let file = dir.0.join("frame.png");
+        let dir = tempdir();
+        let file = dir.path().join("frame.png");
         fs::write(&file, b"existing file").unwrap();
-        let out = run_in(Some(&dir.0), &["render", "frame.png"]);
+        let out = run_in(Some(dir.path()), &["render", "frame.png"]);
         assert!(
             out.status.code() == Some(1)
                 && String::from_utf8_lossy(&out.stderr).contains("requires the png-output")
@@ -504,10 +485,10 @@ fn mcp_stdio_negotiation_errors_batches_and_replay() {
         )
     );
 
-    let dir = TempDir::new();
-    fs::write(dir.0.join("existing.ppm"), b"keep").unwrap();
+    let dir = tempdir();
+    fs::write(dir.path().join("existing.ppm"), b"keep").unwrap();
     let r = mcp(
-        Some(&dir.0),
+        Some(dir.path()),
         &[
             INIT,
             INITED,
@@ -517,8 +498,8 @@ fn mcp_stdio_negotiation_errors_batches_and_replay() {
     );
     assert!(
         r[1..].iter().all(|v| v["error"]["code"] == -32602)
-            && !dir.0.join("demo.ppm").exists()
-            && fs::read(dir.0.join("existing.ppm")).unwrap() == b"keep"
+            && !dir.path().join("demo.ppm").exists()
+            && fs::read(dir.path().join("existing.ppm")).unwrap() == b"keep"
     );
 
     let r = mcp(
@@ -607,7 +588,7 @@ fn mcp_stdio_negotiation_errors_batches_and_replay() {
         legacy[1]["result"]["content"] == r[1]["result"]["content"]
             && legacy[1]["result"].get("structuredContent").is_none()
     );
-    let p = dir.0.join("replay.json");
+    let p = dir.path().join("replay.json");
     fs::write(&p, trace.to_string()).unwrap();
     let out = irui()
         .args(["inspect", "--trace"])

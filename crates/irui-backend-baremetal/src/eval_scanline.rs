@@ -64,10 +64,8 @@ pub mod embedded_graphics_eval {
         ) -> Result<(), Infallible> {
             for Pixel(Point { x, y }, c) in pixels {
                 if x >= 0 && y >= 0 && (x as u32) < self.width && (y as u32) < self.height {
-                    self.fb[(y as u32 * self.width + x as u32) as usize] = 0xff00_0000
-                        | (u32::from(c.r()) << 16)
-                        | (u32::from(c.g()) << 8)
-                        | u32::from(c.b());
+                    self.fb[(y as u32 * self.width + x as u32) as usize] =
+                        irui_core::geom::Color::rgb(c.r(), c.g(), c.b()).to_argb();
                     self.writes += 1;
                 }
             }
@@ -133,9 +131,8 @@ pub mod fontdue_eval {
                         10 + m.ymin + (i / m.width) as i32,
                     );
                     if dx >= 0 && dy >= 0 && (dx as u32) < w && (dy as u32) < h {
-                        let fg = u32::from(c);
                         fb[(dy as u32 * w + dx as u32) as usize] =
-                            0xff00_0000 | (fg << 16) | (fg << 8) | fg;
+                            irui_core::geom::Color::rgb(c, c, c).to_argb();
                         writes += 1;
                     }
                 }

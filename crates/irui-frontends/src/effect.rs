@@ -81,11 +81,19 @@ use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-type LocalFuture<M> = Pin<Box<dyn Future<Output = Option<M>>>>;
+type LocalFuture<M> = Pin<Box<dyn Future<Output = M>>>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn is_aborted(h: &Option<AbortHandle>) -> bool {
+    h.as_ref().is_some_and(AbortHandle::is_aborted)
+}
 
 enum Op<M> {
     Msg(M),
@@ -178,7 +186,7 @@ impl<M: 'static> Task<M> {
         future: impl Future<Output = T> + 'static,
         f: impl FnOnce(T) -> M + 'static,
     ) -> Self {
-        Self::one(Op::Future(Box::pin(async move { Some(f(future.await)) })))
+        Self::one(Op::Future(Box::pin(async move { f(future.await) })))
     }
     /// Run `job` on a background thread and turn its result into a message.
     ///
@@ -206,7 +214,7 @@ impl<M: 'static> Task<M> {
                     let op = match op {
                         Op::Msg(m) => Op::Msg(f(m)),
                         Op::After(d, m) => Op::After(d, f(m)),
-                        Op::Future(fut) => Op::Future(Box::pin(async move { fut.await.map(&*f) })),
+                        Op::Future(fut) => Op::Future(Box::pin(async move { f(fut.await) })),
                     };
                     (op, h)
                 })
@@ -243,7 +251,7 @@ async fn blocking<T: Send + 'static>(
     impl<T> Future for Join<T> {
         type Output = std::thread::Result<T>;
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut s = lock(&self.0);
             match s.value.take() {
                 Some(v) => Poll::Ready(v),
                 None => {
@@ -261,7 +269,7 @@ async fn blocking<T: Send + 'static>(
     std::thread::spawn(move || {
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
         let waker = {
-            let mut s = theirs.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut s = lock(&theirs);
             s.value = Some(out);
             s.waker.take()
         };
@@ -371,15 +379,8 @@ struct Shared {
 
 impl Shared {
     fn wake(&self, id: usize) {
-        self.woken
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(id);
-        let host = self
-            .host
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        lock(&self.woken).push(id);
+        let host = lock(&self.host).clone();
         if let Some(h) = host {
             h();
         }
@@ -443,17 +444,13 @@ impl<M> Default for Runtime<M> {
 
 impl<M: Clone> Runtime<M> {
     pub(crate) fn set_waker(&self, f: HostWaker) {
-        *self
-            .shared
-            .host
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(f);
+        *lock(&self.shared.host) = Some(f);
     }
 
     pub(crate) fn spawn(&mut self, cmd: Task<M>) {
         let now = Instant::now();
         for (op, abort) in cmd.ops {
-            if abort.as_ref().is_some_and(AbortHandle::is_aborted) {
+            if is_aborted(&abort) {
                 continue;
             }
             match op {
@@ -475,11 +472,7 @@ impl<M: Clone> Runtime<M> {
                             self.tasks.len() - 1
                         }
                     };
-                    self.shared
-                        .woken
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(id);
+                    lock(&self.shared.woken).push(id);
                 }
             }
         }
@@ -512,7 +505,7 @@ impl<M: Clone> Runtime<M> {
     pub(crate) fn poll(&mut self, now: Instant) {
         let (mut due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timers)
             .into_iter()
-            .filter(|t| !t.abort.as_ref().is_some_and(AbortHandle::is_aborted))
+            .filter(|t| !is_aborted(&t.abort))
             .partition(|t| t.at <= now);
         self.timers = keep;
         due.sort_by_key(|t| t.at);
@@ -526,18 +519,12 @@ impl<M: Clone> Runtime<M> {
                 }
             }
         }
-        let woken = std::mem::take(
-            &mut *self
-                .shared
-                .woken
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let woken = std::mem::take(&mut *lock(&self.shared.woken));
         for id in woken {
             let Some(Some(task)) = self.tasks.get_mut(id) else {
                 continue;
             };
-            let done = if task.abort.as_ref().is_some_and(AbortHandle::is_aborted) {
+            let done = if is_aborted(&task.abort) {
                 true
             } else {
                 let waker = Waker::from(Arc::new(TaskWaker {
@@ -546,7 +533,7 @@ impl<M: Clone> Runtime<M> {
                 }));
                 match task.future.as_mut().poll(&mut Context::from_waker(&waker)) {
                     Poll::Ready(msg) => {
-                        self.queue.extend(msg);
+                        self.queue.push_back(msg);
                         true
                     }
                     Poll::Pending => false,
@@ -565,13 +552,7 @@ impl<M: Clone> Runtime<M> {
 
     /// True if messages are queued or a future was woken.
     pub(crate) fn has_ready(&self) -> bool {
-        !self.queue.is_empty()
-            || !self
-                .shared
-                .woken
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
+        !self.queue.is_empty() || !lock(&self.shared.woken).is_empty()
     }
 
     /// When the host must run the next frame for effects: now if work is
@@ -582,7 +563,7 @@ impl<M: Clone> Runtime<M> {
         }
         self.timers
             .iter()
-            .filter(|t| !t.abort.as_ref().is_some_and(AbortHandle::is_aborted))
+            .filter(|t| !is_aborted(&t.abort))
             .map(|t| t.at)
             .chain(self.subs.iter().map(|s| s.next))
             .min()
