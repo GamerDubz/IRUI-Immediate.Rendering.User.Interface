@@ -826,7 +826,6 @@ impl<'a, M> Ui<'a, M> {
                     disabled: false,
                     keyboard_button: false,
                     has_grow_child: false,
-                    has_non_monotonic: false,
                     style: self.label_style.clone(),
                     first_child: None,
                     last_child: None,
@@ -1192,16 +1191,7 @@ impl<'a, M> Ui<'a, M> {
         let e = &mut self.memo.entries[slot];
         let (c_idx, c_len) = (e.capture_idx, e.capture_len);
         let slice = &self.prev_arena_nodes[c_idx..c_idx + c_len];
-        e.nodes.clear();
-        e.nodes.reserve(c_len);
-        for n in slice {
-            let mut c = n.clone();
-            c.first_child = c.first_child.map(|i| i - c_idx);
-            c.last_child = c.last_child.map(|i| i - c_idx);
-            c.next_sibling = c.next_sibling.map(|i| i - c_idx);
-            e.nodes.push(c);
-        }
-        e.nodes[0].next_sibling = None;
+        copy_region_template(&mut e.nodes, slice, c_idx);
         e.root_hash = slice[0].hash;
         e.root_own_hash = slice[0].own_hash;
         e.subtree_size = slice[0].subtree_size;
@@ -1333,7 +1323,6 @@ impl<'a, M> Ui<'a, M> {
             disabled: r0.disabled,
             keyboard_button: r0.keyboard_button,
             has_grow_child: false,
-            has_non_monotonic: false,
             style: r0.style.clone(),
             first_child: None,
             last_child: None,
@@ -1575,7 +1564,6 @@ impl<'a, M> Ui<'a, M> {
             disabled: false,
             keyboard_button: false,
             has_grow_child: false,
-            has_non_monotonic: false,
             style,
             first_child: None,
             last_child: None,
@@ -3787,6 +3775,24 @@ impl<P: Program> TestHarness<P> {
     }
 }
 
+fn copy_region_template(template: &mut Vec<Node>, source: &[Node], start: usize) {
+    template.clear();
+    template.reserve(source.len());
+    for (offset, node) in source.iter().enumerate() {
+        let mut copy = node.clone();
+        copy.first_child = copy.first_child.map(|index| index - start);
+        copy.last_child = copy.last_child.map(|index| index - start);
+        // The root's sibling belongs to the surrounding tree. A floating
+        // sibling can have been allocated before the region itself.
+        copy.next_sibling = if offset == 0 {
+            None
+        } else {
+            copy.next_sibling.map(|index| index - start)
+        };
+        template.push(copy);
+    }
+}
+
 fn materialize_built_regions(d: &mut AppInner, has_rects: bool) {
     let nodes = d.arena.as_slice();
     for &(idx, slot) in &d.built_regions {
@@ -3796,16 +3802,7 @@ fn materialize_built_regions(d: &mut AppInner, has_rects: bool) {
             continue;
         }
         let slice = &nodes[idx..idx + len];
-        e.nodes.clear();
-        e.nodes.reserve(len);
-        for n in slice {
-            let mut c = n.clone();
-            c.first_child = c.first_child.map(|i| i - idx);
-            c.last_child = c.last_child.map(|i| i - idx);
-            c.next_sibling = c.next_sibling.map(|i| i - idx);
-            e.nodes.push(c);
-        }
-        e.nodes[0].next_sibling = None;
+        copy_region_template(&mut e.nodes, slice, idx);
         e.root_hash = slice[0].hash;
         e.root_own_hash = slice[0].own_hash;
         e.subtree_size = slice[0].subtree_size;

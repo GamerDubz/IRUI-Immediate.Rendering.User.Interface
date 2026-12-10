@@ -310,3 +310,20 @@ fn removing_a_cached_region_preserves_pointer_hits_and_remaining_rects() {
         .id;
     assert!(app.hit_test(center(kept)).contains(&kept_id));
 }
+
+view_app!(FloatingBeforeMemo, (), |_, ui| {
+    ui.floating(Point::new(110.0, 20.0), Style::default(), |ui| {
+        ui.label("floating");
+    });
+    ui.memo(1, 0, |ui| ui.label("cached in flow"));
+});
+
+#[test]
+fn a_memo_can_capture_after_an_earlier_floating_sibling() {
+    let mut app = App::<FloatingBeforeMemo>::new((), Size::new(250.0, 100.0));
+    app.frame(&idle());
+    app.frame(&idle());
+    assert_eq!(app.stats.memo_hits, 1);
+    assert!(app.find_rect("cached in flow").is_some());
+    assert!(app.find_rect("floating").is_some());
+}

@@ -162,8 +162,6 @@ pub struct Node {
     pub keyboard_button: bool,
     #[doc(hidden)]
     pub has_grow_child: bool,
-    #[doc(hidden)]
-    pub has_non_monotonic: bool,
     /// Layout and paint style.
     pub style: Style,
     /// Arena index of the first child.
@@ -203,7 +201,6 @@ impl Node {
             disabled: false,
             keyboard_button: false,
             has_grow_child: false,
-            has_non_monotonic: false,
             style: Style::default(),
             first_child: None,
             last_child: None,
@@ -243,13 +240,7 @@ pub struct AccessNode {
 /// Appends `child` to `parent`'s intrusive child list in `arena`.
 #[inline(always)]
 pub fn link_child(arena: &mut Arena<Node>, parent: usize, child: usize) {
-    let (grow, non_mono) = {
-        let ch = arena.get(child);
-        (
-            ch.style.grow > 0.0,
-            ch.style.margin.top < 0.0 || ch.style.margin.left < 0.0 || ch.motion_key != 0,
-        )
-    };
+    let grow = arena.get(child).style.grow > 0.0;
     let prev = arena.get(parent).last_child;
     if let Some(last) = prev {
         arena.get_mut(last).next_sibling = Some(child);
@@ -261,9 +252,6 @@ pub fn link_child(arena: &mut Arena<Node>, parent: usize, child: usize) {
     p.child_count += 1;
     if grow {
         p.has_grow_child = true;
-    }
-    if non_mono {
-        p.has_non_monotonic = true;
     }
 }
 
@@ -1500,32 +1488,13 @@ pub fn build_scene_flat<F>(
                 };
                 sc.emit_node(node, rect);
             }
-            let col_cull = idx != 0
-                && node.style.direction == Direction::Column
-                && node.style.grid_cols.is_none()
-                && !node.has_non_monotonic
-                && self.customs.is_none_or(|c| c.is_empty());
-            let col_max_y = if col_cull {
-                let m = if self.shaped { 64.0 } else { 0.0 };
-                let bot = if self.damage_bounds.is_empty() {
-                    self.viewport.bottom()
-                } else {
-                    self.viewport.bottom().max(self.damage_bounds.bottom())
-                };
-                bot + m
-            } else {
-                f32::INFINITY
-            };
             let mut cur = node.first_child;
             while let Some(c) = cur {
                 cur = self.arena.get(c).next_sibling;
-                let cr = self.rects[c];
-                if col_cull && cr.y >= col_max_y {
-                    break;
-                }
                 let cn = self.arena.get(c);
                 if cn.first_child.is_none() {
                     let cslot = self.lazy_slots.get(c).copied().unwrap_or(u32::MAX);
+                    let cr = self.rects[c];
                     if cslot != u32::MAX {
                         if self.lazy_visible(cr) {
                             (self.emit_lazy)(cslot, cr, self.interner, self.text, self.items);

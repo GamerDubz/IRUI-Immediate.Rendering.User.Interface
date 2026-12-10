@@ -295,8 +295,8 @@ fn build_instances(
                     continue;
                 }
                 let text_rgba = c4_lin(t.color, lin);
-                let inv_bw = 1.0 / bsize[0] as f32;
-                let uv_w = 5.0 * inv_bw;
+                let bitmap_width = bsize[0] as f32;
+                let uv_w = 5.0 / bitmap_width;
                 let uv_h = ATLAS_H as f32 / bsize[1] as f32;
                 let mut x = t.origin.x;
                 let raw = inr.resolve(t.text);
@@ -328,7 +328,7 @@ fn build_instances(
                     let adv = char_advance(ch, t.size);
                     if ch != ' ' {
                         if (' '..='~').contains(&ch) {
-                            let u0 = ((ch as u32) - 32) as f32 * uv_w;
+                            let u0 = ((ch as u32) - 32) as f32 * 5.0 / bitmap_width;
                             push_quad_rgba(
                                 insts,
                                 Rect::new(x, t.origin.y, adv * 0.85, lh),
@@ -1092,11 +1092,37 @@ mod tests {
         let exp = gpu.read_offscreen().unwrap().2;
         assert_ne!(exp, clear);
         gpu.draw(&[], &large, &inr);
-        assert_eq!((gpu.instances.len(), gpu.instance_bytes.len()), (10, 560));
-        let ptrs = (gpu.instances.as_ptr(), gpu.instance_bytes.as_ptr());
+        gpu.draw(&[], &large, &inr);
+        assert_eq!(
+            (gpu.instances.len(), gpu.prev_instance_bytes.len()),
+            (10, 560)
+        );
+
+        let original = gpu.read_offscreen().unwrap().2;
+        let changed = [mk(0.0, inr.get_or_intern("abcdZfghij"))];
+        gpu.draw(&[], &changed, &inr);
+        let incremental = gpu.read_offscreen().unwrap().2;
+        assert_ne!(incremental, original);
+        gpu.draw(&[], &changed, &inr);
+        assert_eq!(gpu.read_offscreen().unwrap().2, incremental);
+        gpu.prev_instance_bytes.clear();
+        gpu.draw(&[], &changed, &inr);
+        assert_eq!(gpu.read_offscreen().unwrap().2, incremental);
+
+        let staging_ptrs = |gpu: &WgpuRenderer| {
+            let mut ptrs = [
+                gpu.instance_bytes.as_ptr(),
+                gpu.prev_instance_bytes.as_ptr(),
+            ];
+            ptrs.sort_unstable();
+            ptrs
+        };
+        let instance_ptr = gpu.instances.as_ptr();
+        let upload_ptrs = staging_ptrs(&gpu);
         for items in [&[][..], &small, &[][..], &small] {
             gpu.draw(&[], items, &inr);
-            assert_eq!((gpu.instances.as_ptr(), gpu.instance_bytes.as_ptr()), ptrs);
+            assert_eq!(gpu.instances.as_ptr(), instance_ptr);
+            assert_eq!(staging_ptrs(&gpu), upload_ptrs);
             assert_eq!(
                 &gpu.read_offscreen().unwrap().2,
                 if items.is_empty() { &clear } else { &exp }
