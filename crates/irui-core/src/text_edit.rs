@@ -505,34 +505,61 @@ impl FieldGeom {
 }
 
 /// Char boundary of `line` whose prefix width is nearest `x` (binary search,
-/// so long lines cost O(log n) measurements).
+/// so long lines cost O(log n) measurements and zero heap allocations).
 pub fn nearest_boundary(line: &str, x: f32, measure: Measure<'_>) -> usize {
     if x <= 0.0 || line.is_empty() {
         return 0;
     }
-    let bounds: Vec<usize> = line
-        .char_indices()
-        .map(|(i, _)| i)
-        .chain([line.len()])
-        .collect();
-    let (mut lo, mut hi) = (0, bounds.len() - 1);
+    #[inline]
+    fn prev_char_boundary(s: &str, mut i: usize) -> usize {
+        if i == 0 {
+            return 0;
+        }
+        i -= 1;
+        while i > 0 && !s.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    }
+    #[inline]
+    fn next_char_boundary(s: &str, mut i: usize) -> usize {
+        if i >= s.len() {
+            return s.len();
+        }
+        i += 1;
+        while i < s.len() && !s.is_char_boundary(i) {
+            i += 1;
+        }
+        i
+    }
+    let len = line.len();
+    // Invariant: `lo` and `hi` are valid char boundaries with `measure(&line[..lo]).w <= x`
+    // (or `lo == 0`) and `hi >= lo`.
+    let (mut lo, mut hi) = (0usize, len);
     while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if measure(&line[..bounds[mid]]).w <= x {
+        let mid_raw = lo + (hi - lo).div_ceil(2);
+        let mut mid = mid_raw;
+        while mid > lo && !line.is_char_boundary(mid) {
+            mid -= 1;
+        }
+        if mid == lo {
+            mid = next_char_boundary(line, lo);
+        }
+        if measure(&line[..mid]).w <= x {
             lo = mid;
         } else {
-            hi = mid - 1;
+            hi = prev_char_boundary(line, mid);
         }
     }
-    let next = (lo + 1).min(bounds.len() - 1);
-    let (a, b) = (
-        measure(&line[..bounds[lo]]).w,
-        measure(&line[..bounds[next]]).w,
-    );
+    let next = next_char_boundary(line, lo);
+    if next == lo {
+        return lo;
+    }
+    let (a, b) = (measure(&line[..lo]).w, measure(&line[..next]).w);
     if b - x < x - a {
-        bounds[next]
+        next
     } else {
-        bounds[lo]
+        lo
     }
 }
 

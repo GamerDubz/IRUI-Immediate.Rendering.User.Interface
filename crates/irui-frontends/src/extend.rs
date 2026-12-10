@@ -42,10 +42,17 @@ pub fn to_accesskit_node(info: &irui_core::tree::AccessInfo) -> accesskit::Node 
 
 #[cfg(feature = "accesskit")]
 fn live_accesskit_node(n: &irui_core::tree::AccessNode) -> accesskit::Node {
-    let mut node = to_accesskit_node(&irui_core::tree::AccessInfo {
-        role: n.role,
-        label: n.label.clone(),
+    use irui_core::tree::AccessRole as R;
+    let mut node = accesskit::Node::default();
+    node.set_role(match n.role {
+        R::Button => accesskit::Role::Button,
+        R::Slider => accesskit::Role::Slider,
+        R::ProgressBar => accesskit::Role::ProgressIndicator,
+        R::TextInput => accesskit::Role::TextInput,
+        R::Text => accesskit::Role::Label,
+        R::Generic => accesskit::Role::GenericContainer,
     });
+    node.set_label(n.label.clone());
     node.set_bounds(accesskit::Rect {
         x0: n.rect.x as f64,
         y0: n.rect.y as f64,
@@ -73,8 +80,9 @@ fn live_accesskit_node(n: &irui_core::tree::AccessNode) -> accesskit::Node {
 pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> accesskit::TreeUpdate {
     let (nodes, root_id) = (app.accessibility_tree(), accesskit::NodeId(0));
     let mut pairs = Vec::with_capacity(nodes.len() + 1);
-    let mut kids: std::collections::HashMap<Option<u64>, Vec<accesskit::NodeId>> =
-        std::collections::HashMap::new();
+    pairs.push((root_id, accesskit::Node::default()));
+    let mut kids: irui_core::core::FastMap<Option<u64>, Vec<accesskit::NodeId>> =
+        irui_core::core::FastMap::default();
     let mut focus = root_id;
     for n in &nodes {
         let id = accesskit::NodeId(n.id);
@@ -84,7 +92,7 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
         pairs.push((id, live_accesskit_node(n)));
         kids.entry(n.parent).or_default().push(id);
     }
-    for (id, node) in &mut pairs {
+    for (id, node) in &mut pairs[1..] {
         if let Some(ch) = kids.remove(&Some(id.0)) {
             node.set_children(ch);
         }
@@ -106,7 +114,7 @@ pub fn build_accesskit_tree_update<P: Program>(app: &crate::ui::App<P>) -> acces
     if let Some(ch) = kids.remove(&None) {
         root.set_children(ch);
     }
-    pairs.insert(0, (root_id, root));
+    pairs[0] = (root_id, root);
     accesskit::TreeUpdate {
         nodes: pairs,
         focus,

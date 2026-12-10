@@ -1479,3 +1479,26 @@ fn a_later_column_child_can_paint_above_an_offscreen_sibling() {
     assert!(label_rect.y < 40.0 && label_rect.bottom() < 50.0);
     assert!(app.scene_texts().iter().any(|text| text == "updated"));
 }
+
+view_app!(PpmSnapshot, (), |_, ui| ui.label("capture"));
+
+#[test]
+fn ppm_snapshot_preserves_pixels_with_cpu_rendering_disabled() {
+    let mut app = App::<PpmSnapshot>::new((), Size::new(120.0, 60.0));
+    app.set_scale_factor(2.0);
+    app.frame(&FrameInput::default());
+    let dir = tempfile::tempdir().unwrap();
+    let expected = dir.path().join("reference.ppm");
+    let actual = dir.path().join("external.ppm");
+    app.write_ppm(expected.to_str().unwrap()).unwrap();
+
+    app.set_cpu_render(false);
+    app.frame(&FrameInput::default());
+    app.write_ppm(actual.to_str().unwrap()).unwrap();
+
+    assert!(app.renderer.fb.is_empty());
+    assert_eq!(
+        std::fs::read(actual).unwrap(),
+        std::fs::read(expected).unwrap()
+    );
+}

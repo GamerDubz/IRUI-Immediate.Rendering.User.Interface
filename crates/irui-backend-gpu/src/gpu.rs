@@ -675,6 +675,12 @@ impl WgpuRenderer {
         count
     }
 
+    /// Checks whether the offscreen adapter can open a device, without
+    /// creating a renderer, pipeline, or textures.
+    pub fn probe_offscreen_device() -> Result<(), GpuError> {
+        request_offscreen("irui-gpu-probe", true).map(|_| ())
+    }
+
     /// Offscreen renderer (no surface): draws into a texture you can read back.
     pub fn new_offscreen(w: u32, h: u32) -> Result<Self, GpuError> {
         let (dev, q, name) = request_offscreen("irui-gpu", true)?;
@@ -729,12 +735,15 @@ impl WgpuRenderer {
         self.last_gpu_us
     }
 
-    /// Sets the logical viewport size, reconfiguring the surface if there is one.
+    /// Sets the logical viewport size, reconfiguring the surface if its dimensions changed.
     pub fn resize(&mut self, size: Size) {
         self.queue.write_buffer(&self.uniform, 0, &size_bytes(size));
         if let Some(st) = &mut self.surface {
-            (st.config.width, st.config.height) = (size.w.max(1.0) as u32, size.h.max(1.0) as u32);
-            st.surface.configure(&self.device, &st.config);
+            let (w, h) = (size.w.max(1.0) as u32, size.h.max(1.0) as u32);
+            if (st.config.width, st.config.height) != (w, h) {
+                (st.config.width, st.config.height) = (w, h);
+                st.surface.configure(&self.device, &st.config);
+            }
         }
     }
 
@@ -791,6 +800,9 @@ impl WgpuRenderer {
             let vbuf = self.vbuf.as_ref().unwrap();
             if reallocated || self.prev_instance_bytes.len() != self.instance_bytes.len() {
                 self.queue.write_buffer(vbuf, 0, &self.instance_bytes);
+                self.prev_instance_bytes.clear();
+                self.prev_instance_bytes
+                    .extend_from_slice(&self.instance_bytes);
             } else {
                 let (cur, _) = self.instance_bytes.as_chunks::<56>();
                 let (prev, _) = self.prev_instance_bytes.as_chunks::<56>();
@@ -805,9 +817,10 @@ impl WgpuRenderer {
                     let end = (cur.len() - last_rev) * 56;
                     self.queue
                         .write_buffer(vbuf, start as u64, &self.instance_bytes[start..end]);
+                    self.prev_instance_bytes[start..end]
+                        .copy_from_slice(&self.instance_bytes[start..end]);
                 }
             }
-            std::mem::swap(&mut self.prev_instance_bytes, &mut self.instance_bytes);
         } else {
             self.prev_instance_bytes.clear();
         }
@@ -1003,7 +1016,7 @@ mod tests {
                 pr.present_mode,
                 pr.alpha_mode
             ),
-            (F::Bgra8UnormSrgb, 31, 22, P::Mailbox, A::PreMultiplied)
+            (F::Bgra8UnormSrgb, 31, 22, P::Fifo, A::PreMultiplied)
         );
 
         let mut inr = Interner::new();

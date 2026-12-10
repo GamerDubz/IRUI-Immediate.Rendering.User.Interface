@@ -25,6 +25,7 @@ struct CachedAsciiGlyph {
 struct Inner {
     fs: FontSystem,
     cache: SwashCache,
+    scratch_buf: Buffer,
     glyph_keys: FastMap<(char, u32), Option<(CacheKey, f32)>>,
     scratch_alpha: Vec<u8>,
     ascii_caches: Vec<(u32, Vec<Option<Option<CachedAsciiGlyph>>>)>,
@@ -38,10 +39,13 @@ pub struct CosmicTextSystem {
 impl CosmicTextSystem {
     /// Scans system fonts, which can take up to a second. Create once and share.
     pub fn new() -> Self {
+        let mut fs = FontSystem::new();
+        let scratch_buf = Buffer::new(&mut fs, Metrics::new(14.0, 14.0 * 1.25));
         Self {
             inner: Mutex::new(Inner {
-                fs: FontSystem::new(),
+                fs,
                 cache: SwashCache::new(),
+                scratch_buf,
                 glyph_keys: FastMap::default(),
                 scratch_alpha: Vec::new(),
                 ascii_caches: Vec::new(),
@@ -55,14 +59,14 @@ impl CosmicTextSystem {
             return mapped;
         }
         let mut text = [0; 4];
-        let buf = Self::shape_wrap(
+        Self::shape_into_scratch(
             inner,
             ch.encode_utf8(&mut text),
             px,
             Wrap::None,
             1_000_000.0,
         );
-        let mapped = buf.layout_runs().next().and_then(|run| {
+        let mapped = inner.scratch_buf.layout_runs().next().and_then(|run| {
             let g = run.glyphs.first()?;
             let (key, _, _) = CacheKey::new(
                 g.font_id,
@@ -94,18 +98,23 @@ impl CosmicTextSystem {
             _ => (Wrap::None, 1_000_000.0),
         };
         let mut inner = self.lock();
-        let buf = Self::shape_wrap(&mut inner, text, font_size, wrap, limit);
-        let (w, h) = Self::measure_buf(&buf, font_size);
+        Self::shape_into_scratch(&mut inner, text, font_size, wrap, limit);
+        let (w, h) = Self::measure_buf(&inner.scratch_buf, font_size);
         Size::new(if wrap == Wrap::Word { w.min(limit) } else { w }, h)
     }
 
-    fn shape_wrap(inner: &mut Inner, text: &str, font_size: f32, wrap: Wrap, width: f32) -> Buffer {
-        let mut buf = Buffer::new(&mut inner.fs, Metrics::new(font_size, font_size * 1.25));
-        buf.set_wrap(wrap);
-        buf.set_size(Some(width), Some(1_000_000.0));
-        buf.set_text(text, &Attrs::new(), Shaping::Advanced, None);
-        buf.shape_until_scroll(&mut inner.fs, false);
-        buf
+    fn shape_into_scratch(inner: &mut Inner, text: &str, font_size: f32, wrap: Wrap, width: f32) {
+        let Inner {
+            fs, scratch_buf, ..
+        } = inner;
+        scratch_buf.set_metrics_and_size(
+            Metrics::new(font_size, font_size * 1.25),
+            Some(width),
+            Some(1_000_000.0),
+        );
+        scratch_buf.set_wrap(wrap);
+        scratch_buf.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+        scratch_buf.shape_until_scroll(fs, false);
     }
 
     fn measure_buf(buf: &Buffer, font_size: f32) -> (f32, f32) {
