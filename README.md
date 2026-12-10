@@ -284,9 +284,8 @@ would be much lower.
 | IRUI: woken with nothing changed | 13 |
 | egui: layout, shapes and tessellation, no rasterization | 175 |
 
-Compare IRUI's damage-tracked frame (38 µs) with egui's per-frame layout and
-tessellation (175 µs). Full harnesses and raw numbers for all compared
-frameworks live in [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench).
+The headless rows measure different workloads. IRUI's damage-tracked frame
+includes a partial CPU repaint. The egui measurement ends at tessellation.
 
 ## Experimental targets
 
