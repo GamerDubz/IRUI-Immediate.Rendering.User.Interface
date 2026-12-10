@@ -2586,22 +2586,7 @@ impl<P: Program> App<P> {
                 ui.lazy_node_delta,
             )
         };
-        let memo_compacted = d.memo.end_frame();
-        if memo_compacted {
-            // Re-sync slot indices if unused regions were dropped.
-            for (idx, slot) in &mut d.lazy_pairs {
-                let id = d.arena.get(*idx).id;
-                if let Some(&new_slot) = d.memo.index.get(&id) {
-                    *slot = new_slot as u32;
-                }
-            }
-            for (idx, slot) in &mut d.built_regions {
-                let id = d.arena.get(*idx).id;
-                if let Some(&new_slot) = d.memo.index.get(&id) {
-                    *slot = new_slot as u32;
-                }
-            }
-        }
+        let has_unused_regions = d.memo.touched != d.memo.entries.len();
         let theme_changed = self.renderer.clear != d.ext.theme.background;
         if theme_changed {
             d.scene_gen = d.scene_gen.wrapping_add(1);
@@ -2667,6 +2652,7 @@ impl<P: Program> App<P> {
             && !input.has_events()
             && !hover_changed
             && identical
+            && !has_unused_regions
             && prev_m == d.motion_states.len()
             && !self.has_active_motion()
             && self.inner.pending_force.is_empty()
@@ -2804,7 +2790,7 @@ impl<P: Program> App<P> {
             ..Default::default()
         };
         let track_ink = !self.renderer.fb.is_empty() && d.text_cache.system().is_some();
-        if damage.is_empty() && (!track_ink || identical) {
+        if damage.is_empty() && (!track_ink || identical) && !has_unused_regions {
             self.stats.paint_skipped_frames += 1;
             let out = FrameStats {
                 items: d.scene.len(),
@@ -2977,6 +2963,15 @@ impl<P: Program> App<P> {
         } else {
             self.renderer
                 .render_with_sys(items, &d.interner, &damage, sys);
+        }
+
+        // Previous-frame hit testing and damage still refer to the old slots.
+        // Compact only when the new frame is ready to become the retained one.
+        if d.memo.end_frame() {
+            for &(idx, _) in &d.lazy_pairs {
+                let id = d.arena.get(idx).id;
+                d.cur_lazy[idx] = d.memo.index[&id] as u32;
+            }
         }
 
         std::mem::swap(&mut d.prev_rects, &mut d.cur_rects);
