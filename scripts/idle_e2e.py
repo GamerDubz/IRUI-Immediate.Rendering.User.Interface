@@ -75,9 +75,12 @@ def main():
             with open(addr_file) as f:
                 ep = Endpoint(f.read().strip())
 
-            # The port can be written before the first scene has been painted.
+            # AccessKit can build the scene while the window is hidden. The
+            # runner clears that layout before the first visible frame.
             for _ in range(200):
-                if "count: 0" in ep(cmd="texts")["texts"]:
+                if "count: 0" in ep(cmd="texts")["texts"] and any(
+                    node["label"] == "count: 0" for node in ep(cmd="tree")["nodes"]
+                ):
                     break
                 time.sleep(0.05)
             else:
