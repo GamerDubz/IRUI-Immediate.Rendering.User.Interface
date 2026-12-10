@@ -54,17 +54,20 @@ Every widget, with its status, is in the [widget gallery](docs/WIDGETS.md).
 
 ## Quickstart
 
-Install Rust 1.96 or newer, then add [IRUI on crates.io](https://crates.io/crates/irui)
-to a Cargo project.
+**From crates.io (v0.1.1):** follow the [v0.1.1 quickstart](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/blob/v0.1.1/README.md#quickstart)
+to render a counter to `frame.ppm` without opening a window.
+
+**From this repository (`main`):** install Rust 1.96 or newer, clone this
+repository, and run from its root:
 
 ```sh
-cargo new irui-counter
-cd irui-counter
-cargo add irui
+cargo run --locked --example quickstart
 ```
 
-Save the following as `src/main.rs` in your project, then run `cargo run`
-from its root. A window opens with a button; each click updates the label.
+The window opens with a button; each click updates the label. The two
+windowed snippets below use APIs from `main`, not the published v0.1.1 API.
+To try the first snippet verbatim, save it as `examples/my_counter.rs`
+in the checkout and run `cargo run --locked --example my_counter`.
 
 ```rust
 use irui::*;
@@ -91,7 +94,8 @@ label and the button through [AccessKit](https://accesskit.dev). To run the
 same view without a window, for a test or a screenshot, see
 [Testing](TESTING.md).
 
-The same app in the Elm style keeps state changes in one `update` function:
+Replace the contents of `examples/my_counter.rs` with this version to try
+the Elm style, which keeps state changes in one `update` function:
 
 ```rust
 use irui::*;
