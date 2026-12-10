@@ -232,14 +232,33 @@ pub enum BoundValue {
     DerivedText(Rc<dyn Fn() -> String>),
 }
 
+#[derive(Clone, Copy)]
+struct LocSlot {
+    ptr: usize,
+    lh: u64,
+    kind: u8,
+    ord: u32,
+    base_lh: u64,
+}
+impl LocSlot {
+    const EMPTY: Self = Self {
+        ptr: 0,
+        lh: 0,
+        kind: 0,
+        ord: 0,
+        base_lh: 0,
+    };
+}
+
 /// One open container frame on `Ui`'s stack. Stores an inline small-table of
-/// `(loc_hash, kind, count)` for the first 8 distinct call sites inside this
-/// container so normal containers never touch the overflow HashMap.
+/// call-site location slots for the first 8 distinct call sites inside this
+/// container so normal containers never touch the overflow HashMap or recompute
+/// `location_hash` on repeated iterations.
 #[derive(Clone, Copy)]
 pub(crate) struct UiFrame {
     arena_idx: usize,
     parent_id: NodeId,
-    inline: [(u64, u8, u32); 8],
+    inline: [LocSlot; 8],
     inline_len: u8,
 }
 impl UiFrame {
@@ -248,7 +267,7 @@ impl UiFrame {
         Self {
             arena_idx,
             parent_id,
-            inline: [(0, 0, 0); 8],
+            inline: [LocSlot::EMPTY; 8],
             inline_len: 0,
         }
     }
@@ -314,10 +333,62 @@ impl MemoCache {
     }
 }
 
+#[derive(Default)]
+struct RegionDeps {
+    inline: [(u64, u64); 2],
+    len: u8,
+    extra: Vec<(u64, u64)>,
+}
+
+impl RegionDeps {
+    #[inline(always)]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    #[inline(always)]
+    fn len(&self) -> usize {
+        if self.len <= 2 {
+            self.len as usize
+        } else {
+            self.extra.len()
+        }
+    }
+    #[inline(always)]
+    fn as_slice(&self) -> &[(u64, u64)] {
+        if self.len <= 2 {
+            &self.inline[..self.len as usize]
+        } else {
+            &self.extra
+        }
+    }
+    #[inline(always)]
+    fn first_id(&self) -> u64 {
+        if self.len <= 2 {
+            self.inline[0].0
+        } else {
+            self.extra[0].0
+        }
+    }
+    #[inline]
+    fn set_from(&mut self, src: &[(u64, u64)]) {
+        if src.len() <= 2 {
+            self.len = src.len() as u8;
+            for (d, &s) in self.inline.iter_mut().zip(src) {
+                *d = s;
+            }
+            self.extra.clear();
+        } else {
+            self.len = 3;
+            self.extra.clear();
+            self.extra.extend_from_slice(src);
+        }
+    }
+}
+
 struct RegionEntry {
     id: NodeId,
     inputs: u64,
-    deps: Vec<(u64, u64)>,
+    deps: RegionDeps,
     checked_epoch: u64,
     viewport: Option<Size>,
     focus: Option<NodeId>,
@@ -329,6 +400,9 @@ struct RegionEntry {
     last_frame: u64,
     nested: Vec<NodeId>,
     nodes: Vec<Node>,
+    capture_epoch: u64,
+    capture_idx: usize,
+    capture_len: usize,
     root_hash: u64,
     root_own_hash: u64,
     subtree_size: u32,
@@ -404,6 +478,13 @@ pub struct Ui<'a, M> {
     built_regions: Vec<(usize, u32)>,
     lazy_node_delta: usize,
     allow_lazy_memo: bool,
+    prev_arena_nodes: &'a [Node],
+    prev_arena_rects: &'a [Rect],
+    prev_arena_epoch: u64,
+    scratch_deps: Vec<(u64, u64)>,
+    label_theme_text: Color,
+    label_style: Style,
+    label_style_hash: u64,
     loc_counts: FastMap<(NodeId, u64, u8), u32>,
     fmt_buf: String,
     stack: Vec<UiFrame>,
@@ -606,6 +687,9 @@ impl<'a, M> Ui<'a, M> {
         };
         focusables.clear();
         let root_id = arena.get(root).id;
+        let label_style = Style::default();
+        let label_theme_text = label_style.fg;
+        let label_style_hash = label_style.hash();
         Self {
             arena,
             interner,
@@ -626,6 +710,13 @@ impl<'a, M> Ui<'a, M> {
             built_regions: Vec::new(),
             lazy_node_delta: 0,
             allow_lazy_memo: false,
+            prev_arena_nodes: &[],
+            prev_arena_rects: &[],
+            prev_arena_epoch: 0,
+            scratch_deps: Vec::new(),
+            label_theme_text,
+            label_style,
+            label_style_hash,
             loc_counts: FastMap::default(),
             fmt_buf: String::new(),
             stack: vec![UiFrame::new(root, root_id)],
@@ -709,7 +800,49 @@ impl<'a, M> Ui<'a, M> {
             self.container(Style::default(), f);
         }
         /// A text label.
-        #[track_caller] pub fn label(&mut self, text: &str) { self.push_node(Kind::Label, text, Style::default(), 0.0, false); }
+        #[track_caller]
+        #[inline]
+        pub fn label(&mut self, text: &str) {
+            if self.next_key.is_none() && self.next_motion.is_none() {
+                if self.ext.theme.text != self.label_theme_text {
+                    self.label_theme_text = self.ext.theme.text;
+                    self.label_style.fg = self.label_theme_text;
+                    self.label_style_hash = self.label_style.hash();
+                }
+                let tid = self.interner.get_or_intern(text);
+                let (parent, id) =
+                    self.resolve_id_unkeyed(Kind::Label, std::panic::Location::caller());
+                let flags = (Kind::Label as u64) | ((tid.0 as u64) << 8);
+                let own_hash = mix_u64(
+                    mix_u64(mix_u64(0x2545_f491_4f6c_dd1d, id), flags),
+                    self.label_style_hash,
+                );
+                let idx = self.arena.alloc(Node {
+                    id,
+                    kind: Kind::Label,
+                    text: tid,
+                    value: 0.0,
+                    checked: false,
+                    disabled: false,
+                    keyboard_button: false,
+                    has_grow_child: false,
+                    style: self.label_style.clone(),
+                    first_child: None,
+                    last_child: None,
+                    next_sibling: None,
+                    child_count: 0,
+                    hash: 0,
+                    own_hash,
+                    custom_hash: 0,
+                    motion_key: 0,
+                    subtree_size: 1,
+                    caret: None,
+                });
+                irui_core::tree::link_child(self.arena, parent, idx);
+                return;
+            }
+            self.push_node(Kind::Label, text, Style::default(), 0.0, false);
+        }
         /// A text label with a style.
         #[track_caller] pub fn label_styled(&mut self, text: &str, style: Style) { self.push_node(Kind::Label, text, style, 0.0, false); }
         /// A label from `format_args!`, formatted without allocating a new `String`.
@@ -846,6 +979,9 @@ impl<'a, M> Ui<'a, M> {
         let existing_slot = self.memo.lookup_slot(id);
         if let Some(slot) = existing_slot {
             if self.region_reusable_slot(slot, inputs, cur_epoch) {
+                if self.memo.entries[slot].nodes.is_empty() {
+                    self.materialize_region_from_prev(slot);
+                }
                 let frame = self.memo.frame;
                 self.memo.cursor = slot + 1;
                 self.memo.hits += 1;
@@ -868,7 +1004,7 @@ impl<'a, M> Ui<'a, M> {
                     self.memo.touched += 1;
                 }
                 if !self.memo.entries[slot].deps.is_empty() {
-                    report_deps(&self.memo.entries[slot].deps);
+                    report_deps(self.memo.entries[slot].deps.as_slice());
                 }
                 if can_be_lazy {
                     self.replay_region_lazy(slot);
@@ -884,23 +1020,42 @@ impl<'a, M> Ui<'a, M> {
             self.bindings.len(),
             self.motions.len(),
         );
-        let (customs_before, mut deps) = (self.customs.len(), Vec::new());
+        let customs_before = self.customs.len();
         self.next_key = Some(key ^ 0x4d45_4d4f);
         let idx = self.push_node(Kind::Container, "", Style::default(), 0.0, false);
         debug_assert_eq!(self.arena.get(idx).id, id);
-        self.region_stack.push(Vec::new());
+        let is_top_level = self.allow_lazy_memo && self.region_stack.is_empty();
+        let region_vec = match existing_slot {
+            Some(s) => {
+                let mut v = std::mem::take(&mut self.memo.entries[s].nested);
+                v.clear();
+                v
+            }
+            None => Vec::new(),
+        };
+        self.region_stack.push(region_vec);
         self.push_frame(idx);
-        track_into(&mut deps, || f(self));
+        let mut deps_buf = std::mem::take(&mut self.scratch_deps);
+        deps_buf.clear();
+        track_into(&mut deps_buf, || f(self));
         self.stack.pop();
         let nested = self.region_stack.pop().unwrap_or_default();
-        report_deps(&deps);
-        let root_hash = hash_subtree(self.arena, idx);
-        let (root_own_hash, subtree_size) = {
-            let r = self.arena.get(idx);
-            (r.own_hash, r.subtree_size)
-        };
+        if !deps_buf.is_empty() {
+            report_deps(&deps_buf);
+        }
         let cacheable = self.customs.len() == customs_before;
         let frame = self.memo.frame;
+        let node_len = self.arena.alive() - idx;
+        // Top-level regions defer node/rect cloning until their first cache hit,
+        // avoiding double-hashing and wasted subtree clones when every row churns.
+        let defer_capture = is_top_level && irui_layout::USES_BUILT_IN_LAYOUT;
+        let (root_hash, root_own_hash, subtree_size) = if defer_capture {
+            (0, 0, node_len as u32)
+        } else {
+            let rh = hash_subtree(self.arena, idx);
+            let r = self.arena.get(idx);
+            (rh, r.own_hash, r.subtree_size)
+        };
         let slot = match existing_slot {
             Some(slot) => {
                 let e = &mut self.memo.entries[slot];
@@ -908,7 +1063,7 @@ impl<'a, M> Ui<'a, M> {
                     self.memo.touched += 1;
                 }
                 e.inputs = inputs;
-                e.deps = deps;
+                e.deps.set_from(&deps_buf);
                 e.checked_epoch = cur_epoch;
                 e.viewport = self.viewport;
                 e.focusables.clear();
@@ -921,17 +1076,25 @@ impl<'a, M> Ui<'a, M> {
                 e.access.clear();
                 e.nodes.clear();
                 let slice = &self.arena.as_slice()[idx..];
-                e.nodes.reserve(slice.len());
-                for n in slice {
-                    let mut c = n.clone();
-                    c.first_child = c.first_child.map(|i| i - idx);
-                    c.last_child = c.last_child.map(|i| i - idx);
-                    c.next_sibling = c.next_sibling.map(|i| i - idx);
-                    e.nodes.push(c);
+                if defer_capture {
+                    e.capture_epoch = 0;
+                    e.capture_idx = idx;
+                    e.capture_len = node_len;
+                } else {
+                    e.capture_epoch = 0;
+                    e.capture_len = 0;
+                    e.nodes.reserve(slice.len());
+                    for n in slice {
+                        let mut c = n.clone();
+                        c.first_child = c.first_child.map(|i| i - idx);
+                        c.last_child = c.last_child.map(|i| i - idx);
+                        c.next_sibling = c.next_sibling.map(|i| i - idx);
+                        e.nodes.push(c);
+                    }
+                    e.nodes[0].next_sibling = None;
                 }
-                e.nodes[0].next_sibling = None;
                 if !self.access.is_empty() {
-                    for n in &e.nodes {
+                    for n in slice {
                         if let Some(a) = self.access.get(&n.id) {
                             e.access.push((n.id, a.clone()));
                         }
@@ -949,28 +1112,36 @@ impl<'a, M> Ui<'a, M> {
                 slot
             }
             None => {
-                let mut nodes: Vec<Node> = self.arena.as_slice()[idx..]
-                    .iter()
-                    .map(|n| {
-                        let mut c = n.clone();
-                        c.first_child = c.first_child.map(|i| i - idx);
-                        c.last_child = c.last_child.map(|i| i - idx);
-                        c.next_sibling = c.next_sibling.map(|i| i - idx);
-                        c
-                    })
-                    .collect();
-                nodes[0].next_sibling = None;
-                debug_assert_eq!(nodes.len(), capture_subtree(self.arena, idx).len());
+                let slice = &self.arena.as_slice()[idx..];
+                let nodes: Vec<Node> = if defer_capture {
+                    Vec::new()
+                } else {
+                    let mut v: Vec<Node> = slice
+                        .iter()
+                        .map(|n| {
+                            let mut c = n.clone();
+                            c.first_child = c.first_child.map(|i| i - idx);
+                            c.last_child = c.last_child.map(|i| i - idx);
+                            c.next_sibling = c.next_sibling.map(|i| i - idx);
+                            c
+                        })
+                        .collect();
+                    v[0].next_sibling = None;
+                    debug_assert_eq!(v.len(), capture_subtree(self.arena, idx).len());
+                    v
+                };
                 let focusables = self.focusables[fs..].to_vec();
                 let access = if self.access.is_empty() {
                     Vec::new()
                 } else {
-                    nodes
+                    slice
                         .iter()
                         .filter_map(|n| self.access.get(&n.id).map(|a| (n.id, a.clone())))
                         .collect()
                 };
                 let focus = self.focus_target.filter(|f| focusables.contains(f));
+                let mut deps = RegionDeps::default();
+                deps.set_from(&deps_buf);
                 let slot = self.memo.entries.len();
                 self.memo.entries.push(RegionEntry {
                     id,
@@ -987,6 +1158,9 @@ impl<'a, M> Ui<'a, M> {
                     last_frame: frame,
                     nested,
                     nodes,
+                    capture_epoch: 0,
+                    capture_idx: idx,
+                    capture_len: if defer_capture { node_len } else { 0 },
                     root_hash,
                     root_own_hash,
                     subtree_size,
@@ -1002,14 +1176,39 @@ impl<'a, M> Ui<'a, M> {
                 slot
             }
         };
+        self.scratch_deps = deps_buf;
         self.memo.cursor = slot + 1;
         if !self.region_stack.is_empty() {
             let nested_clone = self.memo.entries[slot].nested.clone();
             self.record_nested_region(id, &nested_clone);
         }
-        if self.allow_lazy_memo && self.region_stack.is_empty() {
+        if defer_capture {
             self.built_regions.push((idx, slot as u32));
         }
+    }
+
+    fn materialize_region_from_prev(&mut self, slot: usize) {
+        let e = &mut self.memo.entries[slot];
+        let (c_idx, c_len) = (e.capture_idx, e.capture_len);
+        let slice = &self.prev_arena_nodes[c_idx..c_idx + c_len];
+        copy_region_template(&mut e.nodes, slice, c_idx);
+        e.root_hash = slice[0].hash;
+        e.root_own_hash = slice[0].own_hash;
+        e.subtree_size = slice[0].subtree_size;
+        if c_idx + c_len <= self.prev_arena_rects.len() {
+            let origin = self.prev_arena_rects[c_idx];
+            e.cached_local_rects.clear();
+            e.cached_local_rects.reserve(c_len);
+            let mut bounds = Rect::EMPTY;
+            for r in &self.prev_arena_rects[c_idx..c_idx + c_len] {
+                let lr = Rect::new(r.x - origin.x, r.y - origin.y, r.w, r.h);
+                bounds = bounds.union(lr);
+                e.cached_local_rects.push(lr);
+            }
+            e.local_bounds = bounds;
+            e.cached_layout_size = (origin.w.to_bits(), origin.h.to_bits());
+        }
+        e.capture_epoch = 0;
     }
 
     /// [`Ui::memo`] without explicit inputs: the subtree reruns only when a
@@ -1026,12 +1225,20 @@ impl<'a, M> Ui<'a, M> {
         if !e.cacheable || e.inputs != inputs || e.viewport != self.viewport {
             return false;
         }
+        let has_prev_capture = e.nodes.is_empty()
+            && e.capture_epoch != 0
+            && e.capture_epoch == self.prev_arena_epoch
+            && e.capture_len > 0
+            && e.capture_idx + e.capture_len <= self.prev_arena_nodes.len();
+        if e.nodes.is_empty() && !has_prev_capture {
+            return false;
+        }
         if e.checked_epoch != cur_epoch && !e.deps.is_empty() {
             if cur_epoch == e.checked_epoch.wrapping_add(1) && e.deps.len() == 1 {
-                if e.deps[0].0 == last_changed_signal() {
+                if e.deps.first_id() == last_changed_signal() {
                     return false;
                 }
-            } else if deps_changed(&e.deps) {
+            } else if deps_changed(e.deps.as_slice()) {
                 return false;
             }
         }
@@ -1050,7 +1257,12 @@ impl<'a, M> Ui<'a, M> {
             return false;
         }
         if inp.access_click.is_some() || inp.access_value.is_some() || self.capture.is_some() {
-            let owns = |id: NodeId| e.nodes.iter().any(|n| n.id == id);
+            let region_nodes = if has_prev_capture {
+                &self.prev_arena_nodes[e.capture_idx..e.capture_idx + e.capture_len]
+            } else {
+                &e.nodes
+            };
+            let owns = |id: NodeId| region_nodes.iter().any(|n| n.id == id);
             if inp.access_click.is_some_and(owns)
                 || inp.access_value.as_ref().is_some_and(|(id, _)| owns(*id))
                 || self.capture.is_some_and(owns)
@@ -1060,26 +1272,38 @@ impl<'a, M> Ui<'a, M> {
         }
         if inp.click_edge || inp.mouse_down || inp.scroll_y != 0.0 {
             if let Some(m) = inp.mouse {
-                let Some(root_rect) = self.prev_rect(e.id) else {
-                    return false;
-                };
-                if e.cached_local_rects.len() == e.nodes.len() && !e.local_bounds.is_empty() {
-                    let b = Rect::new(
-                        root_rect.x + e.local_bounds.x,
-                        root_rect.y + e.local_bounds.y,
-                        e.local_bounds.w,
-                        e.local_bounds.h,
-                    );
-                    if b.inflate(8.0).contains(m) {
+                if has_prev_capture {
+                    if e.capture_idx + e.capture_len > self.prev_arena_rects.len() {
+                        return false;
+                    }
+                    let hit = self.prev_arena_rects[e.capture_idx..e.capture_idx + e.capture_len]
+                        .iter()
+                        .any(|r| r.inflate(8.0).contains(m));
+                    if hit {
                         return false;
                     }
                 } else {
-                    let hit = e.nodes.iter().any(|n| {
-                        self.prev_rect(n.id)
-                            .is_some_and(|r| r.inflate(8.0).contains(m))
-                    });
-                    if hit {
+                    let Some(root_rect) = self.prev_rect(e.id) else {
                         return false;
+                    };
+                    if e.cached_local_rects.len() == e.nodes.len() && !e.local_bounds.is_empty() {
+                        let b = Rect::new(
+                            root_rect.x + e.local_bounds.x,
+                            root_rect.y + e.local_bounds.y,
+                            e.local_bounds.w,
+                            e.local_bounds.h,
+                        );
+                        if b.inflate(8.0).contains(m) {
+                            return false;
+                        }
+                    } else {
+                        let hit = e.nodes.iter().any(|n| {
+                            self.prev_rect(n.id)
+                                .is_some_and(|r| r.inflate(8.0).contains(m))
+                        });
+                        if hit {
+                            return false;
+                        }
                     }
                 }
             }
@@ -1147,6 +1371,7 @@ impl<'a, M> Ui<'a, M> {
             for n in &e.nodes {
                 let mut c = n.clone();
                 c.hash = 0;
+                c.own_hash = 0;
                 c.first_child = c.first_child.map(|i| i + base);
                 c.last_child = c.last_child.map(|i| i + base);
                 c.next_sibling = c.next_sibling.map(|i| i + base);
@@ -1201,56 +1426,97 @@ impl<'a, M> Ui<'a, M> {
         irui_core::tree::link_child(self.arena, parent, child);
     }
 
-    #[inline]
+    #[inline(always)]
+    fn resolve_id_unkeyed(
+        &mut self,
+        kind: Kind,
+        loc: &'static std::panic::Location<'static>,
+    ) -> (usize, NodeId) {
+        let top = self.stack.last_mut().unwrap();
+        let (parent, pid) = (top.arena_idx, top.parent_id);
+        let (lp, ku, len) = (
+            loc as *const std::panic::Location<'static> as usize,
+            kind as u8,
+            top.inline_len as usize,
+        );
+        for slot in &mut top.inline[..len] {
+            if slot.ptr == lp && slot.kind == ku {
+                let ord = slot.ord;
+                slot.ord = ord + 1;
+                return (parent, mix_u64(slot.base_lh, ord as u64));
+            }
+        }
+        let lh = location_hash(loc);
+        for slot in &mut top.inline[..len] {
+            if slot.lh == lh && slot.kind == ku {
+                let ord = slot.ord;
+                slot.ord = ord + 1;
+                return (parent, mix_u64(slot.base_lh, ord as u64));
+            }
+        }
+        let base_lh = mix_u64(mix_u64(pid, kind as u64 + 1), lh);
+        if len < 8 {
+            top.inline[len] = LocSlot {
+                ptr: lp,
+                lh,
+                kind: ku,
+                ord: 1,
+                base_lh,
+            };
+            top.inline_len = (len + 1) as u8;
+            return (parent, mix_u64(base_lh, 0));
+        }
+        let e = self.loc_counts.entry((pid, lh, ku)).or_insert(0);
+        let ord = *e;
+        *e = ord + 1;
+        (parent, mix_u64(base_lh, ord as u64))
+    }
+
+    #[inline(always)]
     fn resolve_id(
         &mut self,
         kind: Kind,
         loc: &'static std::panic::Location<'static>,
         commit: bool,
     ) -> (usize, NodeId) {
-        let top = self.stack.last_mut().unwrap();
-        let (parent, pid) = (top.arena_idx, top.parent_id);
-        let base = mix_u64(pid, kind as u64 + 1);
         let key = if commit {
             self.next_key.take()
         } else {
             self.next_key
         };
-        let id = match key {
-            Some(k) => mix_u64(base, k ^ 0x4b45_795f),
-            None => {
-                let (lh, ku, len) = (location_hash(loc), kind as u8, top.inline_len as usize);
-                let mut ord = None;
-                for slot in &mut top.inline[..len] {
-                    if slot.0 == lh && slot.1 == ku {
-                        ord = Some(slot.2);
-                        if commit {
-                            slot.2 += 1;
-                        }
-                        break;
-                    }
-                }
-                let ord = match ord {
-                    Some(o) => o,
-                    None if len < 8 => {
-                        if commit {
-                            top.inline[len] = (lh, ku, 1);
-                            top.inline_len = (len + 1) as u8;
-                        }
-                        0
-                    }
-                    None if commit => {
-                        let e = self.loc_counts.entry((pid, lh, ku)).or_insert(0);
-                        let o = *e;
-                        *e = o + 1;
-                        o
-                    }
-                    None => self.loc_counts.get(&(pid, lh, ku)).copied().unwrap_or(0),
-                };
-                mix_u64(mix_u64(base, lh), ord as u64)
+        if let Some(k) = key {
+            let top = self.stack.last().unwrap();
+            let base = mix_u64(top.parent_id, kind as u64 + 1);
+            return (top.arena_idx, mix_u64(base, k ^ 0x4b45_795f));
+        }
+        if commit {
+            return self.resolve_id_unkeyed(kind, loc);
+        }
+        let top = self.stack.last().unwrap();
+        let (parent, pid) = (top.arena_idx, top.parent_id);
+        let (lp, ku, len) = (
+            loc as *const std::panic::Location<'static> as usize,
+            kind as u8,
+            top.inline_len as usize,
+        );
+        for slot in &top.inline[..len] {
+            if slot.ptr == lp && slot.kind == ku {
+                return (parent, mix_u64(slot.base_lh, slot.ord as u64));
             }
+        }
+        let lh = location_hash(loc);
+        for slot in &top.inline[..len] {
+            if slot.lh == lh && slot.kind == ku {
+                return (parent, mix_u64(slot.base_lh, slot.ord as u64));
+            }
+        }
+        let base_lh = mix_u64(mix_u64(pid, kind as u64 + 1), lh);
+        let ord = if len < 8 {
+            0
+        } else {
+            self.loc_counts.get(&(pid, lh, ku)).copied().unwrap_or(0)
         };
-        (parent, id)
+        (parent, mix_u64(base_lh, ord as u64))
     }
 
     #[track_caller]
@@ -1914,6 +2180,8 @@ struct AppInner {
     arena: Arena<Node>,
     prev_arena: Arena<Node>,
     arena_holds_prev: bool,
+    prev_arena_epoch: u64,
+    scratch_deps: Vec<(u64, u64)>,
     interner: Interner,
     text_cache: TextCache,
     layout_cache: LayoutCache,
@@ -2078,6 +2346,7 @@ impl AppInner {
         self.layout_cache.clear();
         self.prev_arena.reset();
         self.arena_holds_prev = false;
+        self.prev_arena_epoch = self.prev_arena_epoch.wrapping_add(1).max(1);
         self.prev_meta.clear();
         self.prev_rects.clear();
         self.prev_order.clear();
@@ -2528,6 +2797,10 @@ impl<P: Program> App<P> {
             ui.built_regions = std::mem::take(&mut d.built_regions);
             ui.built_regions.clear();
             ui.allow_lazy_memo = true;
+            ui.prev_arena_nodes = d.prev_arena.as_slice();
+            ui.prev_arena_rects = &d.prev_rects;
+            ui.prev_arena_epoch = d.prev_arena_epoch;
+            ui.scratch_deps = std::mem::take(&mut d.scratch_deps);
             ui.loc_counts = std::mem::take(&mut d.loc_counts);
             ui.loc_counts.clear();
             ui.fmt_buf = std::mem::take(&mut d.fmt_buf);
@@ -2547,6 +2820,7 @@ impl<P: Program> App<P> {
                 let n = ui.arena.get_mut(idx);
                 if *ui.focus == Some(n.id) {
                     n.style.border = Some(ui.ext.theme.focus);
+                    n.own_hash = 0;
                 }
             }
             if ui.focus.is_some_and(|id| !ui.focusables.contains(&id)) {
@@ -2572,12 +2846,14 @@ impl<P: Program> App<P> {
                 d.ui_stack,
                 d.lazy_pairs,
                 d.built_regions,
+                d.scratch_deps,
             ) = (
                 ui.loc_counts,
                 ui.fmt_buf,
                 ui.stack,
                 ui.lazy_pairs,
                 ui.built_regions,
+                ui.scratch_deps,
             );
             d.ext = std::mem::take(&mut ui.ext);
             (
@@ -2611,12 +2887,24 @@ impl<P: Program> App<P> {
                 };
                 match bound {
                     BoundValue::Text(s) => {
-                        d.arena.get_mut(idx).text = d.interner.get_or_intern(&s.peek())
+                        let n = d.arena.get_mut(idx);
+                        n.text = d.interner.get_or_intern(&s.peek());
+                        n.own_hash = 0;
                     }
-                    BoundValue::Number(s) => d.arena.get_mut(idx).value = s.peek(),
-                    BoundValue::Bool(s) => d.arena.get_mut(idx).checked = s.peek(),
+                    BoundValue::Number(s) => {
+                        let n = d.arena.get_mut(idx);
+                        n.value = s.peek();
+                        n.own_hash = 0;
+                    }
+                    BoundValue::Bool(s) => {
+                        let n = d.arena.get_mut(idx);
+                        n.checked = s.peek();
+                        n.own_hash = 0;
+                    }
                     BoundValue::DerivedText(f) => {
-                        d.arena.get_mut(idx).text = d.interner.get_or_intern(&f())
+                        let n = d.arena.get_mut(idx);
+                        n.text = d.interner.get_or_intern(&f());
+                        n.own_hash = 0;
                     }
                 }
             }
@@ -2658,6 +2946,9 @@ impl<P: Program> App<P> {
             && self.inner.pending_force.is_empty()
             && forced.is_empty()
         {
+            if !self.inner.built_regions.is_empty() {
+                materialize_built_regions(&mut self.inner, false);
+            }
             self.stats.skipped_frames += 1;
             let out = FrameStats {
                 skipped: true,
@@ -2685,25 +2976,6 @@ impl<P: Program> App<P> {
         let has_motion = !d.motion_states.is_empty() || !d.motions_pending.is_empty();
         let can_skip = !has_motion && !d.last_had_motion && d.customs.is_empty();
         arrange_with_floating_flat(d, root, vp_rect, flow_children, can_skip);
-
-        // Save relative local rects for any newly built memo regions (free from arrange!).
-        for &(idx, slot) in &d.built_regions {
-            let e = &mut d.memo.entries[slot as usize];
-            let len = e.nodes.len();
-            if idx + len <= d.cur_rects.len() {
-                let origin = d.cur_rects[idx];
-                e.cached_local_rects.clear();
-                e.cached_local_rects.reserve(len);
-                let mut bounds = Rect::EMPTY;
-                for r in &d.cur_rects[idx..idx + len] {
-                    let lr = Rect::new(r.x - origin.x, r.y - origin.y, r.w, r.h);
-                    bounds = bounds.union(lr);
-                    e.cached_local_rects.push(lr);
-                }
-                e.local_bounds = bounds;
-                e.cached_layout_size = (origin.w.to_bits(), origin.h.to_bits());
-            }
-        }
 
         if has_motion {
             let pending = std::mem::take(&mut d.motions_pending);
@@ -2791,6 +3063,9 @@ impl<P: Program> App<P> {
         };
         let track_ink = !self.renderer.fb.is_empty() && d.text_cache.system().is_some();
         if damage.is_empty() && (!track_ink || identical) && !has_unused_regions {
+            if !d.built_regions.is_empty() {
+                materialize_built_regions(d, true);
+            }
             self.stats.paint_skipped_frames += 1;
             let out = FrameStats {
                 items: d.scene.len(),
@@ -2965,6 +3240,14 @@ impl<P: Program> App<P> {
                 .render_with_sys(items, &d.interner, &damage, sys);
         }
 
+        // Commit deferred capture ranges for newly built memo regions before
+        // compacting unused slots and swapping the current arena into prev.
+        d.prev_arena_epoch = d.prev_arena_epoch.wrapping_add(1).max(1);
+        for &(idx, slot) in &d.built_regions {
+            let e = &mut d.memo.entries[slot as usize];
+            e.capture_epoch = d.prev_arena_epoch;
+            e.capture_idx = idx;
+        }
         // Previous-frame hit testing and damage still refer to the old slots.
         // Compact only when the new frame is ready to become the retained one.
         if d.memo.end_frame() {
@@ -3489,6 +3772,54 @@ impl<P: Program> TestHarness<P> {
             s.push('\n');
         }
         s
+    }
+}
+
+fn copy_region_template(template: &mut Vec<Node>, source: &[Node], start: usize) {
+    template.clear();
+    template.reserve(source.len());
+    for (offset, node) in source.iter().enumerate() {
+        let mut copy = node.clone();
+        copy.first_child = copy.first_child.map(|index| index - start);
+        copy.last_child = copy.last_child.map(|index| index - start);
+        // The root's sibling belongs to the surrounding tree. A floating
+        // sibling can have been allocated before the region itself.
+        copy.next_sibling = if offset == 0 {
+            None
+        } else {
+            copy.next_sibling.map(|index| index - start)
+        };
+        template.push(copy);
+    }
+}
+
+fn materialize_built_regions(d: &mut AppInner, has_rects: bool) {
+    let nodes = d.arena.as_slice();
+    for &(idx, slot) in &d.built_regions {
+        let e = &mut d.memo.entries[slot as usize];
+        let len = e.capture_len;
+        if len == 0 || idx + len > nodes.len() {
+            continue;
+        }
+        let slice = &nodes[idx..idx + len];
+        copy_region_template(&mut e.nodes, slice, idx);
+        e.root_hash = slice[0].hash;
+        e.root_own_hash = slice[0].own_hash;
+        e.subtree_size = slice[0].subtree_size;
+        if has_rects && idx + len <= d.cur_rects.len() {
+            let origin = d.cur_rects[idx];
+            e.cached_local_rects.clear();
+            e.cached_local_rects.reserve(len);
+            let mut bounds = Rect::EMPTY;
+            for r in &d.cur_rects[idx..idx + len] {
+                let lr = Rect::new(r.x - origin.x, r.y - origin.y, r.w, r.h);
+                bounds = bounds.union(lr);
+                e.cached_local_rects.push(lr);
+            }
+            e.local_bounds = bounds;
+            e.cached_layout_size = (origin.w.to_bits(), origin.h.to_bits());
+        }
+        e.capture_epoch = 0;
     }
 }
 

@@ -238,7 +238,7 @@ pub struct AccessNode {
 }
 
 /// Appends `child` to `parent`'s intrusive child list in `arena`.
-#[inline]
+#[inline(always)]
 pub fn link_child(arena: &mut Arena<Node>, parent: usize, child: usize) {
     let grow = arena.get(child).style.grow > 0.0;
     let prev = arena.get(parent).last_child;
@@ -434,7 +434,11 @@ pub fn hash_subtree_tracked(arena: &mut Arena<Node>, idx: usize, contiguous: &mu
                     size += cn.subtree_size;
                     h = mix_u64(h, cn.hash);
                 } else {
-                    let ch = node_own_hash(cn);
+                    let ch = if cn.own_hash != 0 {
+                        cn.own_hash
+                    } else {
+                        node_own_hash(cn)
+                    };
                     (cn.hash, cn.own_hash, cn.subtree_size) = (ch, ch, 1);
                     contiguous[c] = 1;
                     if c != expected {
@@ -1059,6 +1063,27 @@ impl<F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Optio
             let mut cursor = 0.0f32;
             let mut pc = prev_first;
             let mut cur = node.first_child;
+            if !ax.0 && stretch {
+                while let Some(c) = cur {
+                    let ch = self.arena.get(c);
+                    cur = ch.next_sibling;
+                    let cs_raw =
+                        fixed_text_input_height(ch).unwrap_or_else(|| self.measure(c, pc, avail));
+                    let m = ch.style.margin;
+                    let ca = (ct.w - m.horizontal()).max(0.0);
+                    let w = ch.style.width.map_or(ca, |v| v.min(ca));
+                    let cr = Rect::new(ct.x + m.left, ct.y + cursor + m.top, w, cs_raw.h);
+                    if ch.kind != Kind::Container || ch.child_count == 0 {
+                        rects[c] = cr;
+                        order.push(c as u32);
+                    } else {
+                        self.arrange(c, pc, cr, rects, order, sc);
+                    }
+                    cursor += cs_raw.h + m.vertical() + gap;
+                    pc = pc.and_then(|p| self.prev_nodes[p].next_sibling);
+                }
+                return;
+            }
             while let Some(c) = cur {
                 let ch = self.arena.get(c);
                 cur = ch.next_sibling;

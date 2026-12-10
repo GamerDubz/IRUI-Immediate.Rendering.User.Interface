@@ -177,7 +177,7 @@ methods! {
         /// This colour with its alpha replaced.
         pub fn with_alpha(&self, a: u8) -> Self { Self { a, ..*self } }
         /// Packed 0xAARRGGBB as stored in the CPU framebuffer.
-        #[inline(always)] pub fn to_argb(&self) -> u32 {
+        #[inline(always)] pub const fn to_argb(&self) -> u32 {
             ((self.a as u32) << 24) | ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
         }
         /// Unpacks `0xAARRGGBB`, the inverse of [`Color::to_argb`].

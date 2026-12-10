@@ -1452,3 +1452,30 @@ fn perfetto_trace_separates_phases_and_bounds_retained_frames() {
     app.enable_perfetto_trace();
     assert!(events(&app).is_empty());
 }
+
+#[cfg(not(feature = "taffy-layout"))]
+view_app!(OverlappingColumn, bool, |changed, ui| {
+    ui.column(Style::default(), |ui| {
+        ui.spacer(Style::default().height(50.0));
+        ui.column(Style::default().height(40.0).gap(-30.0), |ui| {
+            ui.spacer(Style::default().height(5.0));
+            ui.label(if *changed { "updated" } else { "initial" });
+        });
+    });
+});
+
+#[cfg(not(feature = "taffy-layout"))]
+#[test]
+fn a_later_column_child_can_paint_above_an_offscreen_sibling() {
+    let mut app = App::<OverlappingColumn>::new(false, Size::new(160.0, 40.0));
+    app.frame(&FrameInput::default());
+    assert!(app.scene_texts().iter().any(|text| text == "initial"));
+
+    // On this frame the damage is limited to the label. Its earlier sibling
+    // is below both the viewport and the damaged area.
+    app.model = true;
+    app.frame(&FrameInput::default());
+    let label_rect = app.find_rect("updated").unwrap();
+    assert!(label_rect.y < 40.0 && label_rect.bottom() < 50.0);
+    assert!(app.scene_texts().iter().any(|text| text == "updated"));
+}

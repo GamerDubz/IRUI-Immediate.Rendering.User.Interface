@@ -607,6 +607,19 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
     }
 
     #[inline(always)]
+    fn blend_span_pre(dst: &mut [u32], sa_rb: u32, sa_g: u32, inv: u32) {
+        let (chunks, rem) = dst.as_chunks_mut::<8>();
+        for c in chunks {
+            for p in c.iter_mut() {
+                *p = Self::blend_pre(*p, sa_rb, sa_g, inv);
+            }
+        }
+        for p in rem {
+            *p = Self::blend_pre(*p, sa_rb, sa_g, inv);
+        }
+    }
+
+    #[inline(always)]
     fn fill_span(dst: &mut [u32], color: Color) {
         if color.a == 255 {
             dst.fill(color.to_argb());
@@ -615,9 +628,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
             let inv = 255 - a;
             let sa_rb = (((color.r as u32) << 16) | (color.b as u32)) * a + 0x0080_0080;
             let sa_g = (color.g as u32) * a + 128;
-            for p in dst {
-                *p = Self::blend_pre(*p, sa_rb, sa_g, inv);
-            }
+            Self::blend_span_pre(dst, sa_rb, sa_g, inv);
         }
     }
 
@@ -660,9 +671,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                 let sa_g = (color.g as u32) * a + 128;
                 for y in y0 as usize..y1 as usize {
                     let row = strip_row::<STRIP>(y, first) * stride;
-                    for p in &mut fb[row + ux0..row + ux1] {
-                        *p = Self::blend_pre(*p, sa_rb, sa_g, inv);
-                    }
+                    Self::blend_span_pre(&mut fb[row + ux0..row + ux1], sa_rb, sa_g, inv);
                 }
             }
             self.pixels_written += (x1 - x0) as u64 * (y1 - y0) as u64;
@@ -866,6 +875,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
             } else {
                 clip
             };
+            let (clip_l, clip_t, clip_r, clip_b) = (clip.x, clip.y, clip.right(), clip.bottom());
             let mut covered = false;
             for item in items {
                 match item {
@@ -875,20 +885,35 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                         radius,
                         border,
                     } => {
-                        if rect.intersect(clip).is_empty() {
+                        if rect.w <= 0.0
+                            || rect.h <= 0.0
+                            || rect.x >= clip_r
+                            || rect.right() <= clip_l
+                            || rect.y >= clip_b
+                            || rect.bottom() <= clip_t
+                        {
                             continue;
                         }
                         covered = color.a == 255
                             && *radius <= 0.0
                             && border.is_none()
-                            && rect.x <= clip.x
-                            && rect.y <= clip.y
-                            && rect.right() >= clip.right()
-                            && rect.bottom() >= clip.bottom();
+                            && rect.x <= clip_l
+                            && rect.y <= clip_t
+                            && rect.right() >= clip_r
+                            && rect.bottom() >= clip_b;
                         break;
                     }
                     DisplayItem::Text(t) if text_out(t, clip) => continue,
-                    DisplayItem::Image { rect, .. } if rect.intersect(clip).is_empty() => continue,
+                    DisplayItem::Image { rect, .. }
+                        if rect.w <= 0.0
+                            || rect.h <= 0.0
+                            || rect.x >= clip_r
+                            || rect.right() <= clip_l
+                            || rect.y >= clip_b
+                            || rect.bottom() <= clip_t =>
+                    {
+                        continue;
+                    }
                     _ => break,
                 }
             }
@@ -899,9 +924,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
             for item in items {
                 if let (DisplayItem::Text(t), Some(it)) = (item, runs.as_mut()) {
                     if it.next().is_some_and(|r| {
-                        r.item == *t
-                            && r.y
-                                .is_some_and(|(lo, hi)| lo >= clip.bottom() || hi < clip.y)
+                        r.item == *t && r.y.is_some_and(|(lo, hi)| lo >= clip_b || hi < clip_t)
                     }) {
                         self.items_painted += 1;
                         continue;
@@ -913,7 +936,13 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                         color,
                         radius,
                         border,
-                    } if !rect.intersect(clip).is_empty() => {
+                    } if rect.w > 0.0
+                        && rect.h > 0.0
+                        && rect.x < clip_r
+                        && rect.right() > clip_l
+                        && rect.y < clip_b
+                        && rect.bottom() > clip_t =>
+                    {
                         self.items_painted += 1;
                         self.fill_at::<STRIP>(*rect, *color, *radius, *border, clip, first);
                     }
@@ -922,7 +951,12 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                         self.draw_text::<STRIP>(t, inr, clip, sys, first);
                     }
                     DisplayItem::Image { rect, path, radius }
-                        if !rect.intersect(clip).is_empty() =>
+                        if rect.w > 0.0
+                            && rect.h > 0.0
+                            && rect.x < clip_r
+                            && rect.right() > clip_l
+                            && rect.y < clip_b
+                            && rect.bottom() > clip_t =>
                     {
                         self.items_painted += 1;
                         let tint = image_tint(inr.resolve(*path));
@@ -1255,6 +1289,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                                         let (lo, hi) = fb.split_at_mut(b0);
                                         (&mut hi[..stride], &mut lo[b1..b1 + stride])
                                     };
+                                    let mut row_written = 0u64;
                                     for i in 0..k {
                                         let bits = FONT5X7[chunk_gi[i] as usize][row];
                                         if bits == 0 {
@@ -1266,18 +1301,22 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                                             | if bits & 4 != 0 { cm[2] } else { 0 }
                                             | if bits & 2 != 0 { cm[3] } else { 0 }
                                             | if bits & 1 != 0 { cm[4] } else { 0 };
-                                        written += mask.count_ones() as u64 * 2;
+                                        row_written += mask.count_ones() as u64;
                                         let bx = chunk_bx[i];
-                                        let r0 = &mut s0[bx..bx + 16];
-                                        let r1 = &mut s1[bx..bx + 16];
+                                        let r0: &mut [u32; 16] =
+                                            (&mut s0[bx..bx + 16]).try_into().unwrap();
+                                        let r1: &mut [u32; 16] =
+                                            (&mut s1[bx..bx + 16]).try_into().unwrap();
                                         while mask != 0 {
-                                            let tz = mask.trailing_zeros() as usize;
+                                            let tz = (mask.trailing_zeros() & 15) as usize;
                                             r0[tz] = val;
                                             r1[tz] = val;
                                             mask &= mask - 1;
                                         }
                                     }
+                                    written += row_written * 2;
                                 } else {
+                                    let mut row_written = 0u64;
                                     for i in 0..k {
                                         let bits = FONT5X7[chunk_gi[i] as usize][row];
                                         if bits == 0 {
@@ -1289,19 +1328,21 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                                             | if bits & 4 != 0 { cm[2] } else { 0 }
                                             | if bits & 2 != 0 { cm[3] } else { 0 }
                                             | if bits & 1 != 0 { cm[4] } else { 0 };
-                                        written += mask0.count_ones() as u64 * rows_n;
+                                        row_written += mask0.count_ones() as u64;
                                         let bx = chunk_bx[i];
                                         for y in y0..y1 {
                                             let base = strip_row::<STRIP>(y, first) * stride + bx;
-                                            let r = &mut fb[base..base + 16];
+                                            let r: &mut [u32; 16] =
+                                                (&mut fb[base..base + 16]).try_into().unwrap();
                                             let mut mask = mask0;
                                             while mask != 0 {
-                                                let tz = mask.trailing_zeros() as usize;
+                                                let tz = (mask.trailing_zeros() & 15) as usize;
                                                 r[tz] = val;
                                                 mask &= mask - 1;
                                             }
                                         }
                                     }
+                                    written += row_written * rows_n;
                                 }
                             }
                         }

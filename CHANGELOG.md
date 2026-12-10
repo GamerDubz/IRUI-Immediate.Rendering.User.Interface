@@ -4,6 +4,11 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+### Changed
+
+- When the number of GPU draw instances stays the same, the wgpu renderer
+  uploads only the range of instances that changed.
+
 ## [0.2.0] (not yet tagged)
 
 ### Upgrading from 0.1
