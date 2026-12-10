@@ -90,6 +90,11 @@ dependency, so they must not block; anything blocking belongs in
 `spawn_blocking`. Futures that need a specific runtime, such as Tokio's I/O
 types, can run inside `spawn_blocking` with that runtime's `block_on`.
 
+Run `cargo run --locked --example saved_note -- note.txt` for a
+complete save flow. It saves a snapshot in the background, keeps edits made
+while saving, and finishes a requested save when the window closes. Use one
+editor per file. The example reports changes it finds on disk before saving.
+
 `App` folds effect results into the model before the next `view`, so a result
 is on screen in the frame that receives it. The windowed and terminal runners
 wake for finished work and timers on their own; with nothing in flight

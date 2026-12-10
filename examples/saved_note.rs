@@ -7,6 +7,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
 };
 
 const SIZE: Size = Size { w: 540.0, h: 330.0 };
@@ -14,57 +15,95 @@ const SIZE: Size = Size { w: 540.0, h: 330.0 };
 struct Note {
     path: PathBuf,
     draft: TextEditor,
-    saved: String,
-    saving: bool,
+    saved: Option<String>,
+    pending: Option<Arc<PendingSave>>,
     error: Option<String>,
 }
 
 impl Note {
     fn open(path: PathBuf) -> io::Result<Self> {
-        let saved = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
+        let saved = read_note(&path)?;
+        let path = if saved.is_some() {
+            path.canonicalize()?
+        } else {
+            path
         };
         Ok(Self {
             path,
-            draft: TextEditor::new(saved.clone()),
+            draft: TextEditor::new(saved.as_deref().unwrap_or_default().to_owned()),
             saved,
-            saving: false,
+            pending: None,
             error: None,
         })
     }
 
     fn can_save(&self) -> bool {
-        !self.saving && self.draft.text != self.saved
+        self.pending.is_none() && self.draft.text != self.saved.as_deref().unwrap_or_default()
     }
 }
 
-fn save(path: &Path, text: &str) -> io::Result<()> {
-    // Publish only after the complete snapshot has been written. Never remove
-    // a temp file that this attempt did not create.
-    let mut name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "note needs a file name"))?
-        .to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let temp = path.with_file_name(name);
-    let mut file = fs::File::create_new(&temp)?;
-    let result = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
-    drop(file);
-    let result = result.and_then(|()| fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
+impl Drop for Note {
+    fn drop(&mut self) {
+        if let Some(pending) = &self.pending {
+            if let Err(error) = pending.write(&self.path) {
+                eprintln!("Could not save {}: {error}", self.path.display());
+            }
+        }
     }
-    result
+}
+
+struct PendingSave {
+    text: String,
+    previous: Option<String>,
+    result: OnceLock<Result<(), String>>,
+}
+
+impl PendingSave {
+    fn write(&self, path: &Path) -> Result<(), String> {
+        // Closing may drop the task before it starts. Finish the same requested save once.
+        self.result
+            .get_or_init(|| {
+                save(path, self.previous.as_deref(), &self.text).map_err(|e| e.to_string())
+            })
+            .clone()
+    }
+}
+
+fn read_note(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn save(path: &Path, previous: Option<&str>, text: &str) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    staged.write_all(text.as_bytes())?;
+    staged.as_file().sync_all()?;
+    let staged = staged.into_temp_path();
+
+    if read_note(path)?.as_deref() != previous {
+        return Err(io::Error::other(
+            "The note changed on disk. Copy your draft before reopening the file.",
+        ));
+    }
+    if previous.is_some() {
+        staged.persist(path)?;
+    } else {
+        staged.persist_noclobber(path)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
 enum Msg {
     Save,
-    Saved(Result<String, String>),
+    Saved(Result<(), String>),
 }
 
 struct SavedNote;
@@ -76,24 +115,22 @@ impl Program for SavedNote {
     fn update(note: &mut Note, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Save if note.can_save() => {
-                note.saving = true;
                 note.error = None;
                 let path = note.path.clone();
-                let snapshot = note.draft.text.clone();
-                Task::spawn_blocking(
-                    move || {
-                        save(&path, &snapshot)
-                            .map(|()| snapshot)
-                            .map_err(|e| e.to_string())
-                    },
-                    Msg::Saved,
-                )
+                let pending = Arc::new(PendingSave {
+                    text: note.draft.text.clone(),
+                    previous: note.saved.clone(),
+                    result: OnceLock::new(),
+                });
+                note.pending = Some(Arc::clone(&pending));
+                Task::spawn_blocking(move || pending.write(&path), Msg::Saved)
             }
             Msg::Saved(result) => {
-                note.saving = false;
-                match result {
-                    Ok(snapshot) => note.saved = snapshot,
-                    Err(error) => note.error = Some(error),
+                if let Some(pending) = note.pending.take() {
+                    match result {
+                        Ok(()) => note.saved = Some(pending.text.clone()),
+                        Err(error) => note.error = Some(error),
+                    }
                 }
                 Task::none()
             }
@@ -116,7 +153,7 @@ impl Program for SavedNote {
                         .focusable(true)
                         .on_press_maybe(note.can_save().then_some(Msg::Save)),
                 );
-                let status = if note.saving {
+                let status = if note.pending.is_some() {
                     "Saving…"
                 } else if note.error.is_some() {
                     "Save failed; draft kept"
@@ -208,11 +245,45 @@ mod tests {
     fn save_completion_does_not_overwrite_a_newer_edit() {
         let dir = tempfile::tempdir().unwrap();
         let mut note = Note::open(dir.path().join("note.txt")).unwrap();
+        note.draft.text = "older snapshot".into();
+        let _task = SavedNote::update(&mut note, Msg::Save);
         note.draft.text = "newer draft".into();
-        note.saving = true;
-        let _ = SavedNote::update(&mut note, Msg::Saved(Ok("older snapshot".into())));
+        let _ = SavedNote::update(&mut note, Msg::Saved(Ok(())));
         assert_eq!(note.draft.text, "newer draft");
-        assert_eq!(note.saved, "older snapshot");
+        assert_eq!(note.saved.as_deref(), Some("older snapshot"));
         assert!(note.can_save());
+    }
+
+    #[test]
+    fn preserves_external_edits_and_new_files() {
+        for exists_at_open in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("note.txt");
+            if exists_at_open {
+                fs::write(&path, "original").unwrap();
+            }
+            let mut app = TestHarness::<SavedNote>::new(Note::open(path.clone()).unwrap(), SIZE);
+            fs::write(&path, "outside edit").unwrap();
+            edit(&mut app, "local draft");
+            click_save_and_settle(&mut app);
+
+            assert_eq!(fs::read_to_string(&path).unwrap(), "outside edit");
+            assert_eq!(app.app.model.draft.text, "local draft");
+            assert!(app.texts().iter().any(|s| s == "Save failed; draft kept"));
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn closing_finishes_the_requested_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        let mut note = Note::open(path.clone()).unwrap();
+        note.draft.text = "requested snapshot".into();
+        let task = SavedNote::update(&mut note, Msg::Save);
+        note.draft.text = "unrequested edit".into();
+        drop(task);
+        drop(note);
+        assert_eq!(fs::read_to_string(path).unwrap(), "requested snapshot");
     }
 }
