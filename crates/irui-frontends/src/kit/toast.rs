@@ -35,7 +35,7 @@
 
 use crate::ui::Ui;
 use crate::widget::Button;
-use irui_core::geom::{Align, Color, Edges, Style};
+use irui_core::geom::{Align, Color, Edges, Shadow, Style};
 use std::time::{Duration, Instant};
 
 /// How a toast is coloured.
@@ -206,25 +206,35 @@ pub fn show_toasts_at<M>(ui: &mut Ui<'_, M>, toasts: &mut Toasts, now: Instant) 
         return;
     }
     let mut dismissed = None;
+    let theme = *ui.theme();
     let close = Style::default()
-        .bg(Color::from_hex(0x3a3a46))
+        .bg(theme.surface)
+        .fg(theme.text)
+        .border(theme.border)
         .padding(Edges::symmetric(6.0, 2.0))
         .size(24.0, 24.0);
     ui.scope("irui-toasts", |ui| {
         ui.column(Style::default().gap(6.0).align(Align::End), |ui| {
             for t in &toasts.items {
+                let accent = match t.level {
+                    ToastLevel::Info => theme.accent,
+                    ToastLevel::Success => theme.success,
+                    ToastLevel::Warning => theme.warning,
+                    ToastLevel::Error => theme.danger,
+                };
                 ui.key(t.id);
                 ui.row(
                     Style::default()
-                        .bg(Color::from_hex(0x24242e))
-                        .border(t.level.color())
-                        .radius(6.0)
+                        .bg(theme.surface_raised)
+                        .border(accent)
+                        .radius(theme.radius_md)
+                        .shadow(Shadow::soft())
                         .padding(Edges::symmetric(10.0, 6.0))
                         .gap(10.0)
                         .align(Align::Center),
                     |ui| {
-                        ui.spacer(Style::default().size(4.0, 16.0).bg(t.level.color()));
-                        ui.label_styled(&t.text, Style::default().fg(Color::WHITE));
+                        ui.spacer(Style::default().size(4.0, 16.0).radius(2.0).bg(accent));
+                        ui.label_styled(&t.text, Style::default().fg(theme.text));
                         if ui.add(Button::new("x").style(close.clone())).clicked() {
                             dismissed = Some(t.id);
                         }

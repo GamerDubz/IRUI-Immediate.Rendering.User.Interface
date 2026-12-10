@@ -457,7 +457,7 @@ impl FieldGeom {
                 scroll: 0.0,
             };
         }
-        let y = rect.y + (rect.h - measure(text).h) / 2.0;
+        let y = rect.y + (rect.h - line_h) / 2.0;
         let scroll = caret.map_or(0.0, |c| {
             (measure(&text[..text.floor_char_boundary(c)]).w - inner_w + 2.0).max(0.0)
         });
@@ -1033,7 +1033,7 @@ mod tests {
         let g = FieldGeom::new(r, &st, "hello", Some(5), &m);
         assert_eq!(
             (g.x, g.y, g.inner_w, g.scroll, g.multiline),
-            (8.0, 5.0, 100.0, 0.0, false)
+            (8.0, 6.25, 100.0, 0.0, false)
         );
         assert_eq!(g.hit("hello", 8.0 + 24.0, 10.0, &m), 2);
         assert_eq!(g.hit("hello", 8.0 + 26.0, 10.0, &m), 3);

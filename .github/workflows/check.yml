@@ -44,6 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig1-dev
       - run: cargo +stable check --locked -p irui --no-default-features --features window,shaped-text,clipboard --all-targets
       - run: cargo +stable test --locked -p irui --no-default-features --features png-output,svg-icons
 
@@ -55,7 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xdotool libxkbcommon-x11-0
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xdotool libxkbcommon-x11-0 libfontconfig1-dev
       - run: cargo +stable test --locked -p irui --test idle
       - run: cargo +stable test --locked -p irui --features mcp --test automation
       - run: cargo +stable build --locked -p irui --example windowed_cpu --features window,softbuffer,automation

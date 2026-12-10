@@ -163,18 +163,20 @@ put complete apps side by side and map every common call.
 
 ## Cargo features
 
-The default features are `window` and `accesskit-winit`. For a headless,
-terminal or embedded build without them, depend on
+The default features are `window`, `accesskit-winit`, `shaped-text`,
+`clipboard`, and `grapheme`. For a headless, terminal, or embedded build,
+depend on
 `irui = { version = "0.1", default-features = false }` and add back what you
 need. Commonly used features:
 
 | Feature | Adds |
 | --- | --- |
 | `window` (default) | Native windows (winit), the wgpu GPU renderer and HiDPI scaling |
-| `shaped-text` | Unicode shaping and glyph rasterization from system fonts (cosmic-text) |
+| `shaped-text` (default) | Unicode shaping and glyph rasterization from system fonts (cosmic-text) |
 | `softbuffer` | A CPU-rendered window for machines without a usable GPU |
 | `accesskit`, `accesskit-winit` (default) | Accessibility tree conversion and live platform accessibility |
-| `clipboard`, `file-dialog` | OS clipboard and native file dialogs |
+| `clipboard` (default), `file-dialog` | OS clipboard and native file dialogs |
+| `grapheme` (default) | Moves and deletes whole grapheme clusters in text fields |
 | `svg-icons`, `png-output` | Small rasterized SVG icons; PNG screenshots for the CLI |
 | `automation` | A loopback endpoint (`IRUI_AUTOMATION=1`) that tests and AI agents use to drive a running app |
 | `mcp` | The `irui` CLI and its [MCP server](docs/cli.md), which can attach to any app built with `automation` |
@@ -305,10 +307,10 @@ still evolving:
 
 ## Platform and text behavior
 
-The `window` feature enables native windows. Enable `window,shaped-text`
-for Unicode glyph masks from system fonts. The GPU atlas has a fixed
-budget and can fall back to bitmap glyphs. Full text-run shaping and
-color emoji are outside the current glyph interface.
+Windowed apps use system fonts by default. The CPU and GPU renderers
+shape text runs for kerning, ligatures, and font fallback. Glyphs use
+single-channel coverage, including emoji. The GPU atlas has a fixed
+budget and falls back to bitmap glyphs when it fills.
 
 An `App` owns one window's scene. Multiple windows are coordinated by
 the host. Layout, input and the accessibility tree use logical pixels; the

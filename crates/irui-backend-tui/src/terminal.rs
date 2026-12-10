@@ -162,6 +162,11 @@ impl<W: std::io::Write> GpuDevice for TerminalDevice<W> {
                         };
                     }
                 }
+                DisplayItem::Border { .. }
+                | DisplayItem::Shadow { .. }
+                | DisplayItem::Line { .. }
+                | DisplayItem::PushClip { .. }
+                | DisplayItem::PopClip => {}
             }
         }
         self.buf.clear();

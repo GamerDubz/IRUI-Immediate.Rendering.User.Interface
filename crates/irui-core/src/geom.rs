@@ -20,6 +20,26 @@ pub(crate) fn roundf(x: f32) -> f32 {
         ceilf(x - 0.5)
     }
 }
+/// Square root without libm (for `no_std` SDF rendering).
+#[inline]
+pub(crate) fn sqrtf(x: f32) -> f32 {
+    #[cfg(feature = "std")]
+    {
+        x.sqrt()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        if x <= 0.0 || !x.is_finite() {
+            return if x == 0.0 { 0.0 } else { f32::NAN };
+        }
+        // Fast IEEE-754 initial guess + 3 Newton-Raphson steps (~24-bit precision).
+        let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1fc0_0000);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        y
+    }
+}
 
 macro_rules! methods {
     ($(impl $ty:ty { $($item:item)* })*) => { $(impl $ty { $($item)* })* };
@@ -431,6 +451,49 @@ pub enum Justify {
     SpaceBetween,
 }
 
+/// Soft drop shadow drawn analytically behind a box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    /// Shadow offset from the box in logical pixels.
+    pub offset: Point,
+    /// Blur radius in logical pixels (higher = softer falloff).
+    pub blur: f32,
+    /// Outward expansion (or inward shrink if negative) before blurring.
+    pub spread: f32,
+    /// Shadow tint (typically low-alpha black).
+    pub color: Color,
+}
+impl Shadow {
+    /// Creates a drop shadow with explicit offset, blur, spread, and color.
+    pub const fn new(offset: Point, blur: f32, spread: f32, color: Color) -> Self {
+        Self {
+            offset,
+            blur,
+            spread,
+            color,
+        }
+    }
+    /// Subtle card elevation shadow.
+    pub const fn soft() -> Self {
+        Self::new(Point { x: 0.0, y: 2.0 }, 8.0, 0.0, Color::rgba(0, 0, 0, 56))
+    }
+    /// Elevated shadow for floating popups, tooltips, menus, and modals.
+    pub const fn elevated() -> Self {
+        Self::new(
+            Point { x: 0.0, y: 6.0 },
+            18.0,
+            0.0,
+            Color::rgba(0, 0, 0, 96),
+        )
+    }
+    #[inline]
+    pub(crate) fn hash(&self) -> u64 {
+        let a = ((self.offset.x.to_bits() as u64) << 32) | self.offset.y.to_bits() as u64;
+        let b = ((self.blur.to_bits() as u64) << 32) | self.spread.to_bits() as u64;
+        mix_u64(mix_u64(a, b), self.color.to_argb() as u64)
+    }
+}
+
 /// Layout and paint properties for one node. Build one with the chained setters, starting from `Style::default()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Style {
@@ -438,8 +501,14 @@ pub struct Style {
     pub bg: Option<Color>,
     /// Text and foreground colour.
     pub fg: Color,
-    /// One-pixel border colour; `None` draws no border.
+    /// Border colour; `None` draws no border.
     pub border: Option<Color>,
+    /// Border thickness in logical pixels (default `1.0`).
+    pub border_width: f32,
+    /// Optional drop shadow drawn behind this node.
+    pub shadow: Option<Shadow>,
+    /// Clip descendant painting to this container's rectangular bounds.
+    pub clip: bool,
     /// Space between the border and the children.
     pub padding: Edges,
     /// Space outside the border.
@@ -473,6 +542,9 @@ impl Default for Style {
             bg: None,
             fg: Self::DEFAULT_FG,
             border: None,
+            border_width: 1.0,
+            shadow: None,
+            clip: false,
             padding: Edges::ZERO,
             margin: Edges::ZERO,
             gap: 0.0,
@@ -529,8 +601,14 @@ impl Style {
         font_size(v: f32) => font_size = v;
         /// Sets the corner radius.
         radius(v: f32) => radius = v;
-        /// Draws a one-pixel border in this colour.
+        /// Draws a border in this colour (1 px by default; adjust with [`border_width`](Self::border_width)).
         border(v: Color) => border = Some(v);
+        /// Sets the border thickness in logical pixels.
+        border_width(v: f32) => border_width = v.max(0.0);
+        /// Draws a soft drop shadow behind this node.
+        shadow(v: Shadow) => shadow = Some(v);
+        /// Clips descendant painting to this container's rectangular bounds.
+        clip() => clip = true;
         /// Lays children out in this many equal columns (at least 1).
         grid_cols(v: usize) => grid_cols = Some(v.max(1));
         /// Lays children out left to right.
@@ -554,7 +632,8 @@ impl Style {
             ^ (((self.fg.to_argb() as u64) << 32)
                 | (self.direction as u64)
                 | ((self.align as u64) << 2)
-                | ((self.justify as u64) << 4)))
+                | ((self.justify as u64) << 4)
+                | ((self.clip as u64) << 6)))
             .wrapping_mul(K2);
         let a3 = (0x6c62_272e_07bb_0142u64 ^ pair(self.font_size, self.radius)).wrapping_mul(K3);
 
@@ -566,10 +645,16 @@ impl Style {
         let c0 = (b0 ^ pair(self.gap, self.grow)).wrapping_mul(K0);
         let c1 = (b1 ^ self.width.map_or(0, |v| v.to_bits() as u64 + 1)).wrapping_mul(K1);
         let c2 = (b2 ^ self.height.map_or(0, |v| v.to_bits() as u64 + 1)).wrapping_mul(K2);
-        let c3 = match self.grid_cols {
+        let mut c3 = match self.grid_cols {
             Some(n) => (b3 ^ (n as u64 + 1)).wrapping_mul(K3),
             None => b3,
         };
+        if self.border_width != 1.0 {
+            c3 = (c3 ^ (self.border_width.to_bits() as u64)).wrapping_mul(K3);
+        }
+        if let Some(sh) = self.shadow {
+            c3 = (c3 ^ (sh.hash() | 1)).wrapping_mul(K3);
+        }
         let h = (c0 ^ c1.rotate_left(17)) ^ (c2.rotate_left(31) ^ c3.rotate_left(47));
         h ^ (h >> 29)
     }

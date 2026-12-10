@@ -55,6 +55,59 @@ const BODY_KEY: u64 = 0x424f_4459_0000;
 const TIP_KEY: u64 = 0x5449_5000;
 const GHOST_KEY: u64 = 0x4748_4f53_5400;
 
+struct ChevronIcon {
+    down: bool,
+    color: Color,
+}
+
+impl CustomWidget for ChevronIcon {
+    fn measure(&self, _: Size) -> Size {
+        Size::new(12.0, 12.0)
+    }
+    fn damage_key(&self) -> u64 {
+        mix_u64(self.color.to_argb() as u64, self.down as u64)
+    }
+    fn paint(&self, rect: Rect, out: &mut Vec<DisplayItem>) {
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        let d = (rect.w.min(rect.h) * 0.28).max(2.5);
+        let w = 1.6;
+        if self.down {
+            let l = Point::new(cx - d, cy - d * 0.45);
+            let m = Point::new(cx, cy + d * 0.55);
+            let r = Point::new(cx + d, cy - d * 0.45);
+            out.push(DisplayItem::Line {
+                a: l,
+                b: m,
+                width: w,
+                color: self.color,
+            });
+            out.push(DisplayItem::Line {
+                a: m,
+                b: r,
+                width: w,
+                color: self.color,
+            });
+        } else {
+            let t = Point::new(cx - d * 0.45, cy - d);
+            let m = Point::new(cx + d * 0.55, cy);
+            let b = Point::new(cx - d * 0.45, cy + d);
+            out.push(DisplayItem::Line {
+                a: t,
+                b: m,
+                width: w,
+                color: self.color,
+            });
+            out.push(DisplayItem::Line {
+                a: m,
+                b,
+                width: w,
+                color: self.color,
+            });
+        }
+    }
+}
+
 impl<M> Ui<'_, M> {
     /// The theme widgets are drawn with this frame.
     pub fn theme(&self) -> &Theme {
@@ -173,6 +226,7 @@ impl<M> Ui<'_, M> {
             .bg(t.surface_raised)
             .border(t.border)
             .radius(t.radius_sm)
+            .shadow(Shadow::soft())
             .padding(Edges::symmetric(8.0, 4.0));
         let at = Point::new(r.x, r.bottom() + t.space_sm);
         self.floating_keyed(mix_u64(id, TIP_KEY), at, style, |ui| {
@@ -242,7 +296,7 @@ impl<M> Ui<'_, M> {
                 .bg(if state { t.accent } else { t.track })
                 .justify(if state { Justify::End } else { Justify::Start });
             if focused {
-                track = track.border(t.focus);
+                track = track.border(t.focus).border_width(1.5);
             }
             ui.container(track, |ui| {
                 ui.spacer(
@@ -323,9 +377,12 @@ impl<M> Ui<'_, M> {
             header
         };
         self.container(header, |ui| {
-            ui.label_styled(
-                if open { "v" } else { ">" },
-                Style::default().fg(t.text_muted),
+            ui.custom(
+                Box::new(ChevronIcon {
+                    down: open,
+                    color: t.text_muted,
+                }),
+                Style::default(),
             );
             ui.label_styled(title, Style::default().font_size(t.font_size_lg));
         });
@@ -368,6 +425,7 @@ impl<M> Ui<'_, M> {
             .bg(t.surface_raised)
             .border(t.border)
             .radius(t.radius_md)
+            .shadow(Shadow::elevated())
             .padding_all(t.space_sm)
             .gap(2.0)
     }
@@ -429,7 +487,13 @@ impl<M> Ui<'_, M> {
             });
         self.container(trigger, |ui| {
             ui.label_styled(current, Style::default().grow(1.0));
-            ui.label_styled("v", Style::default().fg(t.text_muted));
+            ui.custom(
+                Box::new(ChevronIcon {
+                    down: true,
+                    color: t.text_muted,
+                }),
+                Style::default(),
+            );
         });
         self.set_access(id, AccessRole::Button, current);
         let mut changed = false;
@@ -512,6 +576,7 @@ impl<M> Ui<'_, M> {
                 .bg(t.surface)
                 .border(t.border)
                 .radius(t.radius_lg)
+                .shadow(Shadow::elevated())
                 .width((vp.w - 2.0 * t.space_lg).min(420.0));
             ui.window(title, win, f);
             if ui.ext.modal == modal {
@@ -559,6 +624,7 @@ impl<M> Ui<'_, M> {
             let ghost = Style::default()
                 .size(d.size.w, d.size.h)
                 .radius(t.radius_md)
+                .shadow(Shadow::soft())
                 .bg(t.accent.with_alpha(70))
                 .border(t.accent);
             let at = Point::new(m.x - d.grab.x, m.y - d.grab.y);

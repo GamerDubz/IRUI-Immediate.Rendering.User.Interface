@@ -47,10 +47,11 @@ path = "src/bin/irui.rs"
 required-features = ["mcp"]
 
 [features]
-# A real window (`irui::run`) with live platform accessibility out of the
-# box. Headless, terminal, web and embedded users opt out with
+# A real window (`irui::run`) with crisp shaped typography, OS clipboard,
+# grapheme editing, and live platform accessibility out of the box.
+# Headless, terminal, web, and embedded users opt out with
 # `default-features = false`; the irui-core crate itself never has deps.
-default = ["window", "accesskit-winit"]
+default = ["window", "accesskit-winit", "shaped-text", "clipboard", "grapheme"]
 # Real window + GPU backend (winit + wgpu) over the batched scene, with
 # HiDPI scale-factor handling.
 window = ["irui-backend-gpu/window"]

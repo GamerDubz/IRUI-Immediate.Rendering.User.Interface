@@ -479,6 +479,7 @@ impl Cursor<'_> {
             direction,
             align,
             justify,
+            ..Style::default()
         };
         Ok(NodeSnapshot {
             id,

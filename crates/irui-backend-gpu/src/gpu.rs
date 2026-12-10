@@ -26,11 +26,131 @@ mod glyph_atlas;
 #[path = "glyph_atlas_shelf.rs"]
 mod shelf;
 
-const SHADER: &str = r#"struct U{vp:vec2<f32>};@group(0)@binding(0)var<uniform> u:U;@group(0)@binding(1)var atlas:texture_2d<f32>;@group(0)@binding(2)var samp:sampler;
-struct Vi{@location(0)c:vec2<f32>,@location(1)r:vec4<f32>,@location(2)col:vec4<f32>,@location(3)uv:vec4<f32>,@location(4)rk:vec2<f32>};
-struct Vo{@builtin(position)p:vec4<f32>,@location(0)uv:vec2<f32>,@location(1)col:vec4<f32>,@location(2)r:vec4<f32>,@location(3)rk:vec2<f32>,@location(4)fp:vec2<f32>};
-@vertex fn vs(v:Vi)->Vo{let p=v.r.xy+v.c*v.r.zw;return Vo(vec4<f32>(p.x/u.vp.x*2.-1.,1.-p.y/u.vp.y*2.,0.,1.),mix(v.uv.xy,v.uv.zw,v.c),v.col,v.r,v.rk,p);}
-@fragment fn fs(f:Vo)->@location(0)vec4<f32>{if f.rk.y>.5{return vec4<f32>(f.col.rgb,f.col.a*textureSample(atlas,samp,f.uv).r);}let h=f.r.zw*.5;let r=min(f.rk.x,min(h.x,h.y));let q=abs(f.fp-(f.r.xy+h))-h+vec2<f32>(r);let a=smoothstep(.5,-.5,length(max(q,vec2<f32>(0.)))+min(max(q.x,q.y),0.)-r);if a<=.001{discard;}return vec4<f32>(f.col.rgb,f.col.a*a);}"#;
+const SHADER: &str = r#"struct U {
+    vp: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+
+struct Vi {
+    @location(0) c: vec2<f32>,
+    @location(1) r: vec4<f32>,
+    @location(2) col: vec4<f32>,
+    @location(3) uv: vec4<f32>,
+    @location(4) rk: vec2<f32>,
+};
+
+struct Vo {
+    @builtin(position) p: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) col: vec4<f32>,
+    @location(2) r: vec4<f32>,
+    @location(3) rk: vec2<f32>,
+    @location(4) fp: vec2<f32>,
+    @location(5) param: vec4<f32>,
+};
+
+fn rounded_box_sdf(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
+    let h = rect.zw * 0.5;
+    let r = min(radius, min(h.x, h.y));
+    let q = abs(p - (rect.xy + h)) - h + vec2<f32>(r);
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+@vertex fn vs(v: Vi) -> Vo {
+    let p = v.r.xy + v.c * v.r.zw;
+    let ndc = vec4<f32>(p.x / u.vp.x * 2.0 - 1.0, 1.0 - p.y / u.vp.y * 2.0, 0.0, 1.0);
+    return Vo(ndc, mix(v.uv.xy, v.uv.zw, v.c), v.col, v.r, v.rk, p, v.uv);
+}
+
+@fragment fn fs(f: Vo) -> @location(0) vec4<f32> {
+    let kind = f.rk.y;
+    if kind > 0.5 && kind < 1.5 {
+        return vec4<f32>(f.col.rgb, f.col.a * textureSampleLevel(atlas, samp, f.uv, 0.0).r);
+    }
+    if kind >= 1.5 && kind < 2.5 {
+        let a = f.param.xy;
+        let b = f.param.zw;
+        let ab = b - a;
+        let len_sq = dot(ab, ab);
+        var t = 0.0;
+        if len_sq > 1e-6 {
+            t = clamp(dot(f.fp - a, ab) / len_sq, 0.0, 1.0);
+        }
+        let d = length(f.fp - (a + ab * t)) - f.rk.x;
+        let alpha = smoothstep(0.5, -0.5, d);
+        if alpha <= 0.001 {
+            discard;
+        }
+        return vec4<f32>(f.col.rgb, f.col.a * alpha);
+    }
+    if kind >= 2.5 && kind < 3.5 {
+        let bw = max(f.param.x, 0.5);
+        let d_out = rounded_box_sdf(f.fp, f.r, f.rk.x);
+        let inner = vec4<f32>(
+            f.r.x + bw,
+            f.r.y + bw,
+            max(f.r.z - 2.0 * bw, 0.0),
+            max(f.r.w - 2.0 * bw, 0.0)
+        );
+        let d_in = rounded_box_sdf(f.fp, inner, max(f.rk.x - bw, 0.0));
+        let a_out = smoothstep(0.5, -0.5, d_out);
+        let a_in = smoothstep(0.5, -0.5, d_in);
+        let alpha = max(a_out - a_in, 0.0);
+        if alpha <= 0.001 {
+            discard;
+        }
+        return vec4<f32>(f.col.rgb, f.col.a * alpha);
+    }
+    if kind >= 3.5 {
+        let blur = max((f.r.z - f.param.z) * 0.25, 0.5);
+        let d = rounded_box_sdf(f.fp, f.param, f.rk.x);
+        let t = clamp(1.0 - (d + blur * 0.5) / (blur * 2.0), 0.0, 1.0);
+        let alpha = t * t * (3.0 - 2.0 * t);
+        if alpha <= 0.001 {
+            discard;
+        }
+        return vec4<f32>(f.col.rgb, f.col.a * alpha);
+    }
+    let d = rounded_box_sdf(f.fp, f.r, f.rk.x);
+    let alpha = smoothstep(0.5, -0.5, d);
+    if alpha <= 0.001 {
+        discard;
+    }
+    return vec4<f32>(f.col.rgb, f.col.a * alpha);
+}
+
+@fragment fn fs_img(f: Vo) -> @location(0) vec4<f32> {
+    let texel = textureSampleLevel(atlas, samp, f.uv, 0.0);
+    let d = rounded_box_sdf(f.fp, f.r, f.rk.x);
+    let mask = smoothstep(0.5, -0.5, d);
+    let alpha = texel.a * mask;
+    if alpha <= 0.001 {
+        discard;
+    }
+    return vec4<f32>(texel.rgb, alpha);
+}
+"#;
+
+#[derive(Clone, Copy, Debug)]
+enum DrawCmd {
+    Instanced {
+        start: u32,
+        end: u32,
+        scissor: [u32; 4],
+    },
+    Image {
+        key: u64,
+        instance: u32,
+        scissor: [u32; 4],
+    },
+}
+
+struct GpuImage {
+    source: ImageData,
+    bind_group: Option<BindGroup>,
+}
 
 /// One instanced quad (Glacex-style): a shared unit-quad vertex buffer plus
 /// per-instance rect/color/uv/radius-kind data, expanded in the shader.
@@ -175,11 +295,68 @@ fn push_quad(
     push_quad_rgba(insts, r, uv, sz, c4_lin(color, lin), radius, kind);
 }
 
-fn push_border(insts: &mut Vec<InstanceData>, r: Rect, color: Color, lin: bool) {
-    let rgba = c4_lin(color, lin);
-    for br in border_rects(r) {
-        push_quad_rgba(insts, br, [0.0; 2], [0.0; 2], rgba, 0.0, 0.0);
+fn push_border(
+    insts: &mut Vec<InstanceData>,
+    r: Rect,
+    color: Color,
+    radius: f32,
+    width: f32,
+    lin: bool,
+) {
+    if color.a == 0 || width <= 0.0 || r.is_empty() {
+        return;
     }
+    insts.push(InstanceData {
+        rect: [r.x, r.y, r.w, r.h],
+        color: c4_lin(color, lin),
+        uv_rect: [width, 0.0, 0.0, 0.0],
+        radius_kind: [radius, 3.0],
+    });
+}
+
+fn push_shadow(
+    insts: &mut Vec<InstanceData>,
+    r: Rect,
+    radius: f32,
+    blur: f32,
+    color: Color,
+    lin: bool,
+) {
+    if color.a == 0 || r.is_empty() {
+        return;
+    }
+    let pad = (blur.max(0.0) * 2.0).max(1.0);
+    insts.push(InstanceData {
+        rect: [r.x - pad, r.y - pad, r.w + 2.0 * pad, r.h + 2.0 * pad],
+        color: c4_lin(color, lin),
+        uv_rect: [r.x, r.y, r.w, r.h],
+        radius_kind: [radius, 4.0],
+    });
+}
+
+fn push_line(
+    insts: &mut Vec<InstanceData>,
+    a: Point,
+    b: Point,
+    width: f32,
+    color: Color,
+    lin: bool,
+) {
+    if color.a == 0 || width <= 0.0 {
+        return;
+    }
+    let hw = (width * 0.5).max(0.5);
+    let pad = hw + 1.5;
+    let x0 = a.x.min(b.x) - pad;
+    let y0 = a.y.min(b.y) - pad;
+    let x1 = a.x.max(b.x) + pad;
+    let y1 = a.y.max(b.y) + pad;
+    insts.push(InstanceData {
+        rect: [x0, y0, x1 - x0, y1 - y0],
+        color: c4_lin(color, lin),
+        uv_rect: [a.x, a.y, b.x, b.y],
+        radius_kind: [hw, 2.0],
+    });
 }
 
 fn valid_mask(g: &GlyphImage) -> bool {
@@ -188,7 +365,30 @@ fn valid_mask(g: &GlyphImage) -> bool {
         && (g.width as usize).checked_mul(g.height as usize) == Some(g.alpha.len())
 }
 
+#[cfg(feature = "shaped-text")]
+fn valid_mask_ref(g: &GlyphRef<'_>) -> bool {
+    g.advance.is_finite()
+        && g.advance >= 0.0
+        && (g.width as usize).checked_mul(g.height as usize) == Some(g.alpha.len())
+}
+
 fn glyph_placement([w, h]: [u32; 2], x: u32, y: u32, g: &GlyphImage) -> AtlasGlyph {
+    let (wf, hf) = (w as f32, h as f32);
+    AtlasGlyph {
+        u0: x as f32 / wf,
+        v0: y as f32 / hf,
+        u1: (x + g.width) as f32 / wf,
+        v1: (y + g.height) as f32 / hf,
+        left: g.left as f32,
+        top: g.top as f32,
+        w: g.width as f32,
+        h: g.height as f32,
+        advance: g.advance,
+    }
+}
+
+#[cfg(feature = "shaped-text")]
+fn glyph_placement_ref([w, h]: [u32; 2], x: u32, y: u32, g: &GlyphRef<'_>) -> AtlasGlyph {
     let (wf, hf) = (w as f32, h as f32);
     AtlasGlyph {
         u0: x as f32 / wf,
@@ -219,6 +419,17 @@ fn bitmap_mask(w: u32, h: u32) -> Vec<u8> {
 }
 
 fn write_mask(px: &mut [u8], stride: u32, x: u32, y: u32, g: &GlyphImage) {
+    if g.width == 0 || g.height == 0 {
+        return;
+    }
+    for (row, src) in g.alpha.chunks_exact(g.width as usize).enumerate() {
+        let d = (y as usize + row) * stride as usize + x as usize;
+        px[d..d + src.len()].copy_from_slice(src);
+    }
+}
+
+#[cfg(feature = "shaped-text")]
+fn write_mask_ref(px: &mut [u8], stride: u32, x: u32, y: u32, g: &GlyphRef<'_>) {
     if g.width == 0 || g.height == 0 {
         return;
     }
@@ -267,100 +478,262 @@ fn upload_mask(
     );
 }
 
-fn build_instances(
+fn rect_to_scissor(r: Rect, viewport: Size, [tw, th]: [u32; 2]) -> [u32; 4] {
+    if tw == 0 || th == 0 || r.is_empty() {
+        return [0, 0, 0, 0];
+    }
+    let sx = if viewport.w > 0.0 {
+        tw as f32 / viewport.w
+    } else {
+        1.0
+    };
+    let sy = if viewport.h > 0.0 {
+        th as f32 / viewport.h
+    } else {
+        1.0
+    };
+    let x0 = (r.x * sx).floor().clamp(0.0, tw as f32) as u32;
+    let y0 = (r.y * sy).floor().clamp(0.0, th as f32) as u32;
+    let x1 = (r.right() * sx).ceil().clamp(0.0, tw as f32) as u32;
+    let y1 = (r.bottom() * sy).ceil().clamp(0.0, th as f32) as u32;
+    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+}
+
+fn intersect_scissor(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    let x0 = a[0].max(b[0]);
+    let y0 = a[1].max(b[1]);
+    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_bitmap_fallback(
     insts: &mut Vec<InstanceData>,
-    items: &[DisplayItem],
-    inr: &Interner,
+    ch: char,
+    x: f32,
+    y: f32,
+    size: f32,
+    lh: f32,
+    text_rgba: [f32; 4],
+    bsize: [u32; 2],
+) {
+    let adv = char_advance(ch, size);
+    if ch == ' ' {
+        return;
+    }
+    let bitmap_width = bsize[0] as f32;
+    let uv_w = 5.0 / bitmap_width;
+    let uv_h = ATLAS_H as f32 / bsize[1] as f32;
+    if (' '..='~').contains(&ch) {
+        let u0 = ((ch as u32) - 32) as f32 * 5.0 / bitmap_width;
+        push_quad_rgba(
+            insts,
+            Rect::new(x, y, adv * 0.85, lh),
+            [u0, 0.0],
+            [uv_w, uv_h],
+            text_rgba,
+            0.0,
+            1.0,
+        );
+    } else {
+        for br in border_rects(Rect::new(x, y, adv * 0.8, lh)) {
+            push_quad_rgba(insts, br, [0.0; 2], [0.0; 2], text_rgba, 0.0, 0.0);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_char_text(
+    insts: &mut Vec<InstanceData>,
+    t: &TextItem,
+    raw: &str,
     lin: bool,
     bsize: [u32; 2],
     aligned: bool,
     mut lookup: impl FnMut(char, f32) -> Option<AtlasGlyph>,
 ) {
+    let lh = t.size * 1.25;
+    if !lh.is_finite() || lh <= 0.0 || t.color.a == 0 {
+        return;
+    }
+    let text_rgba = c4_lin(t.color, lin);
+    let mut x = t.origin.x;
+    let vis = if raw.is_ascii() {
+        std::borrow::Cow::Borrowed(raw)
+    } else {
+        visual_order(raw)
+    };
+    for ch in vis.chars() {
+        if let Some(ag) = lookup(ch, t.size) {
+            let (mut gx, mut gy) = (x + ag.left, t.origin.y + t.size * 0.9 - ag.top);
+            if aligned {
+                (gx, gy) = (gx.floor(), gy.floor());
+            }
+            if ag.w > 0.0 && ag.h > 0.0 {
+                push_quad_rgba(
+                    insts,
+                    Rect::new(gx, gy, ag.w, ag.h),
+                    [ag.u0, ag.v0],
+                    [ag.u1 - ag.u0, ag.v1 - ag.v0],
+                    text_rgba,
+                    0.0,
+                    1.0,
+                );
+            }
+            x += ag.advance;
+            continue;
+        }
+        emit_bitmap_fallback(insts, ch, x, t.origin.y, t.size, lh, text_rgba, bsize);
+        x += char_advance(ch, t.size);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_instances_with_text(
+    insts: &mut Vec<InstanceData>,
+    cmds: &mut Vec<DrawCmd>,
+    items: &[DisplayItem],
+    inr: &Interner,
+    lin: bool,
+    viewport: Size,
+    target_size: [u32; 2],
+    has_image: impl Fn(u64) -> bool,
+    mut emit_text: impl FnMut(&TextItem, &str, &mut Vec<InstanceData>),
+) {
+    cmds.clear();
+    let full_scissor = [0, 0, target_size[0], target_size[1]];
+    let mut clip_stack: Vec<[u32; 4]> = Vec::new();
+    let mut cur_scissor = full_scissor;
+    let mut span_start = insts.len() as u32;
+
+    let flush_span = |insts: &Vec<InstanceData>,
+                      cmds: &mut Vec<DrawCmd>,
+                      span_start: &mut u32,
+                      scissor: [u32; 4]| {
+        let end = insts.len() as u32;
+        if end > *span_start && scissor[2] > 0 && scissor[3] > 0 {
+            cmds.push(DrawCmd::Instanced {
+                start: *span_start,
+                end,
+                scissor,
+            });
+        }
+        *span_start = end;
+    };
+
     for item in items {
         match item {
+            DisplayItem::PushClip { rect, .. } => {
+                flush_span(insts, cmds, &mut span_start, cur_scissor);
+                clip_stack.push(cur_scissor);
+                cur_scissor =
+                    intersect_scissor(cur_scissor, rect_to_scissor(*rect, viewport, target_size));
+            }
+            DisplayItem::PopClip => {
+                flush_span(insts, cmds, &mut span_start, cur_scissor);
+                cur_scissor = clip_stack.pop().unwrap_or(full_scissor);
+            }
+            _ if cur_scissor[2] == 0 || cur_scissor[3] == 0 => {}
             DisplayItem::Rect {
                 rect,
                 color,
                 radius,
                 border,
             } => {
-                push_quad(insts, *rect, [0.0; 2], [0.0; 2], *color, *radius, 0.0, lin);
-                if let Some(bc) = border {
-                    push_border(insts, *rect, *bc, lin);
+                if color.a > 0 {
+                    push_quad(insts, *rect, [0.0; 2], [0.0; 2], *color, *radius, 0.0, lin);
                 }
+                if let Some(bc) = border {
+                    push_border(insts, *rect, *bc, *radius, 1.0, lin);
+                }
+            }
+            DisplayItem::Border {
+                rect,
+                color,
+                radius,
+                width,
+            } => {
+                push_border(insts, *rect, *color, *radius, *width, lin);
+            }
+            DisplayItem::Shadow {
+                rect,
+                radius,
+                blur,
+                color,
+            } => {
+                push_shadow(insts, *rect, *radius, *blur, *color, lin);
+            }
+            DisplayItem::Line { a, b, width, color } => {
+                push_line(insts, *a, *b, *width, *color, lin);
             }
             DisplayItem::Text(t) => {
-                let lh = t.size * 1.25;
-                if !lh.is_finite() || lh <= 0.0 || t.color.a == 0 {
-                    continue;
-                }
-                let text_rgba = c4_lin(t.color, lin);
-                let bitmap_width = bsize[0] as f32;
-                let uv_w = 5.0 / bitmap_width;
-                let uv_h = ATLAS_H as f32 / bsize[1] as f32;
-                let mut x = t.origin.x;
-                let raw = inr.resolve(t.text);
-                let vis = if raw.is_ascii() {
-                    std::borrow::Cow::Borrowed(raw)
-                } else {
-                    visual_order(raw)
-                };
-                for ch in vis.chars() {
-                    if let Some(ag) = lookup(ch, t.size) {
-                        let (mut gx, mut gy) = (x + ag.left, t.origin.y + t.size * 0.9 - ag.top);
-                        if aligned {
-                            (gx, gy) = (gx.floor(), gy.floor());
-                        }
-                        if ag.w > 0.0 && ag.h > 0.0 {
-                            push_quad_rgba(
-                                insts,
-                                Rect::new(gx, gy, ag.w, ag.h),
-                                [ag.u0, ag.v0],
-                                [ag.u1 - ag.u0, ag.v1 - ag.v0],
-                                text_rgba,
-                                0.0,
-                                1.0,
-                            );
-                        }
-                        x += ag.advance;
-                        continue;
-                    }
-                    let adv = char_advance(ch, t.size);
-                    if ch != ' ' {
-                        if (' '..='~').contains(&ch) {
-                            let u0 = ((ch as u32) - 32) as f32 * 5.0 / bitmap_width;
-                            push_quad_rgba(
-                                insts,
-                                Rect::new(x, t.origin.y, adv * 0.85, lh),
-                                [u0, 0.0],
-                                [uv_w, uv_h],
-                                text_rgba,
-                                0.0,
-                                1.0,
-                            );
-                        } else {
-                            for br in border_rects(Rect::new(x, t.origin.y, adv * 0.8, lh)) {
-                                push_quad_rgba(insts, br, [0.0; 2], [0.0; 2], text_rgba, 0.0, 0.0);
-                            }
-                        }
-                    }
-                    x += adv;
-                }
+                emit_text(t, inr.resolve(t.text), insts);
             }
             DisplayItem::Image { rect, path, radius } => {
-                push_quad(
-                    insts,
-                    *rect,
-                    [0.0; 2],
-                    [0.0; 2],
-                    image_tint(inr.resolve(*path)),
-                    *radius,
-                    0.0,
-                    lin,
-                );
+                let raw_path = inr.resolve(*path);
+                let key = image_key(raw_path);
+                if has_image(key) {
+                    flush_span(insts, cmds, &mut span_start, cur_scissor);
+                    let idx = insts.len() as u32;
+                    push_quad_rgba(
+                        insts,
+                        *rect,
+                        [0.0, 0.0],
+                        [1.0, 1.0],
+                        [1.0, 1.0, 1.0, 1.0],
+                        *radius,
+                        0.0,
+                    );
+                    cmds.push(DrawCmd::Image {
+                        key,
+                        instance: idx,
+                        scissor: cur_scissor,
+                    });
+                    span_start = insts.len() as u32;
+                } else {
+                    push_quad(
+                        insts,
+                        *rect,
+                        [0.0; 2],
+                        [0.0; 2],
+                        image_tint(raw_path),
+                        *radius,
+                        0.0,
+                        lin,
+                    );
+                }
             }
         }
     }
+    flush_span(insts, cmds, &mut span_start, cur_scissor);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_instances(
+    insts: &mut Vec<InstanceData>,
+    cmds: &mut Vec<DrawCmd>,
+    items: &[DisplayItem],
+    inr: &Interner,
+    lin: bool,
+    bsize: [u32; 2],
+    aligned: bool,
+    viewport: Size,
+    target_size: [u32; 2],
+    has_image: impl Fn(u64) -> bool,
+    mut lookup: impl FnMut(char, f32) -> Option<AtlasGlyph>,
+) {
+    build_instances_with_text(
+        insts,
+        cmds,
+        items,
+        inr,
+        lin,
+        viewport,
+        target_size,
+        has_image,
+        |t, raw, insts| emit_char_text(insts, t, raw, lin, bsize, aligned, &mut lookup),
+    );
 }
 
 fn size_bytes(s: Size) -> [u8; 8] {
@@ -400,16 +773,21 @@ pub struct WgpuRenderer {
     device: Device,
     queue: Queue,
     pipeline: wgpu::RenderPipeline,
+    img_pipeline: wgpu::RenderPipeline,
     bind_group: BindGroup,
     uniform: Buffer,
     quad_buf: Buffer,
     vbuf: Option<Buffer>,
     vbuf_cap: u64,
     instances: Vec<InstanceData>,
+    draw_cmds: Vec<DrawCmd>,
     instance_bytes: Vec<u8>,
     prev_instance_bytes: Vec<u8>,
     surface: Option<SurfaceTarget>,
     offscreen: Option<Texture>,
+    viewport: Size,
+    target_size: [u32; 2],
+    clear_color: Color,
     /// Name of the GPU adapter in use.
     pub adapter_name: String,
     linearize: bool,
@@ -421,6 +799,7 @@ pub struct WgpuRenderer {
     sampler: wgpu::Sampler,
     shaped: Option<FastMap<char, AtlasGlyph>>,
     atlas_size: [u32; 2],
+    image_textures: FastMap<u64, GpuImage>,
     #[cfg(feature = "shaped-text")]
     dynamic: Option<glyph_atlas::DynamicAtlas>,
 }
@@ -577,20 +956,50 @@ impl WgpuRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let img_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("irui-img-pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &vbs,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_img"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
             device,
             queue,
             pipeline,
+            img_pipeline,
             bind_group,
             uniform,
             quad_buf,
             vbuf: None,
             vbuf_cap: 0,
             instances: Vec::new(),
+            draw_cmds: Vec::new(),
             instance_bytes: Vec::new(),
             prev_instance_bytes: Vec::new(),
             surface: None,
             offscreen: None,
+            viewport,
+            target_size: [viewport.w.max(1.0) as u32, viewport.h.max(1.0) as u32],
+            clear_color: DEFAULT_CLEAR,
             adapter_name,
             linearize: format.has_srgb_suffix(),
             frames_presented: 0,
@@ -600,6 +1009,7 @@ impl WgpuRenderer {
             sampler,
             shaped: None,
             atlas_size: [ATLAS_W, ATLAS_H],
+            image_textures: FastMap::default(),
             #[cfg(feature = "shaped-text")]
             dynamic: None,
         }
@@ -735,11 +1145,98 @@ impl WgpuRenderer {
         self.last_gpu_us
     }
 
+    /// Sets the clear color used at the start of every render pass.
+    pub fn set_clear_color(&mut self, color: Color) {
+        self.clear_color = color;
+    }
+
+    /// Upload an RGBA8 image under `path` so `DisplayItem::Image` renders its
+    /// pixels on the GPU.
+    pub fn register_image(&mut self, path: &str, image: &ImageData) {
+        self.upload_image_key(image_key(path), image);
+    }
+
+    /// Upload new or replaced images from an [`ImageStore`] to GPU textures.
+    pub fn sync_images(&mut self, images: &ImageStore) {
+        for (&key, img) in images {
+            let up_to_date = self
+                .image_textures
+                .get(&key)
+                .is_some_and(|g| g.source.shares_pixels(img));
+            if !up_to_date {
+                self.upload_image_key(key, img);
+            }
+        }
+    }
+
+    fn upload_image_key(&mut self, key: u64, img: &ImageData) {
+        let (width, height) = (img.width(), img.height());
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if width > limit || height > limit {
+            eprintln!("irui: image {width}x{height} exceeds the GPU's {limit}px texture limit");
+            self.image_textures.insert(
+                key,
+                GpuImage {
+                    source: img.clone(),
+                    bind_group: None,
+                },
+            );
+            return;
+        }
+        let fmt = if self.linearize {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba8Unorm
+        };
+        let texture = tex2d(
+            &self.device,
+            Some("irui-image"),
+            [width, height],
+            fmt,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            img.rgba(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let bind_group = Self::make_bind_group(
+            &self.device,
+            &self.bind_layout,
+            &self.uniform,
+            &texture,
+            &self.sampler,
+        );
+        self.image_textures.insert(
+            key,
+            GpuImage {
+                source: img.clone(),
+                bind_group: Some(bind_group),
+            },
+        );
+    }
+
     /// Sets the logical viewport size, reconfiguring the surface if its dimensions changed.
     pub fn resize(&mut self, size: Size) {
+        self.viewport = size;
         self.queue.write_buffer(&self.uniform, 0, &size_bytes(size));
         if let Some(st) = &mut self.surface {
             let (w, h) = (size.w.max(1.0) as u32, size.h.max(1.0) as u32);
+            self.target_size = [w, h];
             if (st.config.width, st.config.height) != (w, h) {
                 (st.config.width, st.config.height) = (w, h);
                 st.surface.configure(&self.device, &st.config);
@@ -765,19 +1262,37 @@ impl WgpuRenderer {
     fn glyph_instances(&mut self, items: &[DisplayItem], inr: &Interner) {
         self.instances.clear();
         self.instances.reserve(items.len());
+        let has_image = |k: u64| {
+            self.image_textures
+                .get(&k)
+                .is_some_and(|image| image.bind_group.is_some())
+        };
         #[cfg(feature = "shaped-text")]
         if let Some(atlas) = &mut self.dynamic {
-            atlas.build(&mut self.instances, items, inr, self.linearize);
+            atlas.build(
+                &mut self.instances,
+                &mut self.draw_cmds,
+                items,
+                inr,
+                self.linearize,
+                self.viewport,
+                self.target_size,
+                has_image,
+            );
             atlas.upload(&self.queue);
             return;
         }
         build_instances(
             &mut self.instances,
+            &mut self.draw_cmds,
             items,
             inr,
             self.linearize,
             self.atlas_size,
             false,
+            self.viewport,
+            self.target_size,
+            has_image,
             |ch, sz| {
                 let mut g = *self.shaped.as_ref()?.get(&ch)?;
                 let s = sz / 32.0;
@@ -824,7 +1339,7 @@ impl WgpuRenderer {
         } else {
             self.prev_instance_bytes.clear();
         }
-        let [r, g, b, _] = c4_lin(DEFAULT_CLEAR, self.linearize);
+        let [r, g, b, _] = c4_lin(self.clear_color, self.linearize);
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -859,12 +1374,56 @@ impl WgpuRenderer {
                 multiview_mask: None,
                 occlusion_query_set: None,
             });
-            if !self.instances.is_empty() {
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &self.bind_group, &[]);
+            if !self.draw_cmds.is_empty() {
+                let vbuf = self.vbuf.as_ref().unwrap();
                 pass.set_vertex_buffer(0, self.quad_buf.slice(..));
-                pass.set_vertex_buffer(1, self.vbuf.as_ref().unwrap().slice(..));
-                pass.draw(0..6, 0..self.instances.len() as u32);
+                pass.set_vertex_buffer(1, vbuf.slice(..));
+                let mut active_main = false;
+                let mut active_scissor: Option<[u32; 4]> = None;
+                for &cmd in &self.draw_cmds {
+                    match cmd {
+                        DrawCmd::Instanced {
+                            start,
+                            end,
+                            scissor,
+                        } => {
+                            if !active_main {
+                                pass.set_pipeline(&self.pipeline);
+                                pass.set_bind_group(0, &self.bind_group, &[]);
+                                active_main = true;
+                            }
+                            if active_scissor != Some(scissor) {
+                                pass.set_scissor_rect(
+                                    scissor[0], scissor[1], scissor[2], scissor[3],
+                                );
+                                active_scissor = Some(scissor);
+                            }
+                            pass.draw(0..6, start..end);
+                        }
+                        DrawCmd::Image {
+                            key,
+                            instance,
+                            scissor,
+                        } => {
+                            if let Some(bind_group) = self
+                                .image_textures
+                                .get(&key)
+                                .and_then(|image| image.bind_group.as_ref())
+                            {
+                                pass.set_pipeline(&self.img_pipeline);
+                                pass.set_bind_group(0, bind_group, &[]);
+                                active_main = false;
+                                if active_scissor != Some(scissor) {
+                                    pass.set_scissor_rect(
+                                        scissor[0], scissor[1], scissor[2], scissor[3],
+                                    );
+                                    active_scissor = Some(scissor);
+                                }
+                                pass.draw(0..6, instance..instance + 1);
+                            }
+                        }
+                    }
+                }
             }
         }
         if let Some(p) = &self.profiler {
@@ -951,6 +1510,12 @@ impl WgpuRenderer {
 }
 
 impl GpuDevice for WgpuRenderer {
+    fn set_clear(&mut self, color: Color) {
+        self.set_clear_color(color);
+    }
+    fn sync_images(&mut self, images: &ImageStore) {
+        WgpuRenderer::sync_images(self, images);
+    }
     fn draw(&mut self, _: &[Batch], items: &[DisplayItem], inr: &Interner) {
         if let Some(tex) = &self.offscreen {
             let view = tex_view(tex);
@@ -1035,13 +1600,18 @@ mod tests {
             }),
         ];
         let mut insts = Vec::new();
+        let mut cmds = Vec::new();
         build_instances(
             &mut insts,
+            &mut cmds,
             &items,
             &inr,
             false,
             [ATLAS_W, ATLAS_H],
             false,
+            Size::new(100.0, 100.0),
+            [100, 100],
+            |_| false,
             |_, _| None,
         );
         assert_eq!(
@@ -1163,5 +1733,80 @@ mod tests {
         };
         assert_eq!(span(-50.0), (40..60).collect::<Vec<_>>());
         assert_eq!(span(50.0), (140..160).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn gpu_clip_vector_primitives_clear_and_image_textures() {
+        let Some(mut gpu) = test_offscreen(64, 48) else {
+            return;
+        };
+        let mut inr = Interner::new();
+        let bg = Color::rgb(245, 245, 248);
+        gpu.set_clear_color(bg);
+        let mut rgba = Vec::with_capacity(4 * 4 * 4);
+        for _ in 0..16 {
+            rgba.extend_from_slice(&[20, 200, 90, 255]);
+        }
+        let img = ImageData::new(4, 4, rgba).unwrap();
+        gpu.register_image("badge.png", &img);
+        let items = [
+            DisplayItem::Shadow {
+                rect: Rect::new(8.0, 8.0, 18.0, 18.0),
+                radius: 4.0,
+                blur: 4.0,
+                color: Color::rgba(0, 0, 0, 140),
+            },
+            DisplayItem::Border {
+                rect: Rect::new(8.0, 8.0, 18.0, 18.0),
+                color: Color::rgb(230, 30, 30),
+                radius: 6.0,
+                width: 2.0,
+            },
+            DisplayItem::Line {
+                a: Point::new(4.0, 4.0),
+                b: Point::new(4.0, 20.0),
+                width: 2.0,
+                color: Color::rgb(20, 40, 230),
+            },
+            DisplayItem::PushClip {
+                rect: Rect::new(34.0, 8.0, 8.0, 12.0),
+            },
+            DisplayItem::Rect {
+                rect: Rect::new(34.0, 8.0, 24.0, 12.0),
+                color: Color::rgb(250, 210, 0),
+                radius: 0.0,
+                border: None,
+            },
+            DisplayItem::PopClip,
+            DisplayItem::Image {
+                rect: Rect::new(8.0, 30.0, 10.0, 10.0),
+                path: inr.get_or_intern("badge.png"),
+                radius: 0.0,
+            },
+        ];
+        gpu.draw(&[], &items, &inr);
+        let (w, _, px) = gpu.read_offscreen().unwrap();
+        let at = |x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            [px[i], px[i + 1], px[i + 2]]
+        };
+        // Custom light clear color takes effect.
+        assert_eq!(at(60, 44), [bg.r, bg.g, bg.b]);
+        // Scissor clips the yellow rect to x in [34, 42).
+        assert!(at(37, 14)[0] > 230 && at(37, 14)[1] > 190 && at(37, 14)[2] < 30);
+        assert_eq!(at(50, 14), [bg.r, bg.g, bg.b]);
+        // Line renders blue.
+        assert!(at(4, 12)[2] > 180 && at(4, 12)[0] < 80);
+        // Image texture renders green.
+        assert!(at(13, 35)[1] > 180 && at(13, 35)[0] < 40);
+
+        let mut replacements = ImageStore::default();
+        let red = ImageData::new(4, 4, [240, 20, 40, 255].repeat(16)).unwrap();
+        replacements.insert(image_key("badge.png"), red);
+        gpu.sync_images(&replacements);
+        gpu.draw(&[], &items, &inr);
+        let (_, _, pixels) = gpu.read_offscreen().unwrap();
+        let i = ((35 * w + 13) * 4) as usize;
+        assert_eq!(&pixels[i..i + 3], &[240, 20, 40]);
     }
 }

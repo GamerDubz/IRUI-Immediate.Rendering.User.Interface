@@ -14,6 +14,7 @@ pub(super) struct DynamicAtlas {
     system: Rc<dyn TextSystem>,
     pixels: Vec<u8>,
     entries: FastMap<(char, u32), Slot>,
+    shaped_entries: FastMap<u64, Slot>,
     shelf: Shelf,
     /// Min x/y, max x/y of the new masks. One copy per dirty frame.
     dirty: Option<[u32; 4]>,
@@ -33,11 +34,51 @@ impl DynamicAtlas {
             system,
             pixels,
             entries: FastMap::default(),
+            shaped_entries: FastMap::default(),
             shelf: Shelf::default(),
             dirty: None,
             pressure: false,
             #[cfg(test)]
             uploads: 0,
+        }
+    }
+
+    fn place_ref(&mut self, key: u64, g: Option<GlyphRef<'_>>) -> Option<AtlasGlyph> {
+        let slot = match self.shaped_entries.get(&key) {
+            Some(&s) => s,
+            None if self.entries.len() + self.shaped_entries.len() >= MAX_ENTRIES => Slot::Full,
+            None => {
+                let s = match g {
+                    None => Slot::Missing,
+                    Some(m) => {
+                        if m.width > MAX_GLYPH_PX || m.height > MAX_GLYPH_PX || !valid_mask_ref(&m)
+                        {
+                            Slot::Missing
+                        } else if m.width == 0 || m.height == 0 {
+                            Slot::Placed(glyph_placement_ref(ATLAS_SIZE, 0, 0, &m))
+                        } else if let Some([x, y]) = self.shelf.allocate(m.width, m.height) {
+                            write_mask_ref(&mut self.pixels, ATLAS_SIZE[0], x, y, &m);
+                            let [a, d, c, e] =
+                                self.dirty.unwrap_or([x, y, x + m.width, y + m.height]);
+                            self.dirty =
+                                Some([a.min(x), d.min(y), c.max(x + m.width), e.max(y + m.height)]);
+                            Slot::Placed(glyph_placement_ref(ATLAS_SIZE, x, y, &m))
+                        } else {
+                            Slot::Full
+                        }
+                    }
+                };
+                self.shaped_entries.insert(key, s);
+                s
+            }
+        };
+        match slot {
+            Slot::Placed(ag) => Some(ag),
+            Slot::Missing => None,
+            Slot::Full => {
+                self.pressure = true;
+                None
+            }
         }
     }
 
@@ -84,27 +125,102 @@ impl DynamicAtlas {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn build(
         &mut self,
         insts: &mut Vec<InstanceData>,
+        cmds: &mut Vec<DrawCmd>,
         items: &[DisplayItem],
         inr: &Interner,
         lin: bool,
+        viewport: Size,
+        target_size: [u32; 2],
+        has_image: impl Fn(u64) -> bool,
     ) {
-        let warm = !self.entries.is_empty();
+        let warm = !self.entries.is_empty() || !self.shaped_entries.is_empty();
+        let sys = Rc::clone(&self.system);
+        let use_shaped = sys.has_shaped_runs();
         for attempt in 0..2 {
             self.pressure = false;
-            build_instances(insts, items, inr, lin, ATLAS_SIZE, true, |c, px| {
-                self.glyph(c, px)
-            });
+            if use_shaped {
+                build_instances_with_text(
+                    insts,
+                    cmds,
+                    items,
+                    inr,
+                    lin,
+                    viewport,
+                    target_size,
+                    &has_image,
+                    |t, raw, insts| {
+                        let lh = t.size * 1.25;
+                        if !lh.is_finite() || lh <= 0.0 || t.color.a == 0 {
+                            return;
+                        }
+                        let text_rgba = c4_lin(t.color, lin);
+                        if !(t.size > 0.0 && t.size <= MAX_GLYPH_PX as f32) {
+                            emit_char_text(insts, t, raw, lin, ATLAS_SIZE, true, |_, _| None);
+                            return;
+                        }
+                        sys.for_each_shaped_glyph(
+                            raw,
+                            t.size,
+                            &mut |pen_x, base_dy, key, g, ch| {
+                                if let Some(ag) = self.place_ref(key, g) {
+                                    let gx = (t.origin.x + pen_x + ag.left).floor();
+                                    let gy = (t.origin.y + base_dy + t.size * 0.9 - ag.top).floor();
+                                    if ag.w > 0.0 && ag.h > 0.0 {
+                                        push_quad_rgba(
+                                            insts,
+                                            Rect::new(gx, gy, ag.w, ag.h),
+                                            [ag.u0, ag.v0],
+                                            [ag.u1 - ag.u0, ag.v1 - ag.v0],
+                                            text_rgba,
+                                            0.0,
+                                            1.0,
+                                        );
+                                    }
+                                } else {
+                                    emit_bitmap_fallback(
+                                        insts,
+                                        ch,
+                                        t.origin.x + pen_x,
+                                        t.origin.y + base_dy,
+                                        t.size,
+                                        lh,
+                                        text_rgba,
+                                        ATLAS_SIZE,
+                                    );
+                                }
+                            },
+                        );
+                    },
+                );
+            } else {
+                build_instances(
+                    insts,
+                    cmds,
+                    items,
+                    inr,
+                    lin,
+                    ATLAS_SIZE,
+                    true,
+                    viewport,
+                    target_size,
+                    &has_image,
+                    |c, px| self.glyph(c, px),
+                );
+            }
             if !warm || !self.pressure || attempt == 1 {
                 break;
             }
             self.entries.clear();
+            self.shaped_entries.clear();
             self.shelf = Shelf::default();
             self.pixels[(shelf::ATLAS_SIZE[0] * shelf::RESERVED_ROWS) as usize..].fill(0);
             self.dirty = None;
             insts.clear();
+            cmds.clear();
         }
     }
 
@@ -240,8 +356,18 @@ mod tests {
             .unwrap();
         assert!(atlas.pressure);
         let mut insts = Vec::new();
+        let mut cmds = Vec::new();
         let one = [mk(&mut inr, &full.to_string(), Point::new(0.0, 0.0), 128.0)];
-        atlas.build(&mut insts, &one, &inr, false);
+        atlas.build(
+            &mut insts,
+            &mut cmds,
+            &one,
+            &inr,
+            false,
+            Size::new(256.0, 256.0),
+            [256, 256],
+            |_| false,
+        );
         assert_eq!(insts.len(), 1);
         assert_eq!(insts[0].rect[2..], [128.0, 128.0]);
         assert_eq!(atlas.entries.len(), 1);

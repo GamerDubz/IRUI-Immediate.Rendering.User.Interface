@@ -377,6 +377,7 @@ impl Program for TasksApp {
             .bg(t.surface)
             .border(t.border)
             .radius(t.radius_lg)
+            .shadow(Shadow::soft())
             .padding_all(t.space_sm)
             .grow(1.0);
         ui.column(list, |ui| {
@@ -546,10 +547,15 @@ fn screenshots() -> std::io::Result<()> {
     std::fs::create_dir_all("target/todo-gif")?;
     let directory = tempfile::tempdir()?;
     let file = directory.path().join("tasks.md");
+    #[cfg(feature = "shaped-text")]
+    let text_sys = std::rc::Rc::new(CosmicTextSystem::new());
     for light in [false, true] {
         let mut model = sample(file.clone());
         model.light = light;
         let mut app = App::<TasksApp>::new(model, SIZE);
+        #[cfg(feature = "shaped-text")]
+        app.set_text_system(text_sys.clone());
+        app.set_scale_factor(2.0);
         app.frame(&FrameInput::default());
         app.frame(&FrameInput::default());
         let name = if light { "light" } else { "dark" };
@@ -559,6 +565,9 @@ fn screenshots() -> std::io::Result<()> {
     // A short scripted session for the GIF: add a task, tick one off,
     // drag one to the top, filter, then switch theme.
     let mut h = TestHarness::<TasksApp>::new(sample(file), SIZE);
+    #[cfg(feature = "shaped-text")]
+    h.app.set_text_system(text_sys);
+    h.app.frame(&FrameInput::default());
     let mut n = 0;
     let mut shot = |h: &mut TestHarness<TasksApp>, hold: usize| -> std::io::Result<()> {
         for _ in 0..hold {

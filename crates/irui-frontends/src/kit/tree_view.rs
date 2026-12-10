@@ -229,8 +229,11 @@ pub fn tree_view<M>(
             event = state.handle_key(k, rows);
         }
     }
+    let t = *ui.theme();
     let toggle = Style::default()
-        .bg(Color::from_hex(0x2a2a34))
+        .bg(t.surface_raised)
+        .fg(t.text)
+        .border(t.border)
         .padding(Edges::symmetric(5.0, 0.0))
         .width(20.0);
     ui.scope("irui-tree", |ui| {
@@ -257,10 +260,17 @@ pub fn tree_view<M>(
                         ui.spacer(Style::default().width(20.0));
                     }
                     let selected = state.selected == Some(r.id);
-                    let bg = if selected { 0x2e8bff } else { 0x1a1a24 };
-                    let style = Style::default()
-                        .bg(Color::from_hex(bg))
-                        .padding(Edges::symmetric(6.0, 2.0));
+                    let style = if selected {
+                        Style::default()
+                            .bg(t.accent)
+                            .fg(t.on_accent)
+                            .padding(Edges::symmetric(6.0, 2.0))
+                    } else {
+                        Style::default()
+                            .bg(Color::TRANSPARENT)
+                            .fg(t.text)
+                            .padding(Edges::symmetric(6.0, 2.0))
+                    };
                     if ui.add(Button::new(label(r.id)).style(style)).clicked() {
                         state.focused = true;
                         if !selected {

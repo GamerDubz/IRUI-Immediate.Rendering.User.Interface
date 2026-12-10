@@ -569,6 +569,12 @@ pub trait TextSystem {
     fn stable_glyphs(&self) -> bool {
         false
     }
+    /// Whether this backend overrides [`for_each_shaped_glyph`](Self::for_each_shaped_glyph)
+    /// with cached multi-glyph shaping runs (kerning, ligatures, font fallback).
+    #[doc(hidden)]
+    fn has_shaped_runs(&self) -> bool {
+        false
+    }
     /// Borrowed glyph iteration over `text` at `px`: avoids per-glyph mutex locks
     /// and `Vec<u8>` clones in backends that cache coverage bitmaps.
     #[doc(hidden)]
@@ -590,6 +596,31 @@ pub trait TextSystem {
                 f(ch, None);
             }
         }
+    }
+    /// Shaped glyph-run iteration over `text` at `px`: yields
+    /// `(pen_x, baseline_y_offset, cache_key, glyph_mask, fallback_char)` in
+    /// visual order. Shaping backends (like `CosmicTextSystem`) override this
+    /// to emit full HarfBuzz-shaped runs with kerning, ligatures, and font
+    /// fallback; the default delegates to [`for_each_glyph`](Self::for_each_glyph).
+    #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
+    fn for_each_shaped_glyph(
+        &self,
+        text: &str,
+        px: f32,
+        f: &mut dyn FnMut(f32, f32, u64, Option<GlyphRef<'_>>, char),
+    ) {
+        let mut x = 0.0f32;
+        let vis = if text.is_ascii() {
+            Cow::Borrowed(text)
+        } else {
+            visual_order(text)
+        };
+        self.for_each_glyph(&vis, px, &mut |ch, g| {
+            let key = ((ch as u64) << 32) | (px.to_bits() as u64);
+            f(x, 0.0, key, g, ch);
+            x += g.map_or_else(|| char_advance(ch, px), |m| m.advance);
+        });
     }
     /// Vector outline of one glyph at `px` size `(advance, commands)`,
     /// pixel space relative to the glyph origin, y down from the baseline.
