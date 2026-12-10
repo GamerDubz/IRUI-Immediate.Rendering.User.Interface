@@ -143,6 +143,24 @@ fn c4_lin(c: Color, lin: bool) -> [f32; 4] {
     }
 }
 
+#[inline(always)]
+fn push_quad_rgba(
+    insts: &mut Vec<InstanceData>,
+    r: Rect,
+    uv: [f32; 2],
+    sz: [f32; 2],
+    color: [f32; 4],
+    radius: f32,
+    kind: f32,
+) {
+    insts.push(InstanceData {
+        rect: [r.x, r.y, r.w, r.h],
+        color,
+        uv_rect: [uv[0], uv[1], uv[0] + sz[0], uv[1] + sz[1]],
+        radius_kind: [radius, kind],
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_quad(
     insts: &mut Vec<InstanceData>,
@@ -154,17 +172,13 @@ fn push_quad(
     kind: f32,
     lin: bool,
 ) {
-    insts.push(InstanceData {
-        rect: [r.x, r.y, r.w, r.h],
-        color: c4_lin(color, lin),
-        uv_rect: [uv[0], uv[1], uv[0] + sz[0], uv[1] + sz[1]],
-        radius_kind: [radius, kind],
-    });
+    push_quad_rgba(insts, r, uv, sz, c4_lin(color, lin), radius, kind);
 }
 
 fn push_border(insts: &mut Vec<InstanceData>, r: Rect, color: Color, lin: bool) {
+    let rgba = c4_lin(color, lin);
     for br in border_rects(r) {
-        push_quad(insts, br, [0.0; 2], [0.0; 2], color, 0.0, 0.0, lin);
+        push_quad_rgba(insts, br, [0.0; 2], [0.0; 2], rgba, 0.0, 0.0);
     }
 }
 
@@ -280,6 +294,10 @@ fn build_instances(
                 if !lh.is_finite() || lh <= 0.0 || t.color.a == 0 {
                     continue;
                 }
+                let text_rgba = c4_lin(t.color, lin);
+                let inv_bw = 1.0 / bsize[0] as f32;
+                let uv_w = 5.0 * inv_bw;
+                let uv_h = ATLAS_H as f32 / bsize[1] as f32;
                 let mut x = t.origin.x;
                 let raw = inr.resolve(t.text);
                 let vis = if raw.is_ascii() {
@@ -294,15 +312,14 @@ fn build_instances(
                             (gx, gy) = (gx.floor(), gy.floor());
                         }
                         if ag.w > 0.0 && ag.h > 0.0 {
-                            push_quad(
+                            push_quad_rgba(
                                 insts,
                                 Rect::new(gx, gy, ag.w, ag.h),
                                 [ag.u0, ag.v0],
                                 [ag.u1 - ag.u0, ag.v1 - ag.v0],
-                                t.color,
+                                text_rgba,
                                 0.0,
                                 1.0,
-                                lin,
                             );
                         }
                         x += ag.advance;
@@ -311,24 +328,20 @@ fn build_instances(
                     let adv = char_advance(ch, t.size);
                     if ch != ' ' {
                         if (' '..='~').contains(&ch) {
-                            let u0 = ((ch as u32) - 32) as f32 * 5.0 / bsize[0] as f32;
-                            push_quad(
+                            let u0 = ((ch as u32) - 32) as f32 * uv_w;
+                            push_quad_rgba(
                                 insts,
                                 Rect::new(x, t.origin.y, adv * 0.85, lh),
                                 [u0, 0.0],
-                                [5.0 / bsize[0] as f32, ATLAS_H as f32 / bsize[1] as f32],
-                                t.color,
+                                [uv_w, uv_h],
+                                text_rgba,
                                 0.0,
                                 1.0,
-                                lin,
                             );
                         } else {
-                            push_border(
-                                insts,
-                                Rect::new(x, t.origin.y, adv * 0.8, lh),
-                                t.color,
-                                lin,
-                            );
+                            for br in border_rects(Rect::new(x, t.origin.y, adv * 0.8, lh)) {
+                                push_quad_rgba(insts, br, [0.0; 2], [0.0; 2], text_rgba, 0.0, 0.0);
+                            }
                         }
                     }
                     x += adv;
@@ -394,6 +407,7 @@ pub struct WgpuRenderer {
     vbuf_cap: u64,
     instances: Vec<InstanceData>,
     instance_bytes: Vec<u8>,
+    prev_instance_bytes: Vec<u8>,
     surface: Option<SurfaceTarget>,
     offscreen: Option<Texture>,
     /// Name of the GPU adapter in use.
@@ -574,6 +588,7 @@ impl WgpuRenderer {
             vbuf_cap: 0,
             instances: Vec::new(),
             instance_bytes: Vec::new(),
+            prev_instance_bytes: Vec::new(),
             surface: None,
             offscreen: None,
             adapter_name,
@@ -723,7 +738,7 @@ impl WgpuRenderer {
         }
     }
 
-    fn ensure_vbuf(&mut self, bytes: u64) {
+    fn ensure_vbuf(&mut self, bytes: u64) -> bool {
         if self.vbuf.is_none() || bytes > self.vbuf_cap {
             let cap = bytes.max(64 * 1024).next_power_of_two();
             self.vbuf = Some(buf(
@@ -733,7 +748,9 @@ impl WgpuRenderer {
                 BufferUsages::VERTEX | BufferUsages::COPY_DST,
             ));
             self.vbuf_cap = cap;
+            return true;
         }
+        false
     }
 
     fn glyph_instances(&mut self, items: &[DisplayItem], inr: &Interner) {
@@ -770,9 +787,29 @@ impl WgpuRenderer {
             for inst in &self.instances {
                 inst.write_bytes(&mut self.instance_bytes);
             }
-            self.ensure_vbuf(self.instance_bytes.len() as u64);
-            self.queue
-                .write_buffer(self.vbuf.as_ref().unwrap(), 0, &self.instance_bytes);
+            let reallocated = self.ensure_vbuf(self.instance_bytes.len() as u64);
+            let vbuf = self.vbuf.as_ref().unwrap();
+            if reallocated || self.prev_instance_bytes.len() != self.instance_bytes.len() {
+                self.queue.write_buffer(vbuf, 0, &self.instance_bytes);
+            } else {
+                let (cur, _) = self.instance_bytes.as_chunks::<56>();
+                let (prev, _) = self.prev_instance_bytes.as_chunks::<56>();
+                if let Some(first) = cur.iter().zip(prev).position(|(a, b)| a != b) {
+                    let last_rev = cur
+                        .iter()
+                        .rev()
+                        .zip(prev.iter().rev())
+                        .position(|(a, b)| a != b)
+                        .unwrap();
+                    let start = first * 56;
+                    let end = (cur.len() - last_rev) * 56;
+                    self.queue
+                        .write_buffer(vbuf, start as u64, &self.instance_bytes[start..end]);
+                }
+            }
+            std::mem::swap(&mut self.prev_instance_bytes, &mut self.instance_bytes);
+        } else {
+            self.prev_instance_bytes.clear();
         }
         let [r, g, b, _] = c4_lin(DEFAULT_CLEAR, self.linearize);
         let mut enc = self
