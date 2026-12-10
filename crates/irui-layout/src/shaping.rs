@@ -7,15 +7,27 @@
 //! `FontSystem::new()` scans system fonts (up to ~1s) — create once, share.
 
 use cosmic_text::{Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache, Wrap};
-use irui_core::core::{FastMap, GlyphImage, OutlineCmd, Size, TextSystem};
+use irui_core::core::{FastMap, GlyphImage, GlyphRef, OutlineCmd, Size, TextSystem};
 use std::sync::Mutex;
 
 const MAX_RASTER_KEYS: usize = 4096;
+
+#[derive(Clone)]
+struct CachedAsciiGlyph {
+    width: u32,
+    height: u32,
+    left: i32,
+    top: i32,
+    advance: f32,
+    alpha: Vec<u8>,
+}
 
 struct Inner {
     fs: FontSystem,
     cache: SwashCache,
     glyph_keys: FastMap<(char, u32), Option<(CacheKey, f32)>>,
+    scratch_alpha: Vec<u8>,
+    ascii_caches: Vec<(u32, Vec<Option<Option<CachedAsciiGlyph>>>)>,
 }
 
 /// Text system backed by cosmic-text: real shaping, system font fallback and swash rasterization.
@@ -31,6 +43,8 @@ impl CosmicTextSystem {
                 fs: FontSystem::new(),
                 cache: SwashCache::new(),
                 glyph_keys: FastMap::default(),
+                scratch_alpha: Vec::new(),
+                ascii_caches: Vec::new(),
             }),
         }
     }
@@ -113,6 +127,127 @@ impl Default for CosmicTextSystem {
 impl TextSystem for CosmicTextSystem {
     fn stable_glyphs(&self) -> bool {
         true
+    }
+
+    fn for_each_glyph(&self, text: &str, px: f32, f: &mut dyn FnMut(char, Option<GlyphRef<'_>>)) {
+        let mut inner = self.lock();
+        if text.is_ascii() {
+            let px_bits = px.to_bits();
+            let slot = if let Some(pos) = inner.ascii_caches.iter().position(|(k, _)| *k == px_bits)
+            {
+                pos
+            } else {
+                if inner.ascii_caches.len() >= 8 {
+                    inner.ascii_caches.remove(0);
+                }
+                inner.ascii_caches.push((px_bits, vec![None; 128]));
+                inner.ascii_caches.len() - 1
+            };
+            for &b in text.as_bytes() {
+                let idx = b as usize;
+                let ch = b as char;
+                if inner.ascii_caches[slot].1[idx].is_none() {
+                    let entry = Self::glyph_key(&mut inner, ch, px).and_then(|(key, advance)| {
+                        let Inner { fs, cache, .. } = &mut *inner;
+                        if cache.image_cache.len() >= MAX_RASTER_KEYS
+                            && !cache.image_cache.contains_key(&key)
+                        {
+                            cache.image_cache.clear();
+                        }
+                        let img = cache.get_image(fs, key).as_ref()?;
+                        let (w, h) = (img.placement.width, img.placement.height);
+                        let n = (w * h) as usize;
+                        let alpha = if img.data.len() == n {
+                            img.data.clone()
+                        } else if img.data.len() == n * 4 {
+                            img.data
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|p| p[0].max(p[1]).max(p[2]))
+                                .collect()
+                        } else {
+                            return None;
+                        };
+                        Some(CachedAsciiGlyph {
+                            width: w,
+                            height: h,
+                            left: img.placement.left,
+                            top: img.placement.top,
+                            advance,
+                            alpha,
+                        })
+                    });
+                    inner.ascii_caches[slot].1[idx] = Some(entry);
+                }
+                match inner.ascii_caches[slot].1[idx]
+                    .as_ref()
+                    .and_then(|o| o.as_ref())
+                {
+                    Some(g) => f(
+                        ch,
+                        Some(GlyphRef {
+                            width: g.width,
+                            height: g.height,
+                            left: g.left,
+                            top: g.top,
+                            advance: g.advance,
+                            alpha: &g.alpha,
+                        }),
+                    ),
+                    None => f(ch, None),
+                }
+            }
+            return;
+        }
+        for ch in text.chars() {
+            let Some((key, advance)) = Self::glyph_key(&mut inner, ch, px) else {
+                f(ch, None);
+                continue;
+            };
+            let Inner {
+                fs,
+                cache,
+                scratch_alpha,
+                ..
+            } = &mut *inner;
+            if cache.image_cache.len() >= MAX_RASTER_KEYS && !cache.image_cache.contains_key(&key) {
+                cache.image_cache.clear();
+            }
+            let Some(img) = cache.get_image(fs, key).as_ref() else {
+                f(ch, None);
+                continue;
+            };
+            let (w, h) = (img.placement.width, img.placement.height);
+            let n = (w * h) as usize;
+            let alpha: &[u8] = if img.data.len() == n {
+                &img.data
+            } else if img.data.len() == n * 4 {
+                scratch_alpha.clear();
+                scratch_alpha.extend(
+                    img.data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| p[0].max(p[1]).max(p[2])),
+                );
+                scratch_alpha.as_slice()
+            } else {
+                f(ch, None);
+                continue;
+            };
+            f(
+                ch,
+                Some(GlyphRef {
+                    width: w,
+                    height: h,
+                    left: img.placement.left,
+                    top: img.placement.top,
+                    advance,
+                    alpha,
+                }),
+            );
+        }
     }
 
     fn glyph_outline(&self, ch: char, px: f32) -> Option<(f32, Vec<OutlineCmd>)> {

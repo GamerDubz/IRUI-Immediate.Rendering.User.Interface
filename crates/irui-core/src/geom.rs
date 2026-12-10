@@ -100,34 +100,34 @@ methods! {
         /// The empty rectangle at the origin.
         pub const EMPTY: Self = Self { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
         /// A rectangle with top-left corner `(x, y)` and size `w` × `h`.
-        pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self { Self { x, y, w, h } }
+        #[inline(always)] pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self { Self { x, y, w, h } }
         /// A rectangle from its top-left corner and size.
-        pub fn from_origin_size(o: Point, s: Size) -> Self { Self::new(o.x, o.y, s.w, s.h) }
+        #[inline(always)] pub fn from_origin_size(o: Point, s: Size) -> Self { Self::new(o.x, o.y, s.w, s.h) }
         /// The x coordinate of the right edge.
-        pub fn right(&self) -> f32 { self.x + self.w }
+        #[inline(always)] pub fn right(&self) -> f32 { self.x + self.w }
         /// The y coordinate of the bottom edge.
-        pub fn bottom(&self) -> f32 { self.y + self.h }
+        #[inline(always)] pub fn bottom(&self) -> f32 { self.y + self.h }
         /// Whether the rectangle has no area (zero or negative width or height).
-        pub fn is_empty(&self) -> bool { self.w <= 0.0 || self.h <= 0.0 }
+        #[inline(always)] pub fn is_empty(&self) -> bool { self.w <= 0.0 || self.h <= 0.0 }
         /// Whether `p` lies inside, counting the left and top edges but not the right and bottom ones.
-        pub fn contains(&self, p: Point) -> bool {
+        #[inline(always)] pub fn contains(&self, p: Point) -> bool {
             p.x >= self.x && p.x < self.right() && p.y >= self.y && p.y < self.bottom()
         }
         /// This rectangle grown by `d` on every side (shrunk when `d` is negative).
-        pub fn inflate(&self, d: f32) -> Rect {
+        #[inline(always)] pub fn inflate(&self, d: f32) -> Rect {
             Self::new(self.x - d, self.y - d, self.w + 2.0 * d, self.h + 2.0 * d)
         }
         /// Width times height, treating negative sizes as zero.
-        pub fn area(&self) -> f32 { self.w.max(0.0) * self.h.max(0.0) }
+        #[inline(always)] pub fn area(&self) -> f32 { self.w.max(0.0) * self.h.max(0.0) }
         /// The smallest rectangle covering both. An empty side is ignored.
-        pub fn union(&self, o: Rect) -> Rect {
+        #[inline(always)] pub fn union(&self, o: Rect) -> Rect {
             if self.is_empty() { return o; }
             if o.is_empty() { return *self; }
             let (x, y) = (self.x.min(o.x), self.y.min(o.y));
             Self::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
         }
         /// The overlap of both rectangles, or an empty rectangle when they do not overlap.
-        pub fn intersect(&self, o: Rect) -> Rect {
+        #[inline(always)] pub fn intersect(&self, o: Rect) -> Rect {
             let (x, y) = (self.x.max(o.x), self.y.max(o.y));
             let (r, b) = (self.right().min(o.right()), self.bottom().min(o.bottom()));
             if r <= x || b <= y { Rect::EMPTY } else { Self::new(x, y, r - x, b - y) }
@@ -157,9 +157,9 @@ methods! {
         /// `h` on the left and right, `v` on the top and bottom.
         pub fn symmetric(h: f32, v: f32) -> Self { Self { top: v, bottom: v, left: h, right: h } }
         /// Left plus right.
-        pub fn horizontal(&self) -> f32 { self.left + self.right }
+        #[inline(always)] pub fn horizontal(&self) -> f32 { self.left + self.right }
         /// Top plus bottom.
-        pub fn vertical(&self) -> f32 { self.top + self.bottom }
+        #[inline(always)] pub fn vertical(&self) -> f32 { self.top + self.bottom }
     }
     impl Color {
         /// Fully transparent black.
@@ -177,7 +177,7 @@ methods! {
         /// This colour with its alpha replaced.
         pub fn with_alpha(&self, a: u8) -> Self { Self { a, ..*self } }
         /// Packed 0xAARRGGBB as stored in the CPU framebuffer.
-        pub fn to_argb(&self) -> u32 {
+        #[inline(always)] pub fn to_argb(&self) -> u32 {
             ((self.a as u32) << 24) | ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
         }
         /// Unpacks `0xAARRGGBB`, the inverse of [`Color::to_argb`].
@@ -542,31 +542,36 @@ impl Style {
     /// Fast structural hash; part of the per-node diff key.
     #[inline]
     pub fn hash(&self) -> u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        let mut mix = |v: u64| h = (h ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        const K0: u64 = 0x517c_c1b7_2722_0a95;
+        const K1: u64 = 0x9e37_79b9_7f4a_7c15;
+        const K2: u64 = 0xbf58_476d_1ce4_e5b9;
+        const K3: u64 = 0x94d0_49bb_1331_11eb;
         let col = |c: Option<Color>| c.map_or(0u64, |c| (c.to_argb() as u64) | (1u64 << 32));
-        mix(col(self.bg));
-        mix(col(self.border));
-        mix(((self.fg.to_argb() as u64) << 32)
-            | (self.direction as u64)
-            | ((self.align as u64) << 2)
-            | ((self.justify as u64) << 4));
-        for (a, b) in [
-            (self.padding.top, self.padding.right),
-            (self.padding.bottom, self.padding.left),
-            (self.margin.top, self.margin.right),
-            (self.margin.bottom, self.margin.left),
-            (self.gap, self.grow),
-            (self.font_size, self.radius),
-        ] {
-            mix(((a.to_bits() as u64) << 32) | b.to_bits() as u64);
-        }
-        mix(self.width.map_or(0, |v| v.to_bits() as u64 + 1));
-        mix(self.height.map_or(0, |v| v.to_bits() as u64 + 1));
-        if let Some(n) = self.grid_cols {
-            mix(n as u64 + 1);
-        }
-        h
+        let pair = |a: f32, b: f32| ((a.to_bits() as u64) << 32) | b.to_bits() as u64;
+        let a0 = (0xcbf2_9ce4_8422_2325u64 ^ col(self.bg)).wrapping_mul(K0);
+        let a1 = (0x2545_f491_4f6c_dd1du64 ^ col(self.border)).wrapping_mul(K1);
+        let a2 = (0x811c_9dc5_0100_0193u64
+            ^ (((self.fg.to_argb() as u64) << 32)
+                | (self.direction as u64)
+                | ((self.align as u64) << 2)
+                | ((self.justify as u64) << 4)))
+            .wrapping_mul(K2);
+        let a3 = (0x6c62_272e_07bb_0142u64 ^ pair(self.font_size, self.radius)).wrapping_mul(K3);
+
+        let b0 = (a0 ^ pair(self.padding.top, self.padding.right)).wrapping_mul(K0);
+        let b1 = (a1 ^ pair(self.padding.bottom, self.padding.left)).wrapping_mul(K1);
+        let b2 = (a2 ^ pair(self.margin.top, self.margin.right)).wrapping_mul(K2);
+        let b3 = (a3 ^ pair(self.margin.bottom, self.margin.left)).wrapping_mul(K3);
+
+        let c0 = (b0 ^ pair(self.gap, self.grow)).wrapping_mul(K0);
+        let c1 = (b1 ^ self.width.map_or(0, |v| v.to_bits() as u64 + 1)).wrapping_mul(K1);
+        let c2 = (b2 ^ self.height.map_or(0, |v| v.to_bits() as u64 + 1)).wrapping_mul(K2);
+        let c3 = match self.grid_cols {
+            Some(n) => (b3 ^ (n as u64 + 1)).wrapping_mul(K3),
+            None => b3,
+        };
+        let h = (c0 ^ c1.rotate_left(17)) ^ (c2.rotate_left(31) ^ c3.rotate_left(47));
+        h ^ (h >> 29)
     }
 }
 

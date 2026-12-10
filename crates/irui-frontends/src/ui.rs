@@ -257,7 +257,10 @@ impl UiFrame {
 /// Cached subtrees kept between frames for [`Ui::memo`] and [`Ui::reactive`].
 #[derive(Default)]
 pub struct MemoCache {
-    entries: FastMap<NodeId, RegionEntry>,
+    entries: Vec<RegionEntry>,
+    index: FastMap<NodeId, usize>,
+    cursor: usize,
+    touched: usize,
     frame: u64,
     hits: u64,
     misses: u64,
@@ -275,19 +278,47 @@ impl MemoCache {
     /// Drops every cached region, so each one rebuilds on its next frame.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.index.clear();
+        self.cursor = 0;
+        self.touched = 0;
     }
     fn begin_frame(&mut self) {
         self.frame += 1;
+        self.cursor = 0;
+        self.touched = 0;
     }
-    fn end_frame(&mut self) {
+    #[inline]
+    fn lookup_slot(&self, id: NodeId) -> Option<usize> {
+        if let Some(e) = self.entries.get(self.cursor) {
+            if e.id == id {
+                return Some(self.cursor);
+            }
+        }
+        self.index.get(&id).copied()
+    }
+    fn end_frame(&mut self) -> bool {
+        if self.touched == self.entries.len() {
+            return false;
+        }
         let frame = self.frame;
-        self.entries.retain(|_, e| e.last_frame == frame);
+        let before = self.entries.len();
+        self.entries.retain(|e| e.last_frame == frame);
+        if self.entries.len() == before {
+            return false;
+        }
+        self.index.clear();
+        for (i, e) in self.entries.iter().enumerate() {
+            self.index.insert(e.id, i);
+        }
+        true
     }
 }
 
 struct RegionEntry {
+    id: NodeId,
     inputs: u64,
     deps: Vec<(u64, u64)>,
+    checked_epoch: u64,
     viewport: Option<Size>,
     focus: Option<NodeId>,
     focusables: Vec<NodeId>,
@@ -298,13 +329,65 @@ struct RegionEntry {
     last_frame: u64,
     nested: Vec<NodeId>,
     nodes: Vec<Node>,
+    root_hash: u64,
+    root_own_hash: u64,
+    subtree_size: u32,
+    cached_local_rects: Vec<Rect>,
+    local_bounds: Rect,
+    cached_layout_size: (u32, u32),
+    cached_scene: Vec<DisplayItem>,
+    cached_scene_size: (u32, u32),
+    cached_scene_gen: u64,
+}
+
+enum PrevRects<'a> {
+    Map(&'a FastMap<NodeId, Rect>),
+    Lazy {
+        cell: &'a std::cell::OnceCell<FastMap<NodeId, Rect>>,
+        meta: &'a [FrameMeta],
+        extra: &'a [(NodeId, Rect)],
+    },
+}
+
+impl PrevRects<'_> {
+    #[inline]
+    fn get(&self, id: NodeId) -> Option<Rect> {
+        match self {
+            Self::Map(m) => m.get(&id).copied(),
+            Self::Lazy { cell, meta, extra } => {
+                let found = if meta.is_empty() {
+                    None
+                } else if meta.len() <= 24 {
+                    meta.iter().rev().find(|m| m.id == id).map(|m| m.rect)
+                } else {
+                    cell.get_or_init(|| {
+                        let mut m = FastMap::with_capacity_and_hasher(meta.len(), BuildFastHasher);
+                        for e in *meta {
+                            m.insert(e.id, e.rect);
+                        }
+                        m
+                    })
+                    .get(&id)
+                    .copied()
+                };
+                if found.is_some() || extra.is_empty() {
+                    return found;
+                }
+                extra
+                    .iter()
+                    .rev()
+                    .find(|&&(nid, _)| nid == id)
+                    .map(|&(_, r)| r)
+            }
+        }
+    }
 }
 
 /// The view builder passed to [`Program::view`]: call widget methods in order to build this frame's tree.
 pub struct Ui<'a, M> {
     arena: &'a mut Arena<Node>,
     interner: &'a mut Interner,
-    prev_rects: &'a FastMap<NodeId, Rect>,
+    prev_rects: PrevRects<'a>,
     input: &'a FrameInput,
     viewport: Option<Size>,
     customs: &'a mut WidgetRegistry,
@@ -317,6 +400,10 @@ pub struct Ui<'a, M> {
     focusables: &'a mut Vec<NodeId>,
     focused_button: Option<usize>,
     memo: &'a mut MemoCache,
+    lazy_pairs: Vec<(usize, u32)>,
+    built_regions: Vec<(usize, u32)>,
+    lazy_node_delta: usize,
+    allow_lazy_memo: bool,
     loc_counts: FastMap<(NodeId, u64, u8), u32>,
     fmt_buf: String,
     stack: Vec<UiFrame>,
@@ -458,12 +545,47 @@ impl<'a, M> Ui<'a, M> {
         memo: &'a mut MemoCache,
         root: usize,
     ) -> Self {
+        Self::new_inner(
+            arena,
+            interner,
+            PrevRects::Map(prev_rects),
+            input,
+            customs,
+            access,
+            capture,
+            bindings,
+            motions,
+            context,
+            focus,
+            focusables,
+            memo,
+            root,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_inner(
+        arena: &'a mut Arena<Node>,
+        interner: &'a mut Interner,
+        prev_rects: PrevRects<'a>,
+        input: &'a FrameInput,
+        customs: &'a mut WidgetRegistry,
+        access: &'a mut FastMap<NodeId, AccessInfo>,
+        capture: &'a mut Option<NodeId>,
+        bindings: &'a mut Vec<(NodeId, BoundValue)>,
+        motions: &'a mut Vec<(u64, Spring)>,
+        context: &'a Option<Box<dyn Any + Send>>,
+        focus: &'a mut Option<NodeId>,
+        focusables: &'a mut Vec<NodeId>,
+        memo: &'a mut MemoCache,
+        root: usize,
+    ) -> Self {
         let clicked = input.mouse.filter(|_| input.click_edge).and_then(|pt| {
             focusables
                 .iter()
                 .rev()
                 .copied()
-                .find(|id| prev_rects.get(id).is_some_and(|r| r.contains(pt)))
+                .find(|&id| prev_rects.get(id).is_some_and(|r| r.contains(pt)))
         });
         let focus_target = if let Some(id) = clicked {
             Some(id)
@@ -500,6 +622,10 @@ impl<'a, M> Ui<'a, M> {
             focusables,
             focused_button: None,
             memo,
+            lazy_pairs: Vec::new(),
+            built_regions: Vec::new(),
+            lazy_node_delta: 0,
+            allow_lazy_memo: false,
             loc_counts: FastMap::default(),
             fmt_buf: String::new(),
             stack: vec![UiFrame::new(root, root_id)],
@@ -534,17 +660,29 @@ impl<'a, M> Ui<'a, M> {
         /// Typed ambient context set via `App::set_context` (blit-style `C`
         /// context, without the generic threading): theme/services lookup.
         pub fn context<T: Any>(&self) -> Option<&T> { self.context.as_deref().and_then(|b| b.downcast_ref()) }
-        fn prev_rect(&self, id: NodeId) -> Option<Rect> { self.prev_rects.get(&id).copied() }
-        fn pointer_in(&self, id: NodeId) -> bool { self.prev_rect(id).zip(self.input.mouse).is_some_and(|(r, m)| r.contains(m)) }
-        fn clicked_rect(&self, r: Rect) -> bool { self.input.click_edge && self.hovered_rect(r) }
-        fn activated(&self, id: NodeId) -> bool {
-            !self.blocked_by_modal() && (self.input.access_click == Some(id) || self.prev_rect(id).is_some_and(|r| self.clicked_rect(r)))
+        #[inline] fn prev_rect(&self, id: NodeId) -> Option<Rect> { self.prev_rects.get(id) }
+        #[inline] fn pointer_in(&self, id: NodeId) -> bool { self.input.mouse.is_some_and(|m| self.prev_rect(id).is_some_and(|r| r.contains(m))) }
+        #[inline] fn clicked_rect(&self, r: Rect) -> bool { self.input.click_edge && self.hovered_rect(r) }
+        #[inline] fn activated(&self, id: NodeId) -> bool {
+            !self.blocked_by_modal()
+                && (self.input.access_click == Some(id)
+                    || (self.input.click_edge
+                        && self.input.mouse.is_some()
+                        && self.prev_rect(id).is_some_and(|r| self.hovered_rect(r))))
         }
         fn set_access(&mut self, id: NodeId, role: AccessRole, label: impl Into<String>) {
             self.access.insert(id, AccessInfo { role, label: label.into() });
         }
-        fn scroll_y_over(&self, id: NodeId) -> f32 {
-            if !self.input.click_edge && self.input.scroll_y.is_finite() && self.pointer_in(id) { self.input.scroll_y } else { 0.0 }
+        #[inline] fn scroll_y_over(&self, id: NodeId) -> f32 {
+            if !self.input.click_edge
+                && self.input.scroll_y != 0.0
+                && self.input.scroll_y.is_finite()
+                && self.pointer_in(id)
+            {
+                self.input.scroll_y
+            } else {
+                0.0
+            }
         }
         fn record_nested_region(&mut self, id: NodeId, nested: &[NodeId]) {
             if let Some(parent) = self.region_stack.last_mut() { parent.extend(nested.iter().copied()); parent.push(id); }
@@ -699,16 +837,44 @@ impl<'a, M> Ui<'a, M> {
     /// skips its inner regions too.
     #[track_caller]
     pub fn memo(&mut self, key: u64, inputs: u64, f: impl FnOnce(&mut Self)) {
-        self.next_key = Some(key ^ 0x4d45_4d4f);
-        let id = self.node_id_peek(Kind::Container);
-        if let Some(mut entry) = self.memo.entries.remove(&id) {
-            if self.region_reusable(&entry, inputs) {
-                entry.last_frame = self.memo.frame;
-                self.next_key = None;
+        let pid = self.stack.last().unwrap().parent_id;
+        let id = mix_u64(
+            mix_u64(pid, Kind::Container as u64 + 1),
+            (key ^ 0x4d45_4d4f) ^ 0x4b45_795f,
+        );
+        let cur_epoch = signal_epoch();
+        let existing_slot = self.memo.lookup_slot(id);
+        if let Some(slot) = existing_slot {
+            if self.region_reusable_slot(slot, inputs, cur_epoch) {
+                let frame = self.memo.frame;
+                self.memo.cursor = slot + 1;
                 self.memo.hits += 1;
-                report_deps(&entry.deps);
-                self.replay_region(&entry);
-                self.memo.entries.insert(id, entry);
+                let (was_touched, can_be_lazy) = {
+                    let e = &mut self.memo.entries[slot];
+                    let wt = e.last_frame == frame;
+                    e.last_frame = frame;
+                    e.checked_epoch = cur_epoch;
+                    let lazy = self.allow_lazy_memo
+                        && self.region_stack.is_empty()
+                        && e.focus.is_none()
+                        && e.bindings.is_empty()
+                        && e.motions.is_empty()
+                        && e.root_hash != 0
+                        && e.cached_local_rects.len() == e.nodes.len()
+                        && irui_layout::USES_BUILT_IN_LAYOUT;
+                    (wt, lazy)
+                };
+                if !was_touched {
+                    self.memo.touched += 1;
+                }
+                if !self.memo.entries[slot].deps.is_empty() {
+                    report_deps(&self.memo.entries[slot].deps);
+                }
+                if can_be_lazy {
+                    self.replay_region_lazy(slot);
+                } else {
+                    self.replay_region_slot(slot);
+                }
                 return;
             }
         }
@@ -719,6 +885,7 @@ impl<'a, M> Ui<'a, M> {
             self.motions.len(),
         );
         let (customs_before, mut deps) = (self.customs.len(), Vec::new());
+        self.next_key = Some(key ^ 0x4d45_4d4f);
         let idx = self.push_node(Kind::Container, "", Style::default(), 0.0, false);
         debug_assert_eq!(self.arena.get(idx).id, id);
         self.region_stack.push(Vec::new());
@@ -727,41 +894,122 @@ impl<'a, M> Ui<'a, M> {
         self.stack.pop();
         let nested = self.region_stack.pop().unwrap_or_default();
         report_deps(&deps);
-        // The region's nodes were allocated depth-first after `idx`, so the
-        // template is that arena range with links rebased to start at 0.
-        let mut nodes: Vec<Node> = self.arena.as_slice()[idx..]
-            .iter()
-            .map(|n| {
-                let mut c = n.clone();
-                c.first_child = c.first_child.map(|i| i - idx);
-                c.last_child = c.last_child.map(|i| i - idx);
-                c.next_sibling = c.next_sibling.map(|i| i - idx);
-                c
-            })
-            .collect();
-        nodes[0].next_sibling = None;
-        debug_assert_eq!(nodes.len(), capture_subtree(self.arena, idx).len());
-        let focusables = self.focusables[fs..].to_vec();
-        let access = nodes
-            .iter()
-            .filter_map(|n| self.access.get(&n.id).map(|a| (n.id, a.clone())))
-            .collect();
-        let entry = RegionEntry {
-            inputs,
-            deps,
-            viewport: self.viewport,
-            focus: self.focus_target.filter(|f| focusables.contains(f)),
-            focusables,
-            bindings: self.bindings[bs..].to_vec(),
-            motions: self.motions[ms..].to_vec(),
-            access,
-            cacheable: self.customs.len() == customs_before,
-            last_frame: self.memo.frame,
-            nested,
-            nodes,
+        let root_hash = hash_subtree(self.arena, idx);
+        let (root_own_hash, subtree_size) = {
+            let r = self.arena.get(idx);
+            (r.own_hash, r.subtree_size)
         };
-        self.record_nested_region(id, &entry.nested);
-        self.memo.entries.insert(id, entry);
+        let cacheable = self.customs.len() == customs_before;
+        let frame = self.memo.frame;
+        let slot = match existing_slot {
+            Some(slot) => {
+                let e = &mut self.memo.entries[slot];
+                if e.last_frame != frame {
+                    self.memo.touched += 1;
+                }
+                e.inputs = inputs;
+                e.deps = deps;
+                e.checked_epoch = cur_epoch;
+                e.viewport = self.viewport;
+                e.focusables.clear();
+                e.focusables.extend_from_slice(&self.focusables[fs..]);
+                e.focus = self.focus_target.filter(|f| e.focusables.contains(f));
+                e.bindings.clear();
+                e.bindings.extend_from_slice(&self.bindings[bs..]);
+                e.motions.clear();
+                e.motions.extend_from_slice(&self.motions[ms..]);
+                e.access.clear();
+                e.nodes.clear();
+                let slice = &self.arena.as_slice()[idx..];
+                e.nodes.reserve(slice.len());
+                for n in slice {
+                    let mut c = n.clone();
+                    c.first_child = c.first_child.map(|i| i - idx);
+                    c.last_child = c.last_child.map(|i| i - idx);
+                    c.next_sibling = c.next_sibling.map(|i| i - idx);
+                    e.nodes.push(c);
+                }
+                e.nodes[0].next_sibling = None;
+                if !self.access.is_empty() {
+                    for n in &e.nodes {
+                        if let Some(a) = self.access.get(&n.id) {
+                            e.access.push((n.id, a.clone()));
+                        }
+                    }
+                }
+                e.cacheable = cacheable;
+                e.last_frame = frame;
+                e.nested = nested;
+                e.root_hash = root_hash;
+                e.root_own_hash = root_own_hash;
+                e.subtree_size = subtree_size;
+                e.cached_local_rects.clear();
+                e.cached_layout_size = (0, 0);
+                e.cached_scene_size = (0, 0);
+                slot
+            }
+            None => {
+                let mut nodes: Vec<Node> = self.arena.as_slice()[idx..]
+                    .iter()
+                    .map(|n| {
+                        let mut c = n.clone();
+                        c.first_child = c.first_child.map(|i| i - idx);
+                        c.last_child = c.last_child.map(|i| i - idx);
+                        c.next_sibling = c.next_sibling.map(|i| i - idx);
+                        c
+                    })
+                    .collect();
+                nodes[0].next_sibling = None;
+                debug_assert_eq!(nodes.len(), capture_subtree(self.arena, idx).len());
+                let focusables = self.focusables[fs..].to_vec();
+                let access = if self.access.is_empty() {
+                    Vec::new()
+                } else {
+                    nodes
+                        .iter()
+                        .filter_map(|n| self.access.get(&n.id).map(|a| (n.id, a.clone())))
+                        .collect()
+                };
+                let focus = self.focus_target.filter(|f| focusables.contains(f));
+                let slot = self.memo.entries.len();
+                self.memo.entries.push(RegionEntry {
+                    id,
+                    inputs,
+                    deps,
+                    checked_epoch: cur_epoch,
+                    viewport: self.viewport,
+                    focus,
+                    focusables,
+                    bindings: self.bindings[bs..].to_vec(),
+                    motions: self.motions[ms..].to_vec(),
+                    access,
+                    cacheable,
+                    last_frame: frame,
+                    nested,
+                    nodes,
+                    root_hash,
+                    root_own_hash,
+                    subtree_size,
+                    cached_local_rects: Vec::new(),
+                    local_bounds: Rect::EMPTY,
+                    cached_layout_size: (0, 0),
+                    cached_scene: Vec::new(),
+                    cached_scene_size: (0, 0),
+                    cached_scene_gen: 0,
+                });
+                self.memo.index.insert(id, slot);
+                self.memo.touched += 1;
+                slot
+            }
+        };
+        self.memo.cursor = slot + 1;
+        if !self.region_stack.is_empty() {
+            let nested_clone = self.memo.entries[slot].nested.clone();
+            self.record_nested_region(id, &nested_clone);
+        }
+        if self.allow_lazy_memo && self.region_stack.is_empty() {
+            self.built_regions.push((idx, slot as u32));
+        }
     }
 
     /// [`Ui::memo`] without explicit inputs: the subtree reruns only when a
@@ -772,12 +1020,20 @@ impl<'a, M> Ui<'a, M> {
         self.memo(key, 0, f);
     }
 
-    fn region_reusable(&self, e: &RegionEntry, inputs: u64) -> bool {
+    #[inline]
+    fn region_reusable_slot(&self, slot: usize, inputs: u64, cur_epoch: u64) -> bool {
+        let e = &self.memo.entries[slot];
         if !e.cacheable || e.inputs != inputs || e.viewport != self.viewport {
             return false;
         }
-        if deps_changed(&e.deps) {
-            return false;
+        if e.checked_epoch != cur_epoch && !e.deps.is_empty() {
+            if cur_epoch == e.checked_epoch.wrapping_add(1) && e.deps.len() == 1 {
+                if e.deps[0].0 == last_changed_signal() {
+                    return false;
+                }
+            } else if deps_changed(&e.deps) {
+                return false;
+            }
         }
         if !e.focusables.is_empty() {
             let Some(target) = self.focus_target else {
@@ -793,73 +1049,152 @@ impl<'a, M> Ui<'a, M> {
         if (inp.has_text_or_key() || inp.ime_composition.is_some()) && e.focus.is_some() {
             return false;
         }
-        let owns = |id: NodeId| e.nodes.iter().any(|n| n.id == id);
-        if inp.access_click.is_some_and(owns)
-            || inp.access_value.as_ref().is_some_and(|(id, _)| owns(*id))
-            || self.capture.is_some_and(owns)
-        {
-            return false;
+        if inp.access_click.is_some() || inp.access_value.is_some() || self.capture.is_some() {
+            let owns = |id: NodeId| e.nodes.iter().any(|n| n.id == id);
+            if inp.access_click.is_some_and(owns)
+                || inp.access_value.as_ref().is_some_and(|(id, _)| owns(*id))
+                || self.capture.is_some_and(owns)
+            {
+                return false;
+            }
         }
         if inp.click_edge || inp.mouse_down || inp.scroll_y != 0.0 {
             if let Some(m) = inp.mouse {
-                let root = e.nodes.first().map(|n| n.id);
-                if root.and_then(|id| self.prev_rect(id)).is_none() {
+                let Some(root_rect) = self.prev_rect(e.id) else {
                     return false;
-                }
-                let hit = e.nodes.iter().any(|n| {
-                    self.prev_rect(n.id)
-                        .is_some_and(|r| r.inflate(8.0).contains(m))
-                });
-                if hit {
-                    return false;
+                };
+                if e.cached_local_rects.len() == e.nodes.len() && !e.local_bounds.is_empty() {
+                    let b = Rect::new(
+                        root_rect.x + e.local_bounds.x,
+                        root_rect.y + e.local_bounds.y,
+                        e.local_bounds.w,
+                        e.local_bounds.h,
+                    );
+                    if b.inflate(8.0).contains(m) {
+                        return false;
+                    }
+                } else {
+                    let hit = e.nodes.iter().any(|n| {
+                        self.prev_rect(n.id)
+                            .is_some_and(|r| r.inflate(8.0).contains(m))
+                    });
+                    if hit {
+                        return false;
+                    }
                 }
             }
         }
         true
     }
 
-    fn replay_region(&mut self, e: &RegionEntry) {
-        let base = self.append_template(&e.nodes);
-        self.focusables.extend_from_slice(&e.focusables);
-        if let Some(f) = e.focus {
-            *self.focus = Some(f);
-            if let Some(i) = e
-                .nodes
-                .iter()
-                .position(|n| n.id == f && n.keyboard_button && !n.disabled)
-            {
-                self.focused_button = Some(base + i);
+    fn replay_region_lazy(&mut self, slot: usize) {
+        let e = &self.memo.entries[slot];
+        let r0 = &e.nodes[0];
+        let idx = self.arena.alloc(Node {
+            id: r0.id,
+            kind: r0.kind,
+            text: r0.text,
+            value: r0.value,
+            checked: r0.checked,
+            disabled: r0.disabled,
+            keyboard_button: r0.keyboard_button,
+            has_grow_child: false,
+            style: r0.style.clone(),
+            first_child: None,
+            last_child: None,
+            next_sibling: None,
+            child_count: 0,
+            hash: e.root_hash,
+            own_hash: e.root_own_hash,
+            custom_hash: r0.custom_hash,
+            motion_key: 0,
+            subtree_size: e.subtree_size,
+            caret: None,
+        });
+        irui_core::tree::link_child(self.arena, self.stack.last().unwrap().arena_idx, idx);
+        self.lazy_pairs.push((idx, slot as u32));
+        self.lazy_node_delta += e.nodes.len() - 1;
+        if !e.focusables.is_empty() {
+            self.focusables.extend_from_slice(&e.focusables);
+            if let Some(f) = e.focus {
+                *self.focus = Some(f);
             }
         }
-        self.bindings.extend(e.bindings.iter().cloned());
-        self.motions.extend_from_slice(&e.motions);
-        for (id, info) in &e.access {
-            self.access.insert(*id, info.clone());
-        }
-        let frame = self.memo.frame;
-        for id in &e.nested {
-            if let Some(n) = self.memo.entries.get_mut(id) {
-                n.last_frame = frame;
+        if !e.access.is_empty() {
+            for (id, info) in &e.access {
+                self.access.insert(*id, info.clone());
             }
         }
-        self.record_nested_region(e.nodes[0].id, &e.nested);
+        if !e.nested.is_empty() {
+            let frame = self.memo.frame;
+            let nested = e.nested.clone();
+            for nid in &nested {
+                if let Some(&ns) = self.memo.index.get(nid) {
+                    let ne = &mut self.memo.entries[ns];
+                    if ne.last_frame != frame {
+                        ne.last_frame = frame;
+                        self.memo.touched += 1;
+                    }
+                }
+            }
+        }
     }
 
-    /// Appends a captured subtree under the current parent and returns the
-    /// arena index of its root; template node `i` lands at `root + i`.
-    fn append_template(&mut self, tmpl: &[Node]) -> usize {
-        let base = self.arena.alive();
-        for n in tmpl {
-            let mut c = n.clone();
-            c.first_child = c.first_child.map(|i| i + base);
-            c.last_child = c.last_child.map(|i| i + base);
-            c.next_sibling = c.next_sibling.map(|i| i + base);
-            self.arena.alloc(c);
+    fn replay_region_slot(&mut self, slot: usize) {
+        let base = {
+            let e = &self.memo.entries[slot];
+            let base = self.arena.alive();
+            for n in &e.nodes {
+                let mut c = n.clone();
+                c.hash = 0;
+                c.first_child = c.first_child.map(|i| i + base);
+                c.last_child = c.last_child.map(|i| i + base);
+                c.next_sibling = c.next_sibling.map(|i| i + base);
+                self.arena.alloc(c);
+            }
+            if !e.nodes.is_empty() {
+                irui_core::tree::link_child(self.arena, self.stack.last().unwrap().arena_idx, base);
+            }
+            if !e.focusables.is_empty() {
+                self.focusables.extend_from_slice(&e.focusables);
+            }
+            if let Some(f) = e.focus {
+                *self.focus = Some(f);
+                if let Some(i) = e
+                    .nodes
+                    .iter()
+                    .position(|n| n.id == f && n.keyboard_button && !n.disabled)
+                {
+                    self.focused_button = Some(base + i);
+                }
+            }
+            if !e.bindings.is_empty() {
+                self.bindings.extend(e.bindings.iter().cloned());
+            }
+            if !e.motions.is_empty() {
+                self.motions.extend_from_slice(&e.motions);
+            }
+            for (id, info) in &e.access {
+                self.access.insert(*id, info.clone());
+            }
+            base
+        };
+        let _ = base;
+        let (root_id, nested) = {
+            let e = &self.memo.entries[slot];
+            (e.id, e.nested.clone())
+        };
+        let frame = self.memo.frame;
+        for nid in &nested {
+            if let Some(&ns) = self.memo.index.get(nid) {
+                let ne = &mut self.memo.entries[ns];
+                if ne.last_frame != frame {
+                    ne.last_frame = frame;
+                    self.memo.touched += 1;
+                }
+            }
         }
-        if !tmpl.is_empty() {
-            self.link_child(self.stack.last().unwrap().arena_idx, base);
-        }
-        base
+        self.record_nested_region(root_id, &nested);
     }
 
     fn link_child(&mut self, parent: usize, child: usize) {
@@ -947,13 +1282,34 @@ impl<'a, M> Ui<'a, M> {
         if style.width.is_none() && kind == Kind::Slider {
             style.width = Some(160.0);
         }
-        let mut node = Node::new(id, kind);
-        (node.text, node.style, node.value, node.checked) = (text_id, style, value, checked);
-        if let Some((mk, tmpl)) = self.next_motion.take() {
-            node.motion_key = mk;
-            self.motions.push((mk, tmpl));
-        }
-        let idx = self.arena.alloc(node);
+        let motion_key = match self.next_motion.take() {
+            Some((mk, tmpl)) => {
+                self.motions.push((mk, tmpl));
+                mk
+            }
+            None => 0,
+        };
+        let idx = self.arena.alloc(Node {
+            id,
+            kind,
+            text: text_id,
+            value,
+            checked,
+            disabled: false,
+            keyboard_button: false,
+            has_grow_child: false,
+            style,
+            first_child: None,
+            last_child: None,
+            next_sibling: None,
+            child_count: 0,
+            hash: 0,
+            own_hash: 0,
+            custom_hash: 0,
+            motion_key,
+            subtree_size: 1,
+            caret: None,
+        });
         self.link_child(parent, idx);
         idx
     }
@@ -1556,10 +1912,34 @@ pub const INTERNER_COMPACT_BYTES: usize = 32 << 20;
 #[derive(Default)]
 struct AppInner {
     arena: Arena<Node>,
+    prev_arena: Arena<Node>,
+    arena_holds_prev: bool,
     interner: Interner,
     text_cache: TextCache,
     layout_cache: LayoutCache,
-    retained: Retained,
+    prev_meta: Vec<FrameMeta>,
+    prev_rects: Vec<Rect>,
+    prev_order: Vec<u32>,
+    prev_contiguous: Vec<u8>,
+    prev_measured: Vec<MeasuredSlot>,
+    prev_lazy: Vec<u32>,
+    cur_rects: Vec<Rect>,
+    cur_order: Vec<u32>,
+    cur_contiguous: Vec<u8>,
+    cur_measured: Vec<MeasuredSlot>,
+    cur_lazy: Vec<u32>,
+    lazy_pairs: Vec<(usize, u32)>,
+    built_regions: Vec<(usize, u32)>,
+    lazy_prev_rects: Vec<(NodeId, Rect)>,
+    region_arena: Arena<Node>,
+    region_order: Vec<u32>,
+    region_measured: Vec<MeasuredSlot>,
+    region_scratch: Vec<Size>,
+    scene_gen: u64,
+    arrange_scratch: Vec<Size>,
+    retained_cell: std::cell::OnceCell<Retained>,
+    prev_rects_cell: std::cell::OnceCell<FastMap<NodeId, Rect>>,
+    last_had_motion: bool,
     scene: Vec<DisplayItem>,
     customs: WidgetRegistry,
     access_info: FastMap<NodeId, AccessInfo>,
@@ -1595,10 +1975,6 @@ struct AppInner {
     settle: bool,
     last_root: usize,
     last_hover: Option<NodeId>,
-    new_rects: FastMap<NodeId, Rect>,
-    new_hashes: FastMap<NodeId, u64>,
-    new_info: FastMap<NodeId, (Kind, InternId)>,
-    new_order: Vec<NodeId>,
     batches: Vec<Batch>,
     ext: widgets::WidgetState,
     /// Physical pixels per logical pixel (HiDPI). 1.0 draws the scene as laid out.
@@ -1611,9 +1987,107 @@ impl AppInner {
     fn settle_at(&self) -> Option<Instant> {
         self.settle.then(Instant::now)
     }
+    #[inline]
+    fn prev_nodes(&self) -> &[Node] {
+        if self.arena_holds_prev {
+            self.arena.as_slice()
+        } else {
+            self.prev_arena.as_slice()
+        }
+    }
+    #[inline]
+    fn arena_lazy_slot(&self, idx: usize) -> Option<usize> {
+        let slots = if self.arena_holds_prev {
+            &self.prev_lazy
+        } else {
+            &self.cur_lazy
+        };
+        let s = slots.get(idx).copied().unwrap_or(u32::MAX);
+        (s != u32::MAX).then_some(s as usize)
+    }
+    fn rect_of_id(&self, id: NodeId) -> Option<Rect> {
+        if let Some(r) = (PrevRects::Lazy {
+            cell: &self.prev_rects_cell,
+            meta: &self.prev_meta,
+            extra: &[],
+        })
+        .get(id)
+        {
+            return Some(r);
+        }
+        if !self.prev_lazy.is_empty() {
+            for (i, &slot) in self.prev_lazy.iter().enumerate() {
+                if slot == u32::MAX {
+                    continue;
+                }
+                let e = &self.memo.entries[slot as usize];
+                if let Some(k) = e.nodes.iter().position(|n| n.id == id) {
+                    if let (Some(&origin), Some(&lr)) =
+                        (self.prev_rects.get(i), e.cached_local_rects.get(k))
+                    {
+                        return Some(Rect::new(origin.x + lr.x, origin.y + lr.y, lr.w, lr.h));
+                    }
+                }
+            }
+        }
+        None
+    }
+    fn retained_map(&self) -> &Retained {
+        self.retained_cell.get_or_init(|| {
+            let nodes = self.prev_nodes();
+            let n = nodes.len();
+            let mut rects = FastMap::with_capacity_and_hasher(n, BuildFastHasher);
+            let mut hashes = FastMap::with_capacity_and_hasher(n, BuildFastHasher);
+            let mut info = FastMap::with_capacity_and_hasher(n, BuildFastHasher);
+            let mut order = Vec::with_capacity(self.prev_order.len());
+            for &idx in &self.prev_order {
+                let i = idx as usize;
+                let Some(node) = nodes.get(i) else {
+                    continue;
+                };
+                let origin = self.prev_rects.get(i).copied().unwrap_or(Rect::EMPTY);
+                let slot = self.prev_lazy.get(i).copied().unwrap_or(u32::MAX);
+                if slot != u32::MAX {
+                    let e = &self.memo.entries[slot as usize];
+                    for (k, rn) in e.nodes.iter().enumerate() {
+                        let lr = e.cached_local_rects.get(k).copied().unwrap_or(Rect::EMPTY);
+                        rects.insert(
+                            rn.id,
+                            Rect::new(origin.x + lr.x, origin.y + lr.y, lr.w, lr.h),
+                        );
+                        hashes.insert(rn.id, rn.own_hash);
+                        info.insert(rn.id, (rn.kind, rn.text));
+                        order.push(rn.id);
+                    }
+                } else {
+                    rects.insert(node.id, origin);
+                    hashes.insert(node.id, node.own_hash);
+                    info.insert(node.id, (node.kind, node.text));
+                    order.push(node.id);
+                }
+            }
+            Retained {
+                rects,
+                hashes,
+                info,
+                order,
+            }
+        })
+    }
     fn invalidate_layout(&mut self) {
         self.layout_cache.clear();
-        self.retained = Retained::default();
+        self.prev_arena.reset();
+        self.arena_holds_prev = false;
+        self.prev_meta.clear();
+        self.prev_rects.clear();
+        self.prev_order.clear();
+        self.prev_contiguous.clear();
+        self.prev_measured.clear();
+        self.prev_lazy.clear();
+        self.cur_lazy.clear();
+        self.scene_gen = self.scene_gen.wrapping_add(1);
+        self.retained_cell.take();
+        self.prev_rects_cell.take();
         self.last_root_hash = None;
         self.hit_index_valid = false;
     }
@@ -1747,7 +2221,7 @@ impl<P: Program> App<P> {
         /// Blocking platform open-folder dialog; `None` if unset or cancelled.
         pub fn pick_folder(&self, title: &str) -> Option<PathBuf> { self.inner.file_dialog.as_ref().and_then(|d| d.open_folder(title)) }
         /// Laid-out rectangle of a node from the last frame.
-        pub fn rect_of(&self, id: NodeId) -> Option<Rect> { self.inner.retained.rects.get(&id).copied() }
+        pub fn rect_of(&self, id: NodeId) -> Option<Rect> { self.inner.rect_of_id(id) }
         /// Scene items of the last frame.
         pub fn scene(&self) -> &[DisplayItem] { &self.inner.scene }
         /// Interner resolving the scene's text.
@@ -1760,7 +2234,7 @@ impl<P: Program> App<P> {
         /// keyed by node id (see `CustomWidget::accessibility`).
         pub fn accessibility(&self) -> &FastMap<NodeId, AccessInfo> { &self.inner.access_info }
         /// Last frame's retained layout state.
-        pub fn retained(&self) -> &Retained { &self.inner.retained }
+        pub fn retained(&self) -> &Retained { self.inner.retained_map() }
         /// Subtrees cached by `Ui::memo` and `Ui::reactive`.
         pub fn memo_cache(&self) -> &MemoCache { &self.inner.memo }
         /// Writes the CPU framebuffer as a binary PPM image.
@@ -1968,6 +2442,10 @@ impl<P: Program> App<P> {
             self.compact_interner();
         }
         let d = &mut self.inner;
+        if d.arena_holds_prev {
+            std::mem::swap(&mut d.prev_arena, &mut d.arena);
+            d.arena_holds_prev = false;
+        }
         d.arena.reset();
         let root = d.arena.alloc(Node::new(ROOT_ID, Kind::Container));
         d.last_root = root;
@@ -1977,13 +2455,62 @@ impl<P: Program> App<P> {
         d.motions_pending.clear();
         d.last_damage.clear();
 
-        let prev_rects = std::mem::take(&mut d.retained.rects);
         d.memo.begin_frame();
-        let (pending, forced) = {
-            let mut ui = Ui::new(
+        d.lazy_prev_rects.clear();
+        if !d.prev_lazy.is_empty()
+            && (input.click_edge
+                || input.mouse_down
+                || input.scroll_y != 0.0
+                || d.capture.is_some()
+                || input.access_click.is_some()
+                || input.access_value.is_some())
+        {
+            let m = input.mouse;
+            let cap = d.capture;
+            let ac = input.access_click;
+            let av = input.access_value.as_ref().map(|(id, _)| *id);
+            for (i, &slot) in d.prev_lazy.iter().enumerate() {
+                if slot == u32::MAX {
+                    continue;
+                }
+                let origin = d.prev_rects.get(i).copied().unwrap_or(Rect::EMPTY);
+                let e = &d.memo.entries[slot as usize];
+                if e.cached_local_rects.len() != e.nodes.len() {
+                    continue;
+                }
+                let hit_mouse = m.is_some_and(|pt| {
+                    Rect::new(
+                        origin.x + e.local_bounds.x,
+                        origin.y + e.local_bounds.y,
+                        e.local_bounds.w,
+                        e.local_bounds.h,
+                    )
+                    .inflate(8.0)
+                    .contains(pt)
+                });
+                let hit_id = (cap.is_some() || ac.is_some() || av.is_some())
+                    && e.nodes
+                        .iter()
+                        .any(|n| cap == Some(n.id) || ac == Some(n.id) || av == Some(n.id));
+                if hit_mouse || hit_id {
+                    for (rn, &lr) in e.nodes.iter().zip(&e.cached_local_rects) {
+                        d.lazy_prev_rects.push((
+                            rn.id,
+                            Rect::new(origin.x + lr.x, origin.y + lr.y, lr.w, lr.h),
+                        ));
+                    }
+                }
+            }
+        }
+        let (pending, forced, lazy_node_delta) = {
+            let mut ui = Ui::new_inner(
                 &mut d.arena,
                 &mut d.interner,
-                &prev_rects,
+                PrevRects::Lazy {
+                    cell: &d.prev_rects_cell,
+                    meta: &d.prev_meta,
+                    extra: &d.lazy_prev_rects,
+                },
                 input,
                 &mut d.customs,
                 &mut d.access_info,
@@ -1996,6 +2523,11 @@ impl<P: Program> App<P> {
                 &mut d.memo,
                 root,
             );
+            ui.lazy_pairs = std::mem::take(&mut d.lazy_pairs);
+            ui.lazy_pairs.clear();
+            ui.built_regions = std::mem::take(&mut d.built_regions);
+            ui.built_regions.clear();
+            ui.allow_lazy_memo = true;
             ui.loc_counts = std::mem::take(&mut d.loc_counts);
             ui.loc_counts.clear();
             ui.fmt_buf = std::mem::take(&mut d.fmt_buf);
@@ -2034,16 +2566,46 @@ impl<P: Program> App<P> {
             if let Some(t) = ui.clipboard_out.take() {
                 d.copied = Some(t);
             }
-            (d.loc_counts, d.fmt_buf, d.ui_stack) = (ui.loc_counts, ui.fmt_buf, ui.stack);
+            (
+                d.loc_counts,
+                d.fmt_buf,
+                d.ui_stack,
+                d.lazy_pairs,
+                d.built_regions,
+            ) = (
+                ui.loc_counts,
+                ui.fmt_buf,
+                ui.stack,
+                ui.lazy_pairs,
+                ui.built_regions,
+            );
             d.ext = std::mem::take(&mut ui.ext);
             (
                 std::mem::take(&mut ui.pending),
                 std::mem::take(&mut ui.force_damage),
+                ui.lazy_node_delta,
             )
         };
-        d.retained.rects = prev_rects;
-        d.memo.end_frame();
+        let memo_compacted = d.memo.end_frame();
+        if memo_compacted {
+            // Re-sync slot indices if unused regions were dropped.
+            for (idx, slot) in &mut d.lazy_pairs {
+                let id = d.arena.get(*idx).id;
+                if let Some(&new_slot) = d.memo.index.get(&id) {
+                    *slot = new_slot as u32;
+                }
+            }
+            for (idx, slot) in &mut d.built_regions {
+                let id = d.arena.get(*idx).id;
+                if let Some(&new_slot) = d.memo.index.get(&id) {
+                    *slot = new_slot as u32;
+                }
+            }
+        }
         let theme_changed = self.renderer.clear != d.ext.theme.background;
+        if theme_changed {
+            d.scene_gen = d.scene_gen.wrapping_add(1);
+        }
         let flow_children = attach_floating(d, root);
 
         let had_msgs = !pending.is_empty();
@@ -2076,7 +2638,15 @@ impl<P: Program> App<P> {
         }
         (self.stats.memo_hits, self.stats.memo_misses) = (d.memo.hits, d.memo.misses);
 
-        let root_hash = hash_subtree(&mut d.arena, root);
+        let root_hash = hash_subtree_tracked(&mut d.arena, root, &mut d.cur_contiguous);
+        let n_nodes = d.arena.alive();
+        d.cur_lazy.clear();
+        if !d.lazy_pairs.is_empty() {
+            d.cur_lazy.resize(n_nodes, u32::MAX);
+            for &(idx, slot) in &d.lazy_pairs {
+                d.cur_lazy[idx] = slot;
+            }
+        }
         let hover_now = self.hover_at(input.mouse);
         let d = &mut self.inner;
         let (hover_changed, identical, prev_m) = (
@@ -2105,7 +2675,7 @@ impl<P: Program> App<P> {
             self.stats.skipped_frames += 1;
             let out = FrameStats {
                 skipped: true,
-                nodes: self.inner.arena.alive(),
+                nodes: self.inner.arena.alive() + lazy_node_delta,
                 items: self.inner.scene.len(),
                 ..Default::default()
             };
@@ -2120,22 +2690,43 @@ impl<P: Program> App<P> {
             Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h),
         );
 
-        d.new_rects.clear();
-        d.new_order.clear();
-        d.new_hashes.clear();
-        d.new_info.clear();
-        arrange_with_floating(d, root, vp_rect, flow_children);
-        collect_info(&d.arena, root, &mut d.new_hashes, &mut d.new_info);
+        d.cur_rects.clear();
+        d.cur_rects.resize(n_nodes, Rect::EMPTY);
+        d.cur_order.clear();
+        d.cur_order.reserve(n_nodes);
+        d.cur_measured.clear();
+        d.cur_measured.resize(n_nodes, MeasuredSlot::default());
+        let has_motion = !d.motion_states.is_empty() || !d.motions_pending.is_empty();
+        let can_skip = !has_motion && !d.last_had_motion && d.customs.is_empty();
+        arrange_with_floating_flat(d, root, vp_rect, flow_children, can_skip);
 
-        if !d.motion_states.is_empty() || !d.motions_pending.is_empty() {
-            let targets: Vec<_> = d
-                .arena
-                .iter_alive()
-                .filter(|(_, n)| n.motion_key != 0)
-                .filter_map(|(_, n)| d.new_rects.get(&n.id).map(|&r| (n.id, n.motion_key, r)))
-                .collect();
+        // Save relative local rects for any newly built memo regions (free from arrange!).
+        for &(idx, slot) in &d.built_regions {
+            let e = &mut d.memo.entries[slot as usize];
+            let len = e.nodes.len();
+            if idx + len <= d.cur_rects.len() {
+                let origin = d.cur_rects[idx];
+                e.cached_local_rects.clear();
+                e.cached_local_rects.reserve(len);
+                let mut bounds = Rect::EMPTY;
+                for r in &d.cur_rects[idx..idx + len] {
+                    let lr = Rect::new(r.x - origin.x, r.y - origin.y, r.w, r.h);
+                    bounds = bounds.union(lr);
+                    e.cached_local_rects.push(lr);
+                }
+                e.local_bounds = bounds;
+                e.cached_layout_size = (origin.w.to_bits(), origin.h.to_bits());
+            }
+        }
+
+        if has_motion {
             let pending = std::mem::take(&mut d.motions_pending);
-            for (id, key, t) in targets {
+            for (idx, n) in d.arena.as_slice().iter().enumerate() {
+                let key = n.motion_key;
+                if key == 0 {
+                    continue;
+                }
+                let t = d.cur_rects[idx];
                 let vals = [t.x as f64, t.y as f64, t.w as f64, t.h as f64];
                 let sp = d
                     .motion_states
@@ -2150,46 +2741,64 @@ impl<P: Program> App<P> {
                     s.target = v;
                     s.step_exact(1.0 / 60.0);
                 }
-                d.new_rects.insert(
-                    id,
-                    Rect::new(
-                        sp[0].x as f32,
-                        sp[1].x as f32,
-                        sp[2].x.max(0.0) as f32,
-                        sp[3].x.max(0.0) as f32,
-                    ),
+                d.cur_rects[idx] = Rect::new(
+                    sp[0].x as f32,
+                    sp[1].x as f32,
+                    sp[2].x.max(0.0) as f32,
+                    sp[3].x.max(0.0) as f32,
                 );
             }
         }
 
-        let mut damage = diff(&d.retained, &d.new_rects, &d.new_hashes);
+        let mut damage = diff_flat(
+            &d.prev_meta,
+            d.prev_arena.as_slice(),
+            d.arena.as_slice(),
+            &d.cur_rects,
+            &d.prev_contiguous,
+            &d.cur_contiguous,
+            &d.prev_lazy,
+            &d.cur_lazy,
+            can_skip,
+        );
         if theme_changed {
             self.renderer.clear = d.ext.theme.background;
             damage.add(vp_rect);
         }
-        for id in forced.into_iter().chain(d.pending_force.drain(..)) {
-            if let Some(&r) = d.new_rects.get(&id) {
-                damage.add(r);
-            }
-            if let Some(&r) = d.retained.rects.get(&id) {
-                damage.add(r);
+        if !forced.is_empty() || !d.pending_force.is_empty() {
+            let pending_force = std::mem::take(&mut d.pending_force);
+            let cur_nodes = d.arena.as_slice();
+            for id in forced.into_iter().chain(pending_force) {
+                if let Some(pos) = cur_nodes.iter().position(|n| n.id == id) {
+                    damage.add(d.cur_rects[pos]);
+                }
+                if let Some(r) = d.rect_of_id(id) {
+                    damage.add(r);
+                }
             }
         }
         if hover_changed {
-            if let Some(&r) = d.last_hover.and_then(|id| d.retained.rects.get(&id)) {
+            if let Some(r) = d.last_hover.and_then(|id| d.rect_of_id(id)) {
                 damage.add(r);
             }
-            let nh = Self::hover_in_order(input.mouse, &d.new_order, &d.new_rects, &d.new_info);
-            if let Some(&r) = nh.and_then(|id| d.new_rects.get(&id)) {
+            let nh = Self::hover_in_flat(
+                input.mouse,
+                &d.cur_order,
+                d.arena.as_slice(),
+                &d.cur_rects,
+                &d.cur_lazy,
+                &d.memo.entries,
+            );
+            if let Some((_, r)) = nh {
                 damage.add(r);
             }
-            d.last_hover = hover_now.or(nh);
+            d.last_hover = hover_now.or_else(|| nh.map(|(id, _)| id));
         } else {
             d.last_hover = hover_now;
         }
 
         let mut stats = FrameStats {
-            nodes: d.arena.alive(),
+            nodes: n_nodes + lazy_node_delta,
             layout_hits: d.layout_cache.hits - h0,
             layout_misses: d.layout_cache.misses - m0,
             ..Default::default()
@@ -2206,18 +2815,125 @@ impl<P: Program> App<P> {
         }
 
         marks[1] = ts();
-        let content_vp = vp_rect.union(damage.bounds());
+        let dmg_bounds = damage.bounds();
         d.scene.clear();
-        build_scene_ex_vp(
+        let scene_gen = d.scene_gen;
+        let hover = input.mouse;
+        let memo_entries = &mut d.memo.entries;
+        let layout_cache = &mut d.layout_cache;
+        let region_arena = &mut d.region_arena;
+        let region_order = &mut d.region_order;
+        let region_measured = &mut d.region_measured;
+        let region_scratch = &mut d.region_scratch;
+        build_scene_flat(
             &d.arena,
             root,
-            &d.new_rects,
+            &d.cur_rects,
+            &d.cur_lazy,
             &mut d.interner,
             &mut d.text_cache,
-            input.mouse,
+            hover,
             &mut d.scene,
             Some(&d.customs),
-            content_vp,
+            vp_rect,
+            dmg_bounds,
+            |slot, rect, interner, text, items| {
+                let e = &mut memo_entries[slot as usize];
+                let sz_key = (rect.w.to_bits(), rect.h.to_bits());
+                let hovered = hover.is_some_and(|m| rect.contains(m));
+                if !hovered && e.cached_scene_size == sz_key && e.cached_scene_gen == scene_gen {
+                    translate_items_into(&e.cached_scene, rect.x, rect.y, items);
+                    return;
+                }
+                region_arena.reset();
+                for n in &e.nodes {
+                    region_arena.alloc(n.clone());
+                }
+                if e.cached_layout_size != sz_key || e.cached_local_rects.len() != e.nodes.len() {
+                    let nlen = e.nodes.len();
+                    e.cached_local_rects.clear();
+                    e.cached_local_rects.resize(nlen, Rect::EMPTY);
+                    region_order.clear();
+                    region_measured.clear();
+                    region_measured.resize(nlen, MeasuredSlot::default());
+                    arrange_flat(
+                        region_arena,
+                        interner,
+                        text,
+                        layout_cache,
+                        0,
+                        Rect::new(0.0, 0.0, rect.w, rect.h),
+                        &mut e.cached_local_rects,
+                        region_order,
+                        region_scratch,
+                        None,
+                        &[],
+                        region_measured,
+                        &[],
+                        &[],
+                        &[],
+                        &[],
+                        false,
+                        |_, _, _, _, _| None,
+                    );
+                    let mut bounds = Rect::EMPTY;
+                    for &lr in &e.cached_local_rects {
+                        bounds = bounds.union(lr);
+                    }
+                    e.local_bounds = bounds;
+                    e.cached_layout_size = sz_key;
+                }
+                if !hovered {
+                    e.cached_scene.clear();
+                    build_scene_flat(
+                        region_arena,
+                        0,
+                        &e.cached_local_rects,
+                        &[],
+                        interner,
+                        text,
+                        None,
+                        &mut e.cached_scene,
+                        None,
+                        Rect::new(-1e6, -1e6, 2e6, 2e6),
+                        Rect::EMPTY,
+                        |_, _, _, _, _| {},
+                    );
+                    e.cached_scene_size = sz_key;
+                    e.cached_scene_gen = scene_gen;
+                    translate_items_into(&e.cached_scene, rect.x, rect.y, items);
+                } else {
+                    let local_hover = hover.map(|m| Point::new(m.x - rect.x, m.y - rect.y));
+                    let start = items.len();
+                    build_scene_flat(
+                        region_arena,
+                        0,
+                        &e.cached_local_rects,
+                        &[],
+                        interner,
+                        text,
+                        local_hover,
+                        items,
+                        None,
+                        Rect::new(-1e6, -1e6, 2e6, 2e6),
+                        Rect::EMPTY,
+                        |_, _, _, _, _| {},
+                    );
+                    for it in &mut items[start..] {
+                        match it {
+                            DisplayItem::Rect { rect: r, .. }
+                            | DisplayItem::Image { rect: r, .. } => {
+                                r.x += rect.x;
+                                r.y += rect.y;
+                            }
+                            DisplayItem::Text(t) => {
+                                t.origin.x += rect.x;
+                                t.origin.y += rect.y;
+                            }
+                        }
+                    }
+                }
+            },
         );
         let snap = |rects: &mut [Rect], s: f32, bounds: Rect| {
             for r in rects {
@@ -2263,13 +2979,29 @@ impl<P: Program> App<P> {
                 .render_with_sys(items, &d.interner, &damage, sys);
         }
 
-        std::mem::swap(&mut d.retained.rects, &mut d.new_rects);
-        std::mem::swap(&mut d.retained.hashes, &mut d.new_hashes);
-        std::mem::swap(&mut d.retained.info, &mut d.new_info);
-        std::mem::swap(&mut d.retained.order, &mut d.new_order);
-        d.hit_index_valid = input.mouse.is_some();
+        std::mem::swap(&mut d.prev_rects, &mut d.cur_rects);
+        std::mem::swap(&mut d.prev_order, &mut d.cur_order);
+        std::mem::swap(&mut d.prev_contiguous, &mut d.cur_contiguous);
+        std::mem::swap(&mut d.prev_measured, &mut d.cur_measured);
+        std::mem::swap(&mut d.prev_lazy, &mut d.cur_lazy);
+        d.prev_meta.clear();
+        d.prev_meta.reserve(n_nodes);
+        for (n, &rect) in d.arena.as_slice().iter().zip(&d.prev_rects) {
+            d.prev_meta.push(FrameMeta {
+                id: n.id,
+                own_hash: n.own_hash,
+                rect,
+            });
+        }
+        d.arena_holds_prev = true;
+        d.last_had_motion = has_motion;
+        d.retained_cell.take();
+        d.prev_rects_cell.take();
+        d.hit_index_valid =
+            input.mouse.is_some() && d.prev_order.len() > 256 && d.prev_lazy.is_empty();
         if d.hit_index_valid {
-            d.hit_index = SpatialIndex::build(&d.retained.rects, &d.retained.order);
+            d.hit_index =
+                SpatialIndex::build_flat(d.arena.as_slice(), &d.prev_rects, &d.prev_order);
         }
 
         self.stats.nodes_total += stats.nodes as u64;
@@ -2287,59 +3019,133 @@ impl<P: Program> App<P> {
     }
 
     fn hover_at(&self, mouse: Option<Point>) -> Option<NodeId> {
-        let (m, ret) = (mouse?, &self.inner.retained);
-        if self.inner.hit_index_valid && ret.order.len() > 256 {
-            return self
-                .inner
+        let m = mouse?;
+        let d = &self.inner;
+        if d.hit_index_valid && d.prev_order.len() > 256 {
+            let ret = d.retained_map();
+            return d
                 .hit_index
                 .query(m, &ret.rects)
                 .into_iter()
                 .find(|id| ret.info.get(id).map(|(k, _)| *k) == Some(Kind::Button));
         }
-        Self::hover_in_order(mouse, &ret.order, &ret.rects, &ret.info)
+        Self::hover_in_flat(
+            Some(m),
+            &d.prev_order,
+            d.prev_nodes(),
+            &d.prev_rects,
+            &d.prev_lazy,
+            &d.memo.entries,
+        )
+        .map(|(id, _)| id)
     }
 
-    fn hover_in_order(
+    fn hover_in_flat(
         mouse: Option<Point>,
-        order: &[NodeId],
-        rects: &FastMap<NodeId, Rect>,
-        info: &FastMap<NodeId, (Kind, InternId)>,
-    ) -> Option<NodeId> {
+        order: &[u32],
+        nodes: &[Node],
+        rects: &[Rect],
+        lazy: &[u32],
+        memo_entries: &[RegionEntry],
+    ) -> Option<(NodeId, Rect)> {
         let m = mouse?;
-        order.iter().rev().copied().find(|id| {
-            info.get(id).is_some_and(|(k, _)| *k == Kind::Button)
-                && rects.get(id).is_some_and(|r| r.contains(m))
-        })
+        for &idx in order.iter().rev() {
+            let i = idx as usize;
+            let n = nodes.get(i)?;
+            let r = *rects.get(i)?;
+            let slot = lazy.get(i).copied().unwrap_or(u32::MAX);
+            if slot != u32::MAX {
+                let e = &memo_entries[slot as usize];
+                if e.cached_local_rects.len() == e.nodes.len() {
+                    let b = Rect::new(
+                        r.x + e.local_bounds.x,
+                        r.y + e.local_bounds.y,
+                        e.local_bounds.w,
+                        e.local_bounds.h,
+                    );
+                    if !b.contains(m) {
+                        continue;
+                    }
+                    for (k, rn) in e.nodes.iter().enumerate().rev() {
+                        if rn.kind == Kind::Button {
+                            let lr = e.cached_local_rects[k];
+                            let rr = Rect::new(r.x + lr.x, r.y + lr.y, lr.w, lr.h);
+                            if rr.contains(m) {
+                                return Some((rn.id, rr));
+                            }
+                        }
+                    }
+                }
+            } else if n.kind == Kind::Button && r.contains(m) {
+                return Some((n.id, r));
+            }
+        }
+        None
     }
 
     /// All retained nodes containing `p`, topmost (latest paint order) first.
     pub fn hit_test(&self, p: Point) -> Vec<NodeId> {
         let d = &self.inner;
         if d.hit_index_valid {
-            return d.hit_index.query(p, &d.retained.rects);
+            return d.hit_index.query(p, &d.retained_map().rects);
         }
-        d.retained
-            .order
-            .iter()
-            .rev()
-            .copied()
-            .filter(|id| d.retained.rects.get(id).is_some_and(|r| r.contains(p)))
-            .collect()
+        let nodes = d.prev_nodes();
+        let mut out = Vec::new();
+        for &idx in d.prev_order.iter().rev() {
+            let i = idx as usize;
+            let Some(&r) = d.prev_rects.get(i) else {
+                continue;
+            };
+            let slot = d.prev_lazy.get(i).copied().unwrap_or(u32::MAX);
+            if slot != u32::MAX {
+                let e = &d.memo.entries[slot as usize];
+                if e.cached_local_rects.len() == e.nodes.len() {
+                    let b = Rect::new(
+                        r.x + e.local_bounds.x,
+                        r.y + e.local_bounds.y,
+                        e.local_bounds.w,
+                        e.local_bounds.h,
+                    );
+                    if b.contains(p) {
+                        for (k, rn) in e.nodes.iter().enumerate().rev() {
+                            let lr = e.cached_local_rects[k];
+                            let rr = Rect::new(r.x + lr.x, r.y + lr.y, lr.w, lr.h);
+                            if rr.contains(p) {
+                                out.push(rn.id);
+                            }
+                        }
+                    }
+                }
+            } else if r.contains(p) {
+                out.push(nodes[i].id);
+            }
+        }
+        out
     }
     /// Rectangle of the topmost node whose text is exactly `text`.
     pub fn find_rect(&self, text: &str) -> Option<Rect> {
         let d = &self.inner;
-        d.retained
-            .order
-            .iter()
-            .rev()
-            .find(|id| {
-                d.retained
-                    .info
-                    .get(id)
-                    .is_some_and(|&(_, t)| d.interner.resolve(t) == text)
-            })
-            .and_then(|id| d.retained.rects.get(id).copied())
+        let nodes = d.prev_nodes();
+        for &idx in d.prev_order.iter().rev() {
+            let i = idx as usize;
+            let n = nodes.get(i)?;
+            let r = *d.prev_rects.get(i)?;
+            let slot = d.prev_lazy.get(i).copied().unwrap_or(u32::MAX);
+            if slot != u32::MAX {
+                let e = &d.memo.entries[slot as usize];
+                if e.cached_local_rects.len() == e.nodes.len() {
+                    for (k, rn) in e.nodes.iter().enumerate().rev() {
+                        if d.interner.resolve(rn.text) == text {
+                            let lr = e.cached_local_rects[k];
+                            return Some(Rect::new(r.x + lr.x, r.y + lr.y, lr.w, lr.h));
+                        }
+                    }
+                }
+            } else if d.interner.resolve(n.text) == text {
+                return Some(r);
+            }
+        }
+        None
     }
     /// Text of every text item in the last scene, in paint order.
     pub fn scene_texts(&self) -> Vec<String> {
@@ -2358,10 +3164,15 @@ impl<P: Program> App<P> {
     /// `CustomWidget::accessibility`. Platform adapters (e.g.
     /// `to_accesskit_node`, feature `accesskit`) consume this list.
     pub fn accessibility_tree(&self) -> Vec<AccessNode> {
-        fn walk(d: &AppInner, idx: usize, parent: Option<NodeId>, out: &mut Vec<AccessNode>) {
-            let (node, mut np) = (d.arena.get(idx), parent);
+        fn emit_node(
+            d: &AppInner,
+            node: &Node,
+            rect: Option<Rect>,
+            parent: Option<NodeId>,
+            out: &mut Vec<AccessNode>,
+        ) -> Option<NodeId> {
             let id = node.id;
-            if let Some(&rect) = d.retained.rects.get(&id) {
+            if let Some(rect) = rect {
                 let mapped = d
                     .access_info
                     .get(&id)
@@ -2395,9 +3206,40 @@ impl<P: Program> App<P> {
                         disabled: node.disabled,
                         focusable,
                     });
-                    np = Some(id);
+                    return Some(id);
                 }
             }
+            parent
+        }
+        fn walk_template(
+            d: &AppInner,
+            e: &RegionEntry,
+            origin: Option<Rect>,
+            k: usize,
+            parent: Option<NodeId>,
+            out: &mut Vec<AccessNode>,
+        ) {
+            let node = &e.nodes[k];
+            let rect = origin.and_then(|o| {
+                e.cached_local_rects
+                    .get(k)
+                    .map(|lr| Rect::new(o.x + lr.x, o.y + lr.y, lr.w, lr.h))
+            });
+            let np = emit_node(d, node, rect, parent, out);
+            let mut c = node.first_child;
+            while let Some(ci) = c {
+                walk_template(d, e, origin, ci, np, out);
+                c = e.nodes[ci].next_sibling;
+            }
+        }
+        fn walk(d: &AppInner, idx: usize, parent: Option<NodeId>, out: &mut Vec<AccessNode>) {
+            let node = d.arena.get(idx);
+            if let Some(slot) = d.arena_lazy_slot(idx) {
+                let e = &d.memo.entries[slot];
+                walk_template(d, e, d.rect_of_id(node.id), 0, parent, out);
+                return;
+            }
+            let np = emit_node(d, node, d.rect_of_id(node.id), parent, out);
             for c in children(&d.arena, idx) {
                 walk(d, c, np, out);
             }
@@ -2413,6 +3255,35 @@ impl<P: Program> App<P> {
     /// text, laid-out rect and style, in DFS order. Empty before the
     /// first frame.
     pub fn arena_snapshot(&self) -> Vec<NodeSnapshot> {
+        fn walk_template(
+            d: &AppInner,
+            e: &RegionEntry,
+            origin: Rect,
+            k: usize,
+            parent: Option<NodeId>,
+            si: usize,
+            out: &mut Vec<NodeSnapshot>,
+        ) {
+            let n = &e.nodes[k];
+            let lr = e.cached_local_rects.get(k).copied().unwrap_or(Rect::EMPTY);
+            out.push(NodeSnapshot {
+                id: n.id,
+                parent,
+                sibling_index: si,
+                kind: n.kind,
+                text: d.interner.resolve(n.text).to_owned(),
+                rect: Rect::new(origin.x + lr.x, origin.y + lr.y, lr.w, lr.h),
+                style: n.style.clone(),
+                value: n.value,
+                checked: n.checked,
+            });
+            let (mut c, mut i) = (n.first_child, 0);
+            while let Some(ci) = c {
+                walk_template(d, e, origin, ci, Some(n.id), i, out);
+                c = e.nodes[ci].next_sibling;
+                i += 1;
+            }
+        }
         fn walk(
             d: &AppInner,
             idx: usize,
@@ -2421,13 +3292,19 @@ impl<P: Program> App<P> {
             out: &mut Vec<NodeSnapshot>,
         ) {
             let n = d.arena.get(idx);
+            if let Some(slot) = d.arena_lazy_slot(idx) {
+                let e = &d.memo.entries[slot];
+                let origin = d.rect_of_id(n.id).unwrap_or(Rect::EMPTY);
+                walk_template(d, e, origin, 0, parent, si, out);
+                return;
+            }
             out.push(NodeSnapshot {
                 id: n.id,
                 parent,
                 sibling_index: si,
                 kind: n.kind,
                 text: d.interner.resolve(n.text).to_owned(),
-                rect: d.retained.rects.get(&n.id).copied().unwrap_or(Rect::EMPTY),
+                rect: d.rect_of_id(n.id).unwrap_or(Rect::EMPTY),
                 style: n.style.clone(),
                 value: n.value,
                 checked: n.checked,
@@ -2449,14 +3326,47 @@ impl<P: Program> App<P> {
         if self.inner.arena.alive() == 0 {
             return "(no frame yet)".to_owned();
         }
+        fn walk_template(
+            d: &AppInner,
+            e: &RegionEntry,
+            origin: Option<Rect>,
+            k: usize,
+            depth: usize,
+            out: &mut String,
+        ) {
+            let n = &e.nodes[k];
+            let short: String = d.interner.resolve(n.text).chars().take(28).collect();
+            let rect = origin.and_then(|o| {
+                e.cached_local_rects
+                    .get(k)
+                    .map(|lr| Rect::new(o.x + lr.x, o.y + lr.y, lr.w, lr.h))
+            });
+            out.push_str(&format!(
+                "{}{:?} {:?} {:?}\n",
+                "  ".repeat(depth),
+                n.kind,
+                rect,
+                short
+            ));
+            let mut c = n.first_child;
+            while let Some(ci) = c {
+                walk_template(d, e, origin, ci, depth + 1, out);
+                c = e.nodes[ci].next_sibling;
+            }
+        }
         fn walk(d: &AppInner, idx: usize, depth: usize, out: &mut String) {
             let n = d.arena.get(idx);
+            if let Some(slot) = d.arena_lazy_slot(idx) {
+                let e = &d.memo.entries[slot];
+                walk_template(d, e, d.rect_of_id(n.id), 0, depth, out);
+                return;
+            }
             let short: String = d.interner.resolve(n.text).chars().take(28).collect();
             out.push_str(&format!(
                 "{}{:?} {:?} {:?}\n",
                 "  ".repeat(depth),
                 n.kind,
-                d.retained.rects.get(&n.id),
+                d.rect_of_id(n.id),
                 short
             ));
             for c in children(&d.arena, idx) {
@@ -2607,17 +3517,19 @@ fn attach_floating(d: &mut AppInner, root: usize) -> (Option<usize>, u32) {
 
 /// Lay out the in-flow tree, then each floating subtree at its requested
 /// position, sized to its content and shifted to stay inside the viewport.
-fn arrange_with_floating(
+fn arrange_with_floating_flat(
     d: &mut AppInner,
     root: usize,
     vp: Rect,
     (flow_last, flow_count): (Option<usize>, u32),
+    can_skip: bool,
 ) {
     let full = {
         let r = d.arena.get(root);
         (r.first_child, r.last_child, r.child_count)
     };
-    if !d.ext.floating.is_empty() {
+    let has_floating = !d.ext.floating.is_empty();
+    if has_floating {
         // Detach the floating tail so the layout solver only sees flow.
         let r = d.arena.get_mut(root);
         (r.last_child, r.child_count) = (flow_last, flow_count);
@@ -2626,21 +3538,80 @@ fn arrange_with_floating(
             None => d.arena.get_mut(root).first_child = None,
         }
     }
-    let arrange_sub = |d: &mut AppInner, idx, rect| {
-        irui_layout::arrange(
-            &d.arena,
-            &d.interner,
-            &mut d.text_cache,
-            &mut d.layout_cache,
-            idx,
-            rect,
-            &mut d.new_rects,
-            &mut d.new_order,
-            Some(&d.customs),
-        );
+    let arrange_sub = |d: &mut AppInner, idx, rect, allow_skip| {
+        if irui_layout::USES_BUILT_IN_LAYOUT {
+            let cur_lazy = &d.cur_lazy;
+            let memo_entries = &d.memo.entries;
+            let region_arena = &mut d.region_arena;
+            arrange_flat(
+                &d.arena,
+                &d.interner,
+                &mut d.text_cache,
+                &mut d.layout_cache,
+                idx,
+                rect,
+                &mut d.cur_rects,
+                &mut d.cur_order,
+                &mut d.arrange_scratch,
+                Some(&d.customs),
+                &d.prev_measured,
+                &mut d.cur_measured,
+                d.prev_arena.as_slice(),
+                &d.prev_rects,
+                &d.prev_contiguous,
+                &d.cur_contiguous,
+                allow_skip,
+                |node_idx, avail, interner, text, cache| {
+                    let slot = cur_lazy.get(node_idx).copied().unwrap_or(u32::MAX);
+                    if slot == u32::MAX {
+                        return None;
+                    }
+                    let e = &memo_entries[slot as usize];
+                    region_arena.reset();
+                    for n in &e.nodes {
+                        region_arena.alloc(n.clone());
+                    }
+                    Some(irui_core::tree::measure(
+                        region_arena,
+                        interner,
+                        text,
+                        cache,
+                        0,
+                        avail,
+                    ))
+                },
+            );
+        } else {
+            let mut rects = FastMap::default();
+            let mut order = Vec::new();
+            irui_layout::arrange(
+                &d.arena,
+                &d.interner,
+                &mut d.text_cache,
+                &mut d.layout_cache,
+                idx,
+                rect,
+                &mut rects,
+                &mut order,
+                Some(&d.customs),
+            );
+            let mut by_id: FastMap<NodeId, usize> =
+                FastMap::with_capacity_and_hasher(d.arena.alive(), BuildFastHasher);
+            for (i, n) in d.arena.as_slice().iter().enumerate() {
+                by_id.insert(n.id, i);
+                if let Some(&r) = rects.get(&n.id) {
+                    d.cur_rects[i] = r;
+                }
+            }
+            for id in order {
+                if let Some(&i) = by_id.get(&id) {
+                    d.cur_order.push(i as u32);
+                }
+            }
+        }
     };
-    arrange_sub(d, root, vp);
-    if d.ext.floating.is_empty() {
+    arrange_sub(d, root, vp, can_skip && !has_floating);
+    if !has_floating {
         d.ext.prev_floating.clear();
         return;
     }
@@ -2663,7 +3634,7 @@ fn arrange_with_floating(
             w,
             h,
         );
-        arrange_sub(d, idx, rect);
+        arrange_sub(d, idx, rect, false);
         placed.push(rect);
     }
     d.ext.prev_floating = placed;
@@ -2672,22 +3643,6 @@ fn arrange_with_floating(
     (r.first_child, r.last_child, r.child_count) = full;
     if let (Some(l), Some(&(first, _))) = (flow_last, d.ext.floating.first()) {
         d.arena.get_mut(l).next_sibling = Some(first);
-    }
-}
-
-fn collect_info(
-    arena: &Arena<Node>,
-    idx: usize,
-    hashes: &mut FastMap<NodeId, u64>,
-    info: &mut FastMap<NodeId, (Kind, InternId)>,
-) {
-    let n = arena.get(idx);
-    hashes.insert(n.id, n.own_hash);
-    info.insert(n.id, (n.kind, n.text));
-    let mut cur = n.first_child;
-    while let Some(c) = cur {
-        cur = arena.get(c).next_sibling;
-        collect_info(arena, c, hashes, info);
     }
 }
 

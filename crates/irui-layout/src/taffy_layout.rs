@@ -2,7 +2,7 @@
 //! TaffyTree mirroring the arena, solves once, writes absolute rects.
 
 use irui_core::core::*;
-use irui_core::tree::{children, measure_ex, LayoutCache, Node, WidgetRegistry};
+use irui_core::tree::{measure_ex, LayoutCache, Node, WidgetRegistry};
 
 fn to_taffy_style(style: &Style) -> taffy::Style {
     use taffy::prelude::*;
@@ -92,14 +92,15 @@ pub fn arrange_taffy(
                 height: taffy::Dimension::length(root.1.h),
             };
         }
-        let kids = children(arena, idx);
-        if kids.is_empty() {
+        if node.first_child.is_none() {
             tree.new_leaf_with_context(style, idx).expect("taffy leaf")
         } else {
-            let ctids: Vec<_> = kids
-                .iter()
-                .map(|&c| build(tree, arena, c, root, order))
-                .collect();
+            let mut ctids = Vec::with_capacity(node.child_count as usize);
+            let mut cur = node.first_child;
+            while let Some(c) = cur {
+                ctids.push(build(tree, arena, c, root, order));
+                cur = arena.get(c).next_sibling;
+            }
             let tid = tree
                 .new_with_children(style, &ctids)
                 .expect("taffy container");
