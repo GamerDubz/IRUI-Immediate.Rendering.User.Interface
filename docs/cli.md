@@ -22,7 +22,7 @@ and write a PPM image to a new path. The command prints a stable accessibility
 snapshot as JSON. Use `irui inspect --trace trace.json` for the same JSON
 without rendering pixels or writing an image. The trace is a JSON array of up to 256 events and 64 KiB,
 such as `[{"key":"Tab"},{"key":"Enter"}]`. Supported keys are `Tab`,
-`BackTab`, `Enter`, and `Space`. A pointer event uses `{"click":[x,y]}`
+`BackTab`, `Enter`, `Space`, and `Escape`. A pointer event uses `{"click":[x,y]}`
 with coordinates inside the 400 × 300 viewport.
 
 Use `cargo install irui --features png-output` to enable PNG.
@@ -78,7 +78,7 @@ or call the `irui_attach` tool with `{"address": "127.0.0.1:41873"}`.
 | `irui_click` | Clicks a node (`node` id or `label`, optional `role`) or a point (`x`, `y`) |
 | `irui_focus` | Moves keyboard focus to a node |
 | `irui_type` | Types text into the focused input |
-| `irui_key` | Presses `Tab`, `BackTab`, `Enter`, `Space`, arrows, `Home`, `End`, `Delete`, `Backspace`, `PageUp`, `PageDown` |
+| `irui_key` | Presses `Tab`, `BackTab`, `Enter`, `Space`, arrows, `Home`, `End`, `Delete`, `Backspace`, `PageUp`, `PageDown`, `Escape` |
 | `irui_scroll` | Scrolls by `dy` pixels at a node or point |
 | `irui_screenshot` | Returns a PNG of the current scene |
 | `irui_stats` | Frame counters: frames, skipped frames, paint-skipped frames |

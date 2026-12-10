@@ -453,7 +453,7 @@ fn tools() -> Value {
             obj(json!({"click": {"type": "array", "minItems": 2, "maxItems": 2,
                 "prefixItems": [{"type": "number", "minimum": 0, "exclusiveMaximum": 400},
                                 {"type": "number", "minimum": 0, "exclusiveMaximum": 300}]}}), &["click"]),
-            obj(json!({"key": {"enum": ["Tab", "BackTab", "Enter", "Space"]}}), &["key"])
+            obj(json!({"key": {"enum": ["Tab", "BackTab", "Enter", "Space", "Escape"]}}), &["key"])
         ]}}}),
         &["events"],
     );
@@ -475,7 +475,7 @@ fn tools() -> Value {
         ("irui_type", "Type text into the focused text input. Returns the updated tree.",
          obj(json!({"text": {"type": "string", "maxLength": 4096}}), &["text"]), false),
         ("irui_key", "Press a key in the app. Returns the updated tree.",
-         obj(json!({"key": {"enum": ["Tab", "BackTab", "Enter", "Space", "Left", "Right", "Home", "End", "Delete", "Backspace", "PageUp", "PageDown"]}}), &["key"]), false),
+         obj(json!({"key": {"enum": ["Tab", "BackTab", "Enter", "Space", "Left", "Right", "Home", "End", "Delete", "Backspace", "PageUp", "PageDown", "Escape"]}}), &["key"]), false),
     ];
     let list: Vec<Value> = specs
         .into_iter()
