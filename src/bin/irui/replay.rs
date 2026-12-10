@@ -36,6 +36,7 @@ fn event(input: &Value, w: u32, h: u32) -> Option<FrameInput> {
         "BackTab" => KeyAction::BackTab,
         "Enter" => KeyAction::Enter,
         "Space" => KeyAction::Space,
+        "Escape" => KeyAction::Escape,
         _ => return None,
     };
     Some(FrameInput {
@@ -92,7 +93,7 @@ fn replay(events: &[Value], render: bool) -> Result<App<CounterApp>, (u8, String
     for (i, input) in events.iter().enumerate() {
         let fi = event(input, VIEWPORT.w as u32, VIEWPORT.h as u32).ok_or_else(|| (
             2,
-            format!("invalid replay event {}: expected one click [x,y] inside the 400×300 viewport or one key (Tab, BackTab, Enter, Space)", i + 1),
+            format!("invalid replay event {}: expected one click [x,y] inside the 400×300 viewport or one key (Tab, BackTab, Enter, Space, Escape)", i + 1),
         ))?;
         app.frame(&fi);
     }

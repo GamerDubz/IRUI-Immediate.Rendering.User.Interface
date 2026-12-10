@@ -187,6 +187,10 @@ impl CommandPalette {
         self.refresh(items);
         let mut chosen = None;
         match key {
+            Some(KeyAction::Escape) => {
+                self.close();
+                return None;
+            }
             Some(KeyAction::Enter) => chosen = self.accept(),
             Some(KeyAction::PageDown) => self.select_next(),
             Some(KeyAction::PageUp) => self.select_prev(),
@@ -299,6 +303,10 @@ mod tests {
                 .count(),
             5
         );
+        h.press(KeyAction::Escape);
+        assert!(!h.app.model.p.is_open());
+        h.app.model.p.open();
+        h.frame(&FrameInput::default());
         h.type_text("sa");
         let shown: Vec<String> = h.texts();
         assert!(shown.contains(&"Save".to_owned()) && !shown.contains(&"Open File".to_owned()));

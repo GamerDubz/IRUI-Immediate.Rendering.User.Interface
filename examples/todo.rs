@@ -341,15 +341,14 @@ impl Program for TasksApp {
 
         // New task: type and press Enter, or click Add.
         ui.row(controls.clone().gap(t.space_md), |ui| {
-            ui.text_input(
-                &mut m.draft,
-                "What needs doing?",
-                Style::default().grow(1.0),
+            let input = ui.add(
+                TextEdit::singleline(&mut m.draft)
+                    .hint_text("What needs doing?")
+                    .style(Style::default().grow(1.0)),
             );
-            let enter = ui.last_focused() && ui.input().key == Some(KeyAction::Enter);
             let can_add = !m.draft.trim().is_empty();
-            let add = ui.add(Button::new("Add").enabled(can_add).focusable(true));
-            if (add.clicked() || enter) && can_add {
+            let add = ui.add(Button::new("Add").enabled(can_add));
+            if (add.clicked() || input.submitted()) && can_add {
                 ui.pending.push(Msg::Add);
             }
         });
@@ -466,6 +465,9 @@ impl Program for TasksApp {
         );
 
         if m.confirm_clear {
+            if ui.escape_pressed() {
+                ui.pending.push(Msg::CancelClear);
+            }
             let n = m.items.len() - m.left();
             ui.modal("Clear finished tasks?", |ui| {
                 ui.label_fmt(format_args!(

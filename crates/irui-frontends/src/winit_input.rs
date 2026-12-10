@@ -1,7 +1,8 @@
 //! Shared input translation and winit event loop for native winit hosts.
 
 use crate::ui::{App, FrameInput, Program};
-use irui_core::core::{KeyAction, NodeId, Point, Size};
+use irui_core::core::{KeyAction, KeyModifiers, NodeId, Point, Size};
+use irui_core::geom::CursorIcon;
 use irui_core::text_edit::{EditCommand, KeyMods};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,6 +16,9 @@ pub enum InputResponse {
     Exit,
 }
 
+const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
+const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+
 #[derive(Default)]
 pub struct WinitInput {
     frame: FrameInput,
@@ -22,6 +26,9 @@ pub struct WinitInput {
     synthetic: bool,
     /// Physical pixels per logical pixel; 0.0 (the default) means 1.0.
     scale: f64,
+    last_click_at: Option<Instant>,
+    last_click_pos: Option<Point>,
+    click_streak: u8,
 }
 
 fn valid_scale(scale: f64) -> f64 {
@@ -48,6 +55,9 @@ impl WinitInput {
             modifiers: ModifiersState::default(),
             synthetic: true,
             scale: 1.0,
+            last_click_at: None,
+            last_click_pos: None,
+            click_streak: 0,
         }
     }
 
@@ -60,15 +70,21 @@ impl WinitInput {
         let f = &mut self.frame;
         match event {
             WindowEvent::CursorLeft { .. } => {
-                f.mouse = None;
+                if f.mouse.take().is_some() {
+                    return InputResponse::Redraw;
+                }
                 return InputResponse::NoRedraw;
             }
-            WindowEvent::MouseWheel { delta, .. } if f.mouse.is_some() => {
-                f.scroll_y += match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
-                    MouseScrollDelta::PixelDelta(p) => -((p.y / scale) as f32),
+            WindowEvent::MouseWheel { delta, .. } if f.mouse.is_some() => match delta {
+                MouseScrollDelta::LineDelta(x, y) => {
+                    f.scroll_x += -x * 28.0;
+                    f.scroll_y += -y * 28.0;
                 }
-            }
+                MouseScrollDelta::PixelDelta(p) => {
+                    f.scroll_x += -((p.x / scale) as f32);
+                    f.scroll_y += -((p.y / scale) as f32);
+                }
+            },
             WindowEvent::CursorMoved { position, .. } => {
                 let next = Point::new((position.x / scale) as f32, (position.y / scale) as f32);
                 if f.mouse == Some(next) {
@@ -85,7 +101,40 @@ impl WinitInput {
                 if f.mouse_down {
                     f.click_edge = true;
                     f.mods = Self::key_modifiers(self.modifiers);
+                    let now = Instant::now();
+                    let pos = f.mouse.unwrap_or(Point::ZERO);
+                    let within = self
+                        .last_click_at
+                        .is_some_and(|t| now.saturating_duration_since(t) <= DOUBLE_CLICK_WINDOW)
+                        && self.last_click_pos.is_some_and(|p| {
+                            (p.x - pos.x).abs() <= DOUBLE_CLICK_DISTANCE
+                                && (p.y - pos.y).abs() <= DOUBLE_CLICK_DISTANCE
+                        });
+                    self.click_streak = if within {
+                        (self.click_streak % 3) + 1
+                    } else {
+                        1
+                    };
+                    self.last_click_at = Some(now);
+                    self.last_click_pos = Some(pos);
+                    f.click_count = f.click_count.max(self.click_streak);
                 }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                f.right_click = true;
+                f.mods = Self::key_modifiers(self.modifiers);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Middle,
+                ..
+            } => {
+                f.middle_click = true;
+                f.mods = Self::key_modifiers(self.modifiers);
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers = m.state();
@@ -104,9 +153,6 @@ impl WinitInput {
             }
             WindowEvent::Ime(_) => {}
             WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
-                if key.logical_key == Key::Named(NamedKey::Escape) {
-                    return InputResponse::Exit;
-                }
                 self.press(
                     key.physical_key,
                     &key.logical_key,
@@ -142,6 +188,15 @@ impl WinitInput {
         }
     }
 
+    fn full_modifiers(m: ModifiersState) -> KeyModifiers {
+        KeyModifiers {
+            ctrl: m.control_key(),
+            alt: m.alt_key(),
+            shift: m.shift_key(),
+            meta: m.super_key(),
+        }
+    }
+
     fn press(
         &mut self,
         key: PhysicalKey,
@@ -167,34 +222,69 @@ impl WinitInput {
             PhysicalKey::Code(KeyCode::PageUp) => Some(KeyAction::PageUp),
             PhysicalKey::Code(KeyCode::PageDown) => Some(KeyAction::PageDown),
             PhysicalKey::Code(KeyCode::Delete) => Some(KeyAction::Delete),
+            PhysicalKey::Code(KeyCode::Escape) if !repeat => Some(KeyAction::Escape),
             PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) if !repeat => {
                 Some(KeyAction::Enter)
             }
             PhysicalKey::Code(KeyCode::Space) if !repeat => Some(KeyAction::Space),
+            _ if !repeat && *logical == Key::Named(NamedKey::Escape) => Some(KeyAction::Escape),
             _ => None,
         };
-        if self.command_held() {
-            // Letters by their logical key, so AZERTY's Ctrl+Z is undo.
+        if !repeat {
+            if let Some(fn_num) = match key {
+                PhysicalKey::Code(KeyCode::F1) => Some(1),
+                PhysicalKey::Code(KeyCode::F2) => Some(2),
+                PhysicalKey::Code(KeyCode::F3) => Some(3),
+                PhysicalKey::Code(KeyCode::F4) => Some(4),
+                PhysicalKey::Code(KeyCode::F5) => Some(5),
+                PhysicalKey::Code(KeyCode::F6) => Some(6),
+                PhysicalKey::Code(KeyCode::F7) => Some(7),
+                PhysicalKey::Code(KeyCode::F8) => Some(8),
+                PhysicalKey::Code(KeyCode::F9) => Some(9),
+                PhysicalKey::Code(KeyCode::F10) => Some(10),
+                PhysicalKey::Code(KeyCode::F11) => Some(11),
+                PhysicalKey::Code(KeyCode::F12) => Some(12),
+                _ => None,
+            } {
+                self.frame.function_key = Some(fn_num);
+                self.frame.shortcut_mods = Self::full_modifiers(self.modifiers);
+            }
+        }
+        let alt_chord = self.modifiers.alt_key() && !self.modifiers.control_key();
+        if self.command_held() || alt_chord {
             let letter = match logical {
                 Key::Character(c) => c.to_lowercase(),
                 _ => String::new(),
             };
-            let shift = self.frame.mods.shift;
-            self.frame.command = match letter.as_str() {
-                "a" => Some(EditCommand::SelectAll),
-                "c" => Some(EditCommand::Copy),
-                "x" => Some(EditCommand::Cut),
-                "z" if shift => Some(EditCommand::Redo),
-                "z" => Some(EditCommand::Undo),
-                "y" => Some(EditCommand::Redo),
-                _ => self.frame.command,
-            };
-            if letter == "v" {
-                if let Some(t) = read_cb() {
-                    self.frame.paste = Some(t);
+            if !repeat {
+                if let Some(ch) = letter.chars().next().filter(|c| c.is_ascii()) {
+                    if letter.chars().count() == 1 {
+                        self.frame.shortcut_mods = Self::full_modifiers(self.modifiers);
+                        self.frame.shortcut_key = Some(ch);
+                    }
                 }
             }
-            return; // shortcut chords never type text
+            if self.command_held() {
+                let shift = self.frame.mods.shift;
+                self.frame.command = match letter.as_str() {
+                    "a" => Some(EditCommand::SelectAll),
+                    "c" => Some(EditCommand::Copy),
+                    "x" => Some(EditCommand::Cut),
+                    "z" if shift => Some(EditCommand::Redo),
+                    "z" => Some(EditCommand::Undo),
+                    "y" => Some(EditCommand::Redo),
+                    _ => self.frame.command,
+                };
+                if letter == "v" {
+                    if let Some(t) = read_cb() {
+                        self.frame.paste = Some(t);
+                    }
+                }
+                return; // command chords never type text
+            }
+            if !cfg!(target_os = "macos") {
+                return; // Alt chords on Windows/Linux do not insert text
+            }
         }
         if let Some(t) = text {
             self.frame
@@ -431,6 +521,18 @@ fn sync_ime(
     state.1 = area;
 }
 
+fn to_winit_cursor(c: CursorIcon) -> winit::window::CursorIcon {
+    match c {
+        CursorIcon::Default => winit::window::CursorIcon::Default,
+        CursorIcon::Pointer => winit::window::CursorIcon::Pointer,
+        CursorIcon::Text => winit::window::CursorIcon::Text,
+        CursorIcon::Grab => winit::window::CursorIcon::Grab,
+        CursorIcon::Grabbing => winit::window::CursorIcon::Grabbing,
+        CursorIcon::EwResize => winit::window::CursorIcon::EwResize,
+        CursorIcon::NsResize => winit::window::CursorIcon::NsResize,
+    }
+}
+
 /// Shared winit event loop used by both GPU and CPU windowed runners.
 ///
 /// `size` is the initial inner size in logical pixels. The app lays out in
@@ -457,6 +559,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         input: WinitInput,
         /// IME state pushed to the window: allowed, and the caret area.
         ime: (bool, Option<irui_core::core::Rect>),
+        cursor: CursorIcon,
         trace_path: Option<std::path::PathBuf>,
         deadline: Option<Instant>,
         waker_registered: bool,
@@ -659,6 +762,11 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
                         }
                         if let Some(w) = &self.window {
                             sync_ime(w, &mut self.ime, a.ime_cursor_area());
+                            let next_cursor = a.cursor_icon();
+                            if next_cursor != self.cursor {
+                                self.cursor = next_cursor;
+                                w.set_cursor(to_winit_cursor(next_cursor));
+                            }
                         }
                     }
                 }
@@ -679,6 +787,7 @@ pub fn run_winit_loop<P: Program, E: std::fmt::Debug + Send + 'static, B: WinitB
         window: None,
         input: WinitInput::default(),
         ime: (false, None),
+        cursor: CursorIcon::Default,
         trace_path: trace
             .then(|| std::env::var_os("IRUI_TRACE_FILE").map(Into::into))
             .flatten(),
@@ -767,6 +876,10 @@ mod tests {
             (Some(Point::new(4.0, 2.0)), 0.0, false)
         );
         assert!(!inp.take_frame(None, None).mouse_down);
+        assert_eq!(
+            inp.on_event(WindowEvent::CursorLeft { device_id: did }, || None),
+            InputResponse::Redraw
+        );
         assert_eq!(
             inp.on_event(WindowEvent::CursorLeft { device_id: did }, || None),
             InputResponse::NoRedraw
@@ -958,5 +1071,115 @@ mod tests {
         );
         inp.on_event(WindowEvent::Ime(Ime::Disabled), || None);
         assert!(inp.take_frame(None, None).ime_composition.is_none());
+    }
+
+    #[test]
+    fn escape_shortcuts_function_keys_and_multi_button_mouse() {
+        let (mut inp, did, no_cb) = (WinitInput::default(), DeviceId::dummy(), || None);
+        let code = PhysicalKey::Code;
+        // Escape maps to KeyAction::Escape and does not exit the window.
+        inp.press(
+            code(KeyCode::Escape),
+            &Key::Named(NamedKey::Escape),
+            false,
+            None,
+            no_cb,
+        );
+        let f = inp.take_frame(None, None);
+        assert_eq!(f.key, Some(KeyAction::Escape));
+
+        // Function key F5.
+        inp.press(
+            code(KeyCode::F5),
+            &Key::Named(NamedKey::F5),
+            false,
+            None,
+            no_cb,
+        );
+        assert_eq!(inp.take_frame(None, None).function_key, Some(5));
+
+        // Cmd/Ctrl+Shift+P shortcut chord.
+        let cmd = if cfg!(target_os = "macos") {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL
+        };
+        inp.on_event(
+            WindowEvent::ModifiersChanged((cmd | ModifiersState::SHIFT).into()),
+            no_cb,
+        );
+        inp.press(
+            code(KeyCode::KeyP),
+            &Key::Character("P".into()),
+            false,
+            Some("P"),
+            no_cb,
+        );
+        let f = inp.take_frame(None, None);
+        assert_eq!(f.shortcut_key, Some('p'));
+        assert_eq!(f.shortcut_mods, KeyModifiers::COMMAND.with_shift());
+        assert!(f.text.is_empty());
+
+        // Right-click, middle-click, horizontal scroll, and double/triple-click.
+        inp.on_event(
+            WindowEvent::CursorMoved {
+                device_id: did,
+                position: PhysicalPosition::new(50.0, 40.0),
+            },
+            no_cb,
+        );
+        assert_eq!(
+            inp.on_event(
+                WindowEvent::MouseInput {
+                    device_id: did,
+                    state: ElementState::Pressed,
+                    button: MouseButton::Right,
+                },
+                no_cb
+            ),
+            InputResponse::Redraw
+        );
+        assert_eq!(
+            inp.on_event(
+                WindowEvent::MouseInput {
+                    device_id: did,
+                    state: ElementState::Pressed,
+                    button: MouseButton::Middle,
+                },
+                no_cb
+            ),
+            InputResponse::Redraw
+        );
+        inp.on_event(
+            WindowEvent::MouseWheel {
+                device_id: did,
+                delta: MouseScrollDelta::LineDelta(2.0, 0.0),
+                phase: TouchPhase::Moved,
+            },
+            no_cb,
+        );
+        let f = inp.take_frame(None, None);
+        assert!(f.right_click && f.middle_click);
+        assert_eq!(f.scroll_x, -56.0);
+
+        for expected_count in [1u8, 2, 3] {
+            inp.on_event(
+                WindowEvent::MouseInput {
+                    device_id: did,
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                },
+                no_cb,
+            );
+            inp.on_event(
+                WindowEvent::MouseInput {
+                    device_id: did,
+                    state: ElementState::Released,
+                    button: MouseButton::Left,
+                },
+                no_cb,
+            );
+            assert_eq!(inp.take_frame(None, None).click_count, expected_count);
+        }
     }
 }

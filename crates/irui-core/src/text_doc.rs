@@ -114,6 +114,9 @@ impl SuperBlock {
 pub struct Lines {
     revision: DocumentRevision,
     supers: VecDeque<SuperBlock>,
+    /// Monotonic starting line index (`+ prefix_base`) of each superblock for O(log S) lookup.
+    prefix: VecDeque<usize>,
+    prefix_base: usize,
     total: usize,
     max_lines: Option<usize>,
     dropped: u64,
@@ -142,10 +145,30 @@ impl Lines {
         Self {
             revision: DocumentRevision::fresh(),
             supers: VecDeque::from([SuperBlock::single(String::new())]),
+            prefix: VecDeque::from([0]),
+            prefix_base: 0,
             total: 1,
             max_lines: None,
             dropped: 0,
             read_only: false,
+        }
+    }
+    fn rebuild_prefix_from(&mut self, start_si: usize) {
+        if start_si == 0 {
+            self.prefix.clear();
+            self.prefix_base = 0;
+            let mut acc = 0usize;
+            for sb in &self.supers {
+                self.prefix.push_back(acc);
+                acc += sb.total;
+            }
+            return;
+        }
+        self.prefix.truncate(start_si);
+        let mut acc = self.prefix[start_si - 1] + self.supers[start_si - 1].total;
+        for si in start_si..self.supers.len() {
+            self.prefix.push_back(acc);
+            acc += self.supers[si].total;
         }
     }
     fn iter_lines(&self) -> impl Iterator<Item = &str> {
@@ -159,32 +182,22 @@ impl Lines {
         if i >= self.total {
             return None;
         }
-        if i < self.total / 2 {
-            let mut rem = i;
-            for (si, sb) in self.supers.iter().enumerate() {
-                if rem < sb.total {
-                    for (ci, ch) in sb.chunks.iter().enumerate() {
-                        if rem < ch.len() {
-                            return Some((si, ci, rem));
-                        }
-                        rem -= ch.len();
-                    }
-                }
-                rem -= sb.total;
-            }
+        let target = self.prefix_base + i;
+        let (front, back) = self.prefix.as_slices();
+        let si = if !back.is_empty() && target >= back[0] {
+            let p = back.partition_point(|&start| start <= target);
+            front.len() + p.saturating_sub(1)
         } else {
-            let mut rem = self.total - 1 - i;
-            for (si, sb) in self.supers.iter().enumerate().rev() {
-                if rem < sb.total {
-                    for (ci, ch) in sb.chunks.iter().enumerate().rev() {
-                        if rem < ch.len() {
-                            return Some((si, ci, ch.len() - 1 - rem));
-                        }
-                        rem -= ch.len();
-                    }
-                }
-                rem -= sb.total;
+            let p = front.partition_point(|&start| start <= target);
+            p.saturating_sub(1)
+        };
+        let sb = &self.supers[si];
+        let mut rem = target - self.prefix[si];
+        for (ci, ch) in sb.chunks.iter().enumerate() {
+            if rem < ch.len() {
+                return Some((si, ci, rem));
             }
+            rem -= ch.len();
         }
         None
     }
@@ -200,6 +213,7 @@ impl Lines {
         let need_chunk = sb.chunks.last().is_none_or(|c| c.len() >= CHUNK_TARGET);
         if need_chunk {
             if sb.chunks.len() >= SUPER_MAX / 2 {
+                self.prefix.push_back(self.prefix_base + self.total);
                 self.supers.push_back(SuperBlock::single(line));
             } else {
                 let mut ch = Vec::with_capacity(CHUNK_TARGET);
@@ -231,6 +245,7 @@ impl Lines {
                     chunks: right_chunks,
                 },
             );
+            self.rebuild_prefix_from(si + 1);
         }
     }
     fn remove_lines(&mut self, start: usize, mut count: usize) {
@@ -246,6 +261,12 @@ impl Lines {
                 self.supers.remove(si);
                 self.total -= sb_total;
                 count -= sb_total;
+                if si == 0 {
+                    self.prefix.pop_front();
+                    self.prefix_base += sb_total;
+                } else {
+                    self.rebuild_prefix_from(si);
+                }
                 continue;
             }
             let sb = &mut self.supers[si];
@@ -255,6 +276,7 @@ impl Lines {
                 sb.total -= ch_len;
                 self.total -= ch_len;
                 count -= ch_len;
+                self.rebuild_prefix_from(si + 1);
                 continue;
             }
             let ch = &mut sb.chunks[ci];
@@ -268,6 +290,14 @@ impl Lines {
             }
             if sb.total == 0 && self.supers.len() > 1 {
                 self.supers.remove(si);
+                if si == 0 {
+                    self.prefix.pop_front();
+                    self.prefix_base += take;
+                } else {
+                    self.rebuild_prefix_from(si);
+                }
+            } else {
+                self.rebuild_prefix_from(si + 1);
             }
         }
     }
@@ -288,6 +318,7 @@ impl Lines {
             sb.chunks[ci].splice(li..li, new_lines);
             sb.total += n;
             self.total += n;
+            self.rebuild_prefix_from(si + 1);
             self.maybe_split(si, ci);
         } else {
             // Split the target chunk at `li`, insert chunked batches in between.
@@ -337,7 +368,10 @@ impl Lines {
                 let sb = &mut self.supers[cur_si];
                 sb.chunks.insert(insert_pos, tail_lines);
                 sb.total += tail_len;
+                self.rebuild_prefix_from(si + 1);
                 self.maybe_split(cur_si, insert_pos);
+            } else {
+                self.rebuild_prefix_from(si + 1);
             }
             if self.supers[si].chunks[ci].is_empty() && self.supers[si].chunks.len() > 1 {
                 self.supers[si].chunks.remove(ci);
@@ -380,9 +414,17 @@ impl Lines {
         if supers.is_empty() {
             return Self::new();
         }
+        let mut prefix = VecDeque::with_capacity(supers.len());
+        let mut acc = 0usize;
+        for sb in &supers {
+            prefix.push_back(acc);
+            acc += sb.total;
+        }
         Self {
             revision: DocumentRevision::fresh(),
             supers,
+            prefix,
+            prefix_base: 0,
             total,
             max_lines: None,
             dropped: 0,

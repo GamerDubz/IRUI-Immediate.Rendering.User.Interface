@@ -14,8 +14,8 @@
 
 pub use crate::anim::{Easing, Spring};
 pub use crate::core::{
-    Align, Color, Direction, Edges, Justify, KeyAction, NodeId, Point, Rect, Shadow, Signal, Size,
-    Style, TextEditor,
+    Align, Color, CursorIcon, Direction, Edges, Justify, KeyAction, KeyModifiers, NodeId, Point,
+    Rect, Shadow, Signal, Size, Style, TextEditor,
 };
 pub use crate::effect::{AbortHandle, Subscription, Task};
 pub use crate::extend::{Immediate, ImmediateApp, NoMsg};
@@ -24,7 +24,9 @@ pub use crate::text_doc::Lines;
 pub use crate::text_edit::EditCommand;
 pub use crate::theme::{Theme, ThemeMode};
 pub use crate::tree::{AccessInfo, AccessRole, CustomWidget, WidgetEvent};
-pub use crate::ui::{App, FrameInput, Program, ScrollController, TestHarness, TextView, Ui};
+pub use crate::ui::{
+    App, FrameInput, Program, ScrollAreaState, ScrollController, TestHarness, TextView, Ui,
+};
 pub use crate::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
 
 #[cfg(feature = "window")]

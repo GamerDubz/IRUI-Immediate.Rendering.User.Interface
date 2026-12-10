@@ -594,6 +594,7 @@ fn parse_key(s: &str) -> Option<KeyAction> {
         "Space" => KeyAction::Space,
         "PageUp" => KeyAction::PageUp,
         "PageDown" => KeyAction::PageDown,
+        "Escape" => KeyAction::Escape,
         _ => return None,
     })
 }

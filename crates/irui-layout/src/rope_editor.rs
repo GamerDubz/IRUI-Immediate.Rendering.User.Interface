@@ -79,6 +79,25 @@ impl RopeEditor {
         self.replace_chars(s, e, "");
         self.cursor = range.start;
     }
+    /// Extracts a small local byte window (previous, current, and next line)
+    /// around `self.cursor`, avoiding O(N) full-rope string copies for
+    /// grapheme-cluster navigation on large documents.
+    #[cfg(feature = "grapheme")]
+    pub(crate) fn local_window(&self) -> (usize, String) {
+        let len = self.rope.len_bytes();
+        let cur = self.cursor.min(len);
+        let line = self.rope.byte_to_line(cur);
+        let start_line = line.saturating_sub(1);
+        let end_line = (line + 2).min(self.rope.len_lines());
+        let start_byte = self.rope.line_to_byte(start_line);
+        let end_byte = if end_line >= self.rope.len_lines() {
+            len
+        } else {
+            self.rope.line_to_byte(end_line)
+        };
+        let s = self.rope.byte_slice(start_byte..end_byte).to_string();
+        (start_byte, s)
+    }
     /// Moves the cursor one character left.
     pub fn move_left(&mut self) {
         self.cursor = self.rope.char_to_byte(self.cursor_char().saturating_sub(1));

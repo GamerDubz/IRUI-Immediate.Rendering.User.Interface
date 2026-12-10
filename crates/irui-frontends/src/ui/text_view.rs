@@ -132,6 +132,7 @@ impl<'a, M> Ui<'a, M> {
         outer.padding = Edges::all(1.0);
         outer.bg.get_or_insert(Color::from_hex(0x111118));
         outer.border.get_or_insert(Color::from_hex(0x3c3c48));
+        outer.cursor.get_or_insert(CursorIcon::Text);
         let idx = self.push_node(Kind::Container, "", outer, 0.0, false);
         let id = self.arena.get(idx).id;
         let focused = self.focus_register(id);
@@ -333,13 +334,17 @@ impl<'a, M> Ui<'a, M> {
                 } else {
                     (clip(e), clip(s))
                 };
-                ui.arena.get_mut(li).caret = Some(TextCaret {
-                    cursor,
-                    anchor,
-                    hide_caret: !has_caret || caret.col < b0 || caret.col > b1,
-                    select_eol: in_sel && line < sb.line && e >= b1,
-                    ..Default::default()
-                });
+                let line_id = ui.arena.get(li).id;
+                ui.set_caret(
+                    line_id,
+                    Some(TextCaret {
+                        cursor,
+                        anchor,
+                        hide_caret: !has_caret || caret.col < b0 || caret.col > b1,
+                        select_eol: in_sel && line < sb.line && e >= b1,
+                        ..Default::default()
+                    }),
+                );
             });
         }
         self.stack.pop();
@@ -349,7 +354,11 @@ impl<'a, M> Ui<'a, M> {
             let x = text_x + measure(&line[b0..caret.col.max(b0).min(line.len())]).w;
             let row = caret.line.saturating_sub(tv.first_line) as f32;
             self.ime_area = Some(Rect::new(x, top + row * line_h, 1.5, line_h));
-            self.arena.get_mut(idx).style.border = Some(Color::from_hex(0x2e8bff));
+            let sid = self.arena.get(idx).style;
+            let mut st = self.styles.get(sid).clone();
+            st.border = Some(Color::from_hex(0x2e8bff));
+            let new_sid = self.styles.intern(st);
+            self.arena.get_mut(idx).style = new_sid;
         }
         self.set_access(
             id,
