@@ -19,11 +19,12 @@ fn prepare_cpu_present(
     age: u8,
     force_full: bool,
     damage: &[Rect],
-) -> Vec<softbuffer::Rect> {
+    rects: &mut Vec<softbuffer::Rect>,
+) {
+    rects.clear();
     if age == 1 && !force_full && damage.is_empty() {
-        return Vec::new();
+        return;
     }
-    let mut rects = Vec::new();
     if !force_full {
         for r in damage {
             if ![r.x, r.y, r.right(), r.bottom()]
@@ -54,7 +55,7 @@ fn prepare_cpu_present(
         s.saturating_add(u64::from(r.width.get()) * u64::from(r.height.get()))
     });
     if age == 1 && !rects.is_empty() && area < u64::from(w) * u64::from(h) / 2 {
-        for r in &rects {
+        for r in rects.iter() {
             for y in r.y..r.y + r.height.get() {
                 let s = y as usize * w as usize + r.x as usize;
                 let e = s + r.width.get() as usize;
@@ -64,7 +65,6 @@ fn prepare_cpu_present(
     } else {
         copy(target, source);
     }
-    rects
 }
 
 #[derive(Default)]
@@ -92,8 +92,10 @@ pub fn run_windowed_cpu<P: Program>(
 ) -> Result<(), Box<dyn std::error::Error>> {
     struct CpuBackend {
         surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
+        surface_size: (u32, u32),
         force_full: bool,
         retry: PresentRetry,
+        damage_rects: Vec<softbuffer::Rect>,
         extras: RunnerExtras,
     }
 
@@ -108,8 +110,12 @@ pub fn run_windowed_cpu<P: Program>(
             ) else {
                 return false;
             };
-            if self.force_full && surface.resize(w, h).is_err() {
-                return false;
+            let dims = (w.get(), h.get());
+            if self.surface_size != dims {
+                if surface.resize(w, h).is_err() {
+                    return false;
+                }
+                self.surface_size = dims;
             }
             let Ok(mut buf) = surface.buffer_mut() else {
                 return false;
@@ -119,18 +125,19 @@ pub fn run_windowed_cpu<P: Program>(
                 return false;
             }
             let age = buf.age();
-            let dmg = prepare_cpu_present(
+            prepare_cpu_present(
                 &mut buf,
                 &app.renderer.fb,
                 sz,
                 age,
                 self.force_full,
                 app.last_damage_rects(),
+                &mut self.damage_rects,
             );
-            (if dmg.is_empty() {
+            (if self.damage_rects.is_empty() {
                 buf.present()
             } else {
-                buf.present_with_damage(&dmg)
+                buf.present_with_damage(&self.damage_rects)
             })
             .is_ok()
         }
@@ -154,12 +161,23 @@ pub fn run_windowed_cpu<P: Program>(
             let phys = window.inner_size();
             let ctx = softbuffer::Context::new(window.clone())?;
             let mut surface = softbuffer::Surface::new(&ctx, window.clone())?;
-            let _ = surface.resize(
-                NonZeroU32::new(phys.width.max(1)).unwrap(),
-                NonZeroU32::new(phys.height.max(1)).unwrap(),
-            );
+            let init_w = phys.width.max(1);
+            let init_h = phys.height.max(1);
+            if surface
+                .resize(
+                    NonZeroU32::new(init_w).unwrap(),
+                    NonZeroU32::new(init_h).unwrap(),
+                )
+                .is_ok()
+            {
+                self.surface_size = (init_w, init_h);
+            }
             drop(ctx);
             self.surface = Some(surface);
+            #[cfg(feature = "shaped-text")]
+            _app.set_text_system(std::rc::Rc::new(
+                irui_layout::shaping::CosmicTextSystem::new(),
+            ));
             #[cfg(feature = "accesskit-winit")]
             {
                 _app.frame(&irui_frontends::ui::FrameInput::default());
@@ -169,14 +187,6 @@ pub fn run_windowed_cpu<P: Program>(
                 // the window is hidden; forget it so the first visible frame paints.
                 _app.resize(_app.viewport);
             }
-            #[cfg(feature = "shaped-text")]
-            _app.set_text_system(std::rc::Rc::new(
-                irui_layout::shaping::CosmicTextSystem::new(),
-            ));
-            println!(
-                "irui windowed-cpu: softbuffer surface={}x{}",
-                phys.width, phys.height
-            );
             Ok(())
         }
         fn on_user_event(&mut self, ev: RunnerEvent, app: Option<&mut App<P>>) -> bool {
@@ -201,10 +211,10 @@ pub fn run_windowed_cpu<P: Program>(
             self.retry.wake_deadline(app)
         }
         fn paste(&self) -> Option<String> {
-            RunnerExtras::paste()
+            self.extras.paste()
         }
         fn copy(&self, text: &str) {
-            RunnerExtras::copy(text);
+            self.extras.copy(text);
         }
     }
 
@@ -215,8 +225,10 @@ pub fn run_windowed_cpu<P: Program>(
         false,
         CpuBackend {
             surface: None,
+            surface_size: (0, 0),
             force_full: true,
             retry: PresentRetry::default(),
+            damage_rects: Vec::new(),
             extras: RunnerExtras::default(),
         },
     )
@@ -244,7 +256,8 @@ mod cpu_present_tests {
             Rect::new(-0.3, 1.5, 2.5, 1.1),
             Rect::new(12.0, 1.0, 5.0, 5.0),
         ];
-        let rects = prepare_cpu_present(&mut target, &source, (8, 6), 1, false, &dmg);
+        let mut rects = Vec::new();
+        prepare_cpu_present(&mut target, &source, (8, 6), 1, false, &dmg, &mut rects);
         assert_eq!(rects.len(), 1);
         let r = rects[0];
         assert_eq!((r.x, r.y, r.width.get(), r.height.get()), (0, 1, 3, 2));
@@ -253,20 +266,22 @@ mod cpu_present_tests {
         let (src2, exp2) = ([0xff00_0012, 0x5500_ff00], [0x0000_0012, 0x0000_ff00]);
         for (age, forced) in [(1, false), (0, false), (2, false), (1, true)] {
             let mut t = if age == 1 && !forced { exp2 } else { [0; 2] };
-            assert!(prepare_cpu_present(&mut t, &src2, (2, 1), age, forced, &[]).is_empty());
+            prepare_cpu_present(&mut t, &src2, (2, 1), age, forced, &[], &mut rects);
+            assert!(rects.is_empty());
             assert_eq!(t, exp2);
         }
         for (age, retry) in [(0, false), (2, false), (1, true)] {
             let mut t = [0xffff_ffff; 16];
-            let r = prepare_cpu_present(
+            prepare_cpu_present(
                 &mut t,
                 &[0xe211_2233; 16],
                 (4, 4),
                 age,
                 retry,
                 &[Rect::new(0.0, 0.0, 1.0, 1.0)],
+                &mut rects,
             );
-            assert_eq!((t, r.is_empty()), ([0x0011_2233; 16], retry));
+            assert_eq!((t, rects.is_empty()), ([0x0011_2233; 16], retry));
         }
     }
 }

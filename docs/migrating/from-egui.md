@@ -92,7 +92,7 @@ fn main() {
 </td></tr>
 </table>
 
-`run` needs the `window` feature: `cargo add irui --features window`.
+`window` is enabled by default, so `cargo add irui` is enough for `irui::run`.
 
 ## What maps to what
 
@@ -112,9 +112,9 @@ fn main() {
 | `Response` (`clicked()`, `changed()`) | `Response` from `ui.add(..)`, with `clicked()` and `changed()` | No hover or rect queries on it yet. Use `App::rect_of(id)` after the frame. |
 | `ui.separator()`, `ui.radio_value(..)`, `ui.collapsing(..)`, `ComboBox`, `ui.toggle_value(..)`, `.on_hover_text(..)` | `ui.separator()`, `ui.radio_value(..)`, `ui.collapsing(..)`, `ui.combo_box(..)`, `ui.toggle(..)`, `ui.tooltip(..)` | See [docs/WIDGETS.md](../WIDGETS.md). |
 | `egui::Window::new(title).show(ctx, ..)` | `ui.window(title, style, \|ui\| ..)` | |
-| `ScrollArea::vertical().show_rows(..)` | `ui.virtual_list(..)` / `ui.virtual_scroll(..)` | Only visible rows are built. See the [guide](../../GUIDE.md#4-widgets--virtual-lists--examplesdashboardrs). |
-| `ui.push_id(id, ..)` / `Id` | `ui.key(u64)` before a widget, or `ui.scope("name", \|ui\| ..)` | Identity otherwise comes from the call site and order. See [guide §8](../../GUIDE.md#8-identity-in-dynamic-layouts). |
-| `ui.painter()` / custom `Widget` | `impl Widget<M>` for builders, or `CustomWidget` for custom painting | See [guide §5](../../GUIDE.md#5-custom-widgets). |
+| `ScrollArea::vertical().show_rows(..)` | `ui.virtual_list(..)` / `ui.virtual_scroll(..)` | Only visible rows are built. See the [guide](../../GUIDE.md#5-widgets--virtual-lists--examplesdashboardrs). |
+| `ui.push_id(id, ..)` / `Id` | `ui.key(u64)` before a widget, or `ui.scope("name", \|ui\| ..)` | Identity otherwise comes from the call site and order. See [guide §9](../../GUIDE.md#9-identity-in-dynamic-layouts). |
+| `ui.painter()` / custom `Widget` | `impl Widget<M>` for builders, or `CustomWidget` for custom painting | See [guide §6](../../GUIDE.md#6-custom-widgets). |
 | `ctx.request_repaint()` / `request_repaint_after` | Usually not needed. Use `Signal::set`, `App::wake_in(dur)` or `App::request_repaint(id)`. | IRUI redraws on input, signal writes and timers, and only the changed rectangles. |
 | `egui_kittest::Harness` | `TestHarness` (`click_text`, `type_text`, `find_access`, `a11y_snapshot`) | Built in. See [Testing](../../TESTING.md). |
 | `Color32::from_rgb(r, g, b)` | `Color::rgb(r, g, b)`, `Color::from([r, g, b])` | |

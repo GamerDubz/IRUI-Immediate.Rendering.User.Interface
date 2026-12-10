@@ -8,6 +8,9 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 - When the number of GPU draw instances stays the same, the wgpu renderer
   uploads only the range of instances that changed.
+- The GPU window, terminal, and Win32 native runners skip redundant CPU
+  rasterization. `App::write_ppm` renders on demand when the CPU framebuffer
+  is disabled.
 
 ## [0.2.0] (not yet tagged)
 

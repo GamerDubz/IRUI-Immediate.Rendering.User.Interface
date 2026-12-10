@@ -2,8 +2,8 @@
 //!
 //! [`FallbackDevice`] tries the wgpu renderer first and falls back to
 //! the tiny-skia CPU device (device-level composition for offscreen /
-//! embedded hosts). [`run_windowed_auto`] probes GPU availability
-//! with a 1×1 offscreen renderer *before* opening a window — the
+//! embedded hosts). [`run_windowed_auto`] probes GPU device creation
+//! *before* opening a window. The
 //! wgpu runner reports init failure only after the model has been
 //! consumed, so it cannot be the fallback trigger. Documented
 //! limit: a surface that fails *after* a successful probe still ends
@@ -11,7 +11,9 @@
 //! "GPU unavailable" case (no adapter/device) that fallback exists for.
 
 #[cfg(all(feature = "window", any(feature = "tiny-skia", feature = "softbuffer")))]
-use irui_backend_gpu::{gpu::WgpuRenderer, GpuError};
+use irui_backend_gpu::gpu::WgpuRenderer;
+#[cfg(all(feature = "window", feature = "tiny-skia"))]
+use irui_backend_gpu::GpuError;
 use irui_core::Size;
 #[cfg(all(feature = "window", feature = "tiny-skia"))]
 use {
@@ -104,18 +106,19 @@ pub fn run<P: irui_frontends::ui::Program>(
     }
 }
 
-/// Run the windowed app, choosing GPU or CPU at runtime: probe with a
-/// 1×1 offscreen wgpu renderer; if that fails (no adapter/device),
-/// run the softbuffer CPU runner instead. Same binary, same features.
+/// Run the windowed app using a GPU when an offscreen device can be opened.
+/// If adapter or device creation fails, use the softbuffer CPU runner.
+/// The probe avoids constructing a renderer, pipeline, or textures.
 #[cfg(all(feature = "window", feature = "softbuffer"))]
 pub fn run_windowed_auto<P: irui_frontends::ui::Program>(
     model: P::Model,
     title: &str,
     size: Size,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    match WgpuRenderer::new_offscreen(1, 1) {
-        Ok(_) => irui_backend_gpu::runner::run_windowed::<P>(model, title, size),
-        Err(_) => irui_backend_cpu::softbuffer_runner::run_windowed_cpu::<P>(model, title, size),
+    if WgpuRenderer::probe_offscreen_device().is_ok() {
+        irui_backend_gpu::runner::run_windowed::<P>(model, title, size)
+    } else {
+        irui_backend_cpu::softbuffer_runner::run_windowed_cpu::<P>(model, title, size)
     }
 }
 

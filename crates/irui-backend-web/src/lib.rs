@@ -1,4 +1,4 @@
-//! # irui-backend-web — IRUI Layer 4, web target (arena-patch wire v2 & LiveView)
+//! # irui-backend-web — **Experimental** IRUI Layer 4 web arena-patch codec & LiveView prototype
 //!
 //! In the binary arena-patch protocol, a remote shell
 //! (DOM, canvas, or a test double) receives `Patch`es instead of the

@@ -760,6 +760,7 @@ impl<P: Program> Win32App<P> {
                 None => None,
             },
         };
+        me.app.set_cpu_render(false);
         me.app.set_waker(wake);
         me.sync_size();
         me.app.frame(&FrameInput::default());

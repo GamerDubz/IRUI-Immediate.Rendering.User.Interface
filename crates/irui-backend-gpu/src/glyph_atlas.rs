@@ -102,6 +102,7 @@ impl DynamicAtlas {
             }
             self.entries.clear();
             self.shelf = Shelf::default();
+            self.pixels[(shelf::ATLAS_SIZE[0] * shelf::RESERVED_ROWS) as usize..].fill(0);
             self.dirty = None;
             insts.clear();
         }

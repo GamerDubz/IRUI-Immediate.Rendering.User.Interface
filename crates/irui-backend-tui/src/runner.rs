@@ -115,6 +115,7 @@ pub fn run_tui<P: Program>(model: P::Model) -> Result<(), Box<dyn std::error::Er
         model,
         Size::new(cols as f32 * dev.cell_w, rows as f32 * dev.cell_h),
     );
+    app.set_cpu_render(false);
     app.frame_with(&FrameInput::default(), &mut dev);
     // Terminal events and effect wake-ups share one channel, so the loop
     // sleeps until either arrives or the app's next timer is due.
