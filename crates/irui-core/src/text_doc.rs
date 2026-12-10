@@ -86,13 +86,35 @@ pub trait Document {
     }
 }
 
-/// Lines in a ring buffer: an editable document, or with
-/// [`with_max_lines`](Self::with_max_lines) an append-only log that drops
-/// its oldest lines.
+const CHUNK_TARGET: usize = 256;
+const CHUNK_MAX: usize = 512;
+const SUPER_MAX: usize = 64;
+
+#[derive(Debug, Clone)]
+struct SuperBlock {
+    total: usize,
+    chunks: Vec<Vec<String>>,
+}
+
+impl SuperBlock {
+    fn single(line: String) -> Self {
+        let mut ch = Vec::with_capacity(CHUNK_TARGET);
+        ch.push(line);
+        Self {
+            total: 1,
+            chunks: alloc::vec![ch],
+        }
+    }
+}
+
+/// Lines in a chunked ring-tree: an editable document with O(log N) / O(1)
+/// local edits at any scale, or with [`with_max_lines`](Self::with_max_lines)
+/// an append-only log that drops its oldest lines.
 #[derive(Debug, Clone)]
 pub struct Lines {
     revision: DocumentRevision,
-    lines: VecDeque<String>,
+    supers: VecDeque<SuperBlock>,
+    total: usize,
     max_lines: Option<usize>,
     dropped: u64,
     read_only: bool,
@@ -100,10 +122,11 @@ pub struct Lines {
 
 impl PartialEq for Lines {
     fn eq(&self, other: &Self) -> bool {
-        self.lines == other.lines
+        self.total == other.total
             && self.max_lines == other.max_lines
             && self.dropped == other.dropped
             && self.read_only == other.read_only
+            && self.iter_lines().eq(other.iter_lines())
     }
 }
 
@@ -118,22 +141,258 @@ impl Lines {
     pub fn new() -> Self {
         Self {
             revision: DocumentRevision::fresh(),
-            lines: VecDeque::from([String::new()]),
+            supers: VecDeque::from([SuperBlock::single(String::new())]),
+            total: 1,
             max_lines: None,
             dropped: 0,
             read_only: false,
         }
     }
+    fn iter_lines(&self) -> impl Iterator<Item = &str> {
+        self.supers
+            .iter()
+            .flat_map(|sb| sb.chunks.iter())
+            .flat_map(|ch| ch.iter())
+            .map(String::as_str)
+    }
+    fn locate(&self, i: usize) -> Option<(usize, usize, usize)> {
+        if i >= self.total {
+            return None;
+        }
+        if i < self.total / 2 {
+            let mut rem = i;
+            for (si, sb) in self.supers.iter().enumerate() {
+                if rem < sb.total {
+                    for (ci, ch) in sb.chunks.iter().enumerate() {
+                        if rem < ch.len() {
+                            return Some((si, ci, rem));
+                        }
+                        rem -= ch.len();
+                    }
+                }
+                rem -= sb.total;
+            }
+        } else {
+            let mut rem = self.total - 1 - i;
+            for (si, sb) in self.supers.iter().enumerate().rev() {
+                if rem < sb.total {
+                    for (ci, ch) in sb.chunks.iter().enumerate().rev() {
+                        if rem < ch.len() {
+                            return Some((si, ci, ch.len() - 1 - rem));
+                        }
+                        rem -= ch.len();
+                    }
+                }
+                rem -= sb.total;
+            }
+        }
+        None
+    }
+    #[inline]
+    fn line_ref(&self, i: usize) -> &str {
+        match self.locate(i) {
+            Some((si, ci, li)) => self.supers[si].chunks[ci][li].as_str(),
+            None => "",
+        }
+    }
+    fn push_back_raw(&mut self, line: String) {
+        let sb = self.supers.back_mut().expect("at least one superblock");
+        let need_chunk = sb.chunks.last().is_none_or(|c| c.len() >= CHUNK_TARGET);
+        if need_chunk {
+            if sb.chunks.len() >= SUPER_MAX / 2 {
+                self.supers.push_back(SuperBlock::single(line));
+            } else {
+                let mut ch = Vec::with_capacity(CHUNK_TARGET);
+                ch.push(line);
+                sb.chunks.push(ch);
+                sb.total += 1;
+            }
+        } else {
+            sb.chunks.last_mut().unwrap().push(line);
+            sb.total += 1;
+        }
+        self.total += 1;
+    }
+    fn maybe_split(&mut self, si: usize, ci: usize) {
+        if self.supers[si].chunks[ci].len() > CHUNK_MAX {
+            let split_at = self.supers[si].chunks[ci].len() / 2;
+            let right = self.supers[si].chunks[ci].split_off(split_at);
+            self.supers[si].chunks.insert(ci + 1, right);
+        }
+        if self.supers[si].chunks.len() > SUPER_MAX {
+            let split_at = self.supers[si].chunks.len() / 2;
+            let right_chunks = self.supers[si].chunks.split_off(split_at);
+            let right_total: usize = right_chunks.iter().map(Vec::len).sum();
+            self.supers[si].total -= right_total;
+            self.supers.insert(
+                si + 1,
+                SuperBlock {
+                    total: right_total,
+                    chunks: right_chunks,
+                },
+            );
+        }
+    }
+    fn remove_lines(&mut self, start: usize, mut count: usize) {
+        if count == 0 || start >= self.total {
+            return;
+        }
+        while count > 0 {
+            let Some((si, ci, li)) = self.locate(start) else {
+                break;
+            };
+            let sb_total = self.supers[si].total;
+            if li == 0 && ci == 0 && count >= sb_total && self.supers.len() > 1 {
+                self.supers.remove(si);
+                self.total -= sb_total;
+                count -= sb_total;
+                continue;
+            }
+            let sb = &mut self.supers[si];
+            let ch_len = sb.chunks[ci].len();
+            if li == 0 && count >= ch_len && sb.chunks.len() > 1 {
+                sb.chunks.remove(ci);
+                sb.total -= ch_len;
+                self.total -= ch_len;
+                count -= ch_len;
+                continue;
+            }
+            let ch = &mut sb.chunks[ci];
+            let take = count.min(ch.len() - li);
+            ch.drain(li..li + take);
+            sb.total -= take;
+            self.total -= take;
+            count -= take;
+            if sb.chunks[ci].is_empty() && sb.chunks.len() > 1 {
+                sb.chunks.remove(ci);
+            }
+            if sb.total == 0 && self.supers.len() > 1 {
+                self.supers.remove(si);
+            }
+        }
+    }
+    fn insert_lines(&mut self, at: usize, mut new_lines: Vec<String>) {
+        if new_lines.is_empty() {
+            return;
+        }
+        if at >= self.total {
+            for s in new_lines {
+                self.push_back_raw(s);
+            }
+            return;
+        }
+        let (si, ci, li) = self.locate(at).expect("valid insertion index");
+        let n = new_lines.len();
+        if n <= CHUNK_TARGET {
+            let sb = &mut self.supers[si];
+            sb.chunks[ci].splice(li..li, new_lines);
+            sb.total += n;
+            self.total += n;
+            self.maybe_split(si, ci);
+        } else {
+            // Split the target chunk at `li`, insert chunked batches in between.
+            let tail_lines = self.supers[si].chunks[ci].split_off(li);
+            let tail_len = tail_lines.len();
+            self.supers[si].total -= tail_len;
+            let mut insert_pos = ci + 1;
+            let mut cur_si = si;
+            let mut rest = new_lines.drain(..);
+            loop {
+                let mut batch = Vec::with_capacity(CHUNK_TARGET);
+                for _ in 0..CHUNK_TARGET {
+                    if let Some(s) = rest.next() {
+                        batch.push(s);
+                    } else {
+                        break;
+                    }
+                }
+                if batch.is_empty() {
+                    break;
+                }
+                let blen = batch.len();
+                let sb = &mut self.supers[cur_si];
+                sb.chunks.insert(insert_pos, batch);
+                sb.total += blen;
+                self.total += blen;
+                insert_pos += 1;
+                if sb.chunks.len() > SUPER_MAX {
+                    let split_at = sb.chunks.len() / 2;
+                    let right_chunks = sb.chunks.split_off(split_at);
+                    let right_total: usize = right_chunks.iter().map(Vec::len).sum();
+                    sb.total -= right_total;
+                    self.supers.insert(
+                        cur_si + 1,
+                        SuperBlock {
+                            total: right_total,
+                            chunks: right_chunks,
+                        },
+                    );
+                    if insert_pos > split_at {
+                        insert_pos -= split_at;
+                        cur_si += 1;
+                    }
+                }
+            }
+            if !tail_lines.is_empty() {
+                let sb = &mut self.supers[cur_si];
+                sb.chunks.insert(insert_pos, tail_lines);
+                sb.total += tail_len;
+                self.maybe_split(cur_si, insert_pos);
+            }
+            if self.supers[si].chunks[ci].is_empty() && self.supers[si].chunks.len() > 1 {
+                self.supers[si].chunks.remove(ci);
+            }
+        }
+    }
     /// A document holding `text`, split at `\n`.
     pub fn from_text(text: &str) -> Self {
-        let mut l = Self::new();
-        l.lines = text.split('\n').map(String::from).collect();
-        l
+        let mut supers = VecDeque::new();
+        let mut chunks = Vec::new();
+        let mut chunk = Vec::with_capacity(CHUNK_TARGET);
+        let mut sb_total = 0usize;
+        let mut total = 0usize;
+        for part in text.split('\n') {
+            chunk.push(String::from(part));
+            sb_total += 1;
+            total += 1;
+            if chunk.len() == CHUNK_TARGET {
+                chunks.push(chunk);
+                chunk = Vec::with_capacity(CHUNK_TARGET);
+                if chunks.len() == SUPER_MAX / 2 {
+                    supers.push_back(SuperBlock {
+                        total: sb_total,
+                        chunks,
+                    });
+                    chunks = Vec::new();
+                    sb_total = 0;
+                }
+            }
+        }
+        if !chunk.is_empty() {
+            chunks.push(chunk);
+        }
+        if !chunks.is_empty() {
+            supers.push_back(SuperBlock {
+                total: sb_total,
+                chunks,
+            });
+        }
+        if supers.is_empty() {
+            return Self::new();
+        }
+        Self {
+            revision: DocumentRevision::fresh(),
+            supers,
+            total,
+            max_lines: None,
+            dropped: 0,
+            read_only: false,
+        }
     }
     /// Keep at most `n` lines, dropping the oldest on append.
     pub fn with_max_lines(mut self, n: usize) -> Self {
         self.max_lines = Some(n.max(1));
-        if self.lines.len() > n.max(1) {
+        if self.total > n.max(1) {
             self.trim();
             self.revision = DocumentRevision::fresh();
         }
@@ -152,10 +411,19 @@ impl Lines {
     /// line. `append("a\nb")` extends the last line with `a`, then starts `b`.
     pub fn append(&mut self, text: &str) {
         let mut parts = text.split('\n');
-        if let (Some(first), Some(last)) = (parts.next(), self.lines.back_mut()) {
-            last.push_str(first);
+        if let Some(first) = parts.next() {
+            if let Some(last) = self
+                .supers
+                .back_mut()
+                .and_then(|sb| sb.chunks.last_mut())
+                .and_then(|ch| ch.last_mut())
+            {
+                last.push_str(first);
+            }
         }
-        self.lines.extend(parts.map(String::from));
+        for p in parts {
+            self.push_back_raw(String::from(p));
+        }
         self.trim();
         if !text.is_empty() {
             self.revision = DocumentRevision::fresh();
@@ -163,24 +431,35 @@ impl Lines {
     }
     /// Append one complete line (adds the line break for you).
     pub fn push_line(&mut self, line: &str) {
-        let last = self.lines.back_mut().expect("at least one line");
+        let last = self
+            .supers
+            .back_mut()
+            .and_then(|sb| sb.chunks.last_mut())
+            .and_then(|ch| ch.last_mut())
+            .expect("at least one line");
         last.push_str(line);
-        self.lines.push_back(String::new());
+        self.push_back_raw(String::new());
         self.trim();
         self.revision = DocumentRevision::fresh();
     }
     fn trim(&mut self) {
         if let Some(max) = self.max_lines {
-            while self.lines.len() > max {
-                self.lines.pop_front();
-                self.dropped += 1;
+            if self.total > max {
+                let excess = self.total - max;
+                self.remove_lines(0, excess);
+                self.dropped += excess as u64;
             }
         }
     }
     /// The whole text, lines joined by `\n`.
     pub fn text(&self) -> String {
-        let mut out = String::new();
-        for (i, l) in self.lines.iter().enumerate() {
+        let cap: usize = self
+            .iter_lines()
+            .map(str::len)
+            .sum::<usize>()
+            .saturating_add(self.total.saturating_sub(1));
+        let mut out = String::with_capacity(cap);
+        for (i, l) in self.iter_lines().enumerate() {
             if i > 0 {
                 out.push('\n');
             }
@@ -195,10 +474,10 @@ impl Document for Lines {
         self.revision
     }
     fn line_count(&self) -> usize {
-        self.lines.len()
+        self.total
     }
     fn line(&self, i: usize) -> Cow<'_, str> {
-        Cow::Borrowed(self.lines.get(i).map_or("", String::as_str))
+        Cow::Borrowed(self.line_ref(i))
     }
     fn dropped_lines(&self) -> u64 {
         self.dropped
@@ -207,37 +486,68 @@ impl Document for Lines {
         if self.read_only {
             return false;
         }
-        let tail = String::from(&self.lines[to.line][to.col..]);
-        let mut parts = with.split('\n');
-        let first = parts.next().unwrap_or("");
-        let head = &mut self.lines[from.line];
-        head.truncate(from.col);
-        head.push_str(first);
-        let rest: Vec<&str> = parts.collect();
-        if from.line != to.line {
-            self.lines.drain(from.line + 1..=to.line);
-        }
-        if rest.is_empty() {
-            self.lines[from.line].push_str(&tail);
-        } else {
-            let n = rest.len();
-            let mut new = rest.into_iter().enumerate().map(|(i, p)| {
-                let mut s = String::from(p);
-                if i + 1 == n {
-                    s.push_str(&tail);
-                }
-                s
-            });
-            if n <= 16 {
-                // A few lines (Enter, small paste): shift the shorter side.
-                for (k, s) in new.enumerate() {
-                    self.lines.insert(from.line + 1 + k, s);
+        if from.line == to.line {
+            let Some((si, ci, li)) = self.locate(from.line) else {
+                return false;
+            };
+            if let Some(nl) = with.find('\n') {
+                let second = &with[nl + 1..];
+                if !second.contains('\n') {
+                    // Single newline (Enter) fast path: O(1) local chunk insert.
+                    let line = &mut self.supers[si].chunks[ci][li];
+                    let mut next = String::with_capacity(second.len() + (line.len() - to.col));
+                    next.push_str(second);
+                    next.push_str(&line[to.col..]);
+                    line.truncate(from.col);
+                    line.push_str(&with[..nl]);
+                    let sb = &mut self.supers[si];
+                    sb.chunks[ci].insert(li + 1, next);
+                    sb.total += 1;
+                    self.total += 1;
+                    self.maybe_split(si, ci);
+                    self.revision = DocumentRevision::fresh();
+                    return true;
                 }
             } else {
-                let after = self.lines.split_off(from.line + 1);
-                self.lines.extend(new.by_ref());
-                self.lines.extend(after);
+                // Single-line edit without newlines: in-place replace_range.
+                self.supers[si].chunks[ci][li].replace_range(from.col..to.col, with);
+                self.revision = DocumentRevision::fresh();
+                return true;
             }
+        }
+        let tail = String::from(&self.line_ref(to.line)[to.col..]);
+        let mut parts = with.split('\n');
+        let first = parts.next().unwrap_or("");
+        if let Some((si, ci, li)) = self.locate(from.line) {
+            let head = &mut self.supers[si].chunks[ci][li];
+            head.truncate(from.col);
+            head.push_str(first);
+        }
+        let rest: Vec<&str> = parts.collect();
+        if from.line != to.line {
+            self.remove_lines(from.line + 1, to.line - from.line);
+        }
+        if rest.is_empty() {
+            if let Some((si, ci, li)) = self.locate(from.line) {
+                self.supers[si].chunks[ci][li].push_str(&tail);
+            }
+        } else {
+            let n = rest.len();
+            let new_lines: Vec<String> = rest
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    if i + 1 == n {
+                        let mut s = String::with_capacity(p.len() + tail.len());
+                        s.push_str(p);
+                        s.push_str(&tail);
+                        s
+                    } else {
+                        String::from(p)
+                    }
+                })
+                .collect();
+            self.insert_lines(from.line + 1, new_lines);
         }
         self.revision = DocumentRevision::fresh();
         true
@@ -688,6 +998,29 @@ mod tests {
         assert_eq!(e.selected_text(&d).unwrap(), d.text());
         e.set_cursor(&d, Pos::new(9, 99), false);
         assert_eq!(e.cursor(), Pos::new(3, 11));
+    }
+
+    #[test]
+    fn large_multiline_insert_and_delete_preserves_counts() {
+        let mut d = Lines::new();
+        for i in 0..1_000 {
+            d.push_line(&alloc::format!("L{i}"));
+        }
+        let paste = (0..600)
+            .map(|i| alloc::format!("P{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(d.replace(Pos::new(500, 1), Pos::new(500, 1), &paste));
+        assert_eq!(d.line_count(), 1_600);
+        assert_eq!(d.line(500), "LP0");
+        assert_eq!(d.line(1099), "P599500");
+        assert!(d.replace(Pos::new(100, 0), Pos::new(1200, 0), ""));
+        assert_eq!(d.line_count(), 500);
+        for sb in &d.supers {
+            let sum: usize = sb.chunks.iter().map(Vec::len).sum();
+            assert_eq!(sb.total, sum);
+        }
+        assert_eq!(d.supers.iter().map(|s| s.total).sum::<usize>(), d.total);
     }
 
     #[test]

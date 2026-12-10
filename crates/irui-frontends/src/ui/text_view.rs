@@ -77,7 +77,30 @@ impl<D: Document> TextView<D> {
     }
 }
 
-fn line_window(line: &str, scroll_x: f32, width: f32, m: &dyn Fn(&str) -> Size) -> (usize, usize) {
+fn line_window(
+    line: &str,
+    scroll_x: f32,
+    width: f32,
+    ascii_adv: Option<f32>,
+    m: &dyn Fn(&str) -> Size,
+) -> (usize, usize) {
+    if let Some(adv) = ascii_adv {
+        if line.is_ascii() && adv > 0.0 {
+            let len = line.len();
+            if scroll_x <= 0.0 && len as f32 * adv <= width {
+                return (0, len);
+            }
+            let mut b0 = ((scroll_x / adv).max(0.0).round() as usize).min(len);
+            if b0 as f32 * adv < scroll_x - 0.5 && b0 < len {
+                b0 += 1;
+            }
+            let mut b1 = (((scroll_x + width) / adv).max(0.0).round() as usize).min(len);
+            if b1 as f32 * adv > scroll_x + width && b1 > b0 {
+                b1 -= 1;
+            }
+            return (b0, b1.max(b0));
+        }
+    }
     let w = |b: usize| m(&line[..b]).w;
     if scroll_x <= 0.0 && w(line.len()) <= width {
         return (0, line.len());
@@ -115,6 +138,10 @@ impl<'a, M> Ui<'a, M> {
         let prev = self.prev_rect(id);
         let inp = self.input;
         let measure = field_measure(self.text_cache, fs);
+        let ascii_adv = self
+            .text_cache
+            .is_none_or(|c| c.system().is_none())
+            .then_some(fs * 0.6);
         let rows_n = (((h - 2.0) / line_h).floor() as usize).max(1);
 
         // The document dropped lines (capped log): keep caret and view on
@@ -133,9 +160,11 @@ impl<'a, M> Ui<'a, M> {
         }
         tv.seen_lines = total;
 
+        const NINES: &str = "99999999999999999999";
         let digits = (tv.seen_dropped + total as u64).max(1).ilog10() as usize + 1;
         let gutter = if tv.line_numbers {
-            measure(&"9".repeat(digits)).w + 14.0
+            let sample = &NINES[..digits.min(NINES.len())];
+            measure(sample).w + 14.0
         } else {
             6.0
         };
@@ -280,12 +309,12 @@ impl<'a, M> Ui<'a, M> {
             self.row(Style::default().height(line_h), |ui| {
                 if tv.line_numbers {
                     let n = tv.seen_dropped + line as u64 + 1;
-                    ui.label_styled(&n.to_string(), gutter_style.clone());
+                    ui.label_fmt_styled(format_args!("{n}"), gutter_style.clone());
                 } else {
                     ui.spacer(Style::default().width(gutter));
                 }
                 let text = tv.doc.line(line);
-                let (b0, b1) = line_window(&text, tv.scroll_x, text_w, &measure);
+                let (b0, b1) = line_window(&text, tv.scroll_x, text_w, ascii_adv, &measure);
                 let shown = &text[b0..b1];
                 let li = ui.push_node(Kind::Label, shown, text_style.clone(), 0.0, false);
                 let in_sel = sa != sb && sa.line <= line && line <= sb.line;
@@ -316,7 +345,7 @@ impl<'a, M> Ui<'a, M> {
         self.stack.pop();
         if focused {
             let line = tv.doc.line(caret.line);
-            let (b0, _) = line_window(&line, tv.scroll_x, text_w, &measure);
+            let (b0, _) = line_window(&line, tv.scroll_x, text_w, ascii_adv, &measure);
             let x = text_x + measure(&line[b0..caret.col.max(b0).min(line.len())]).w;
             let row = caret.line.saturating_sub(tv.first_line) as f32;
             self.ime_area = Some(Rect::new(x, top + row * line_h, 1.5, line_h));

@@ -50,7 +50,14 @@ impl TinySkiaDevice {
             .collect()
     }
 
-    fn paint_into(pm: &mut Pixmap, items: &[DisplayItem], inr: &Interner) {
+    fn paint_into_clipped(
+        pm: &mut Pixmap,
+        items: &[DisplayItem],
+        inr: &Interner,
+        clip: Rect,
+        ox: f32,
+        oy: f32,
+    ) {
         fill(
             pm,
             0.0,
@@ -62,45 +69,66 @@ impl TinySkiaDevice {
         for item in items {
             match item {
                 DisplayItem::Rect { rect, color, .. } => {
-                    fill(pm, rect.x, rect.y, rect.w, rect.h, *color)
+                    if !rect.intersect(clip).is_empty() {
+                        fill(pm, rect.x - ox, rect.y - oy, rect.w, rect.h, *color);
+                    }
                 }
-                DisplayItem::Image { rect, path, .. } => fill(
-                    pm,
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    image_tint(inr.resolve(*path)),
-                ),
+                DisplayItem::Image { rect, path, .. } => {
+                    if !rect.intersect(clip).is_empty() {
+                        fill(
+                            pm,
+                            rect.x - ox,
+                            rect.y - oy,
+                            rect.w,
+                            rect.h,
+                            image_tint(inr.resolve(*path)),
+                        );
+                    }
+                }
                 DisplayItem::Text(t) => {
-                    for_each_glyph_cell(t, inr, |x, y, w, h| fill(pm, x, y, w, h, t.color))
+                    let lh = t.size * 1.25;
+                    if lh > 0.0
+                        && (t.origin.y >= clip.bottom()
+                            || t.origin.y + lh <= clip.y
+                            || t.origin.x >= clip.right())
+                    {
+                        continue;
+                    }
+                    for_each_glyph_cell(t, inr, |x, y, w, h| {
+                        fill(pm, x - ox, y - oy, w, h, t.color)
+                    })
                 }
             }
         }
     }
 
-    /// Repaint only `damage` regions: rasterize to scratch, copy damaged
-    /// rows into the persistent pixmap.
+    fn paint_into(pm: &mut Pixmap, items: &[DisplayItem], inr: &Interner) {
+        let clip = Rect::new(0.0, 0.0, pm.width() as f32, pm.height() as f32);
+        Self::paint_into_clipped(pm, items, inr, clip, 0.0, 0.0);
+    }
+
+    /// Repaint only `damage` regions: rasterize each damaged tile into a
+    /// right-sized scratch pixmap and copy its rows into the persistent pixmap.
     pub fn render_damage(&mut self, items: &[DisplayItem], inr: &Interner, damage: &[Rect]) {
         if damage.iter().all(Rect::is_empty) {
             self.frames += 1;
             return;
         }
-        let mut scratch = Pixmap::new(self.width, self.height).expect("scratch pixmap");
-        Self::paint_into(&mut scratch, items, inr);
-        let (w, src, dst) = (
-            self.width as usize,
-            scratch.pixels(),
-            self.pixmap.pixels_mut(),
-        );
+        let w = self.width as usize;
+        let dst = self.pixmap.pixels_mut();
         for (x, y, cw, ch) in damage
             .iter()
             .filter_map(|r| r.pixel_bounds(self.width, self.height))
         {
-            let (x0, x1) = (x as usize, (x + cw) as usize);
-            for row in y..y + ch {
-                let s = row as usize * w + x0;
-                dst[s..row as usize * w + x1].copy_from_slice(&src[s..row as usize * w + x1]);
+            let mut scratch = Pixmap::new(cw, ch).expect("scratch pixmap");
+            let clip = Rect::new(x as f32, y as f32, cw as f32, ch as f32);
+            Self::paint_into_clipped(&mut scratch, items, inr, clip, x as f32, y as f32);
+            let src = scratch.pixels();
+            let (x0, cw_u) = (x as usize, cw as usize);
+            for row in 0..ch as usize {
+                let s = row * cw_u;
+                let d = (y as usize + row) * w + x0;
+                dst[d..d + cw_u].copy_from_slice(&src[s..s + cw_u]);
             }
         }
         self.frames += 1;

@@ -229,6 +229,7 @@ impl Theme {
     /// `fg` still equal to [`Style::DEFAULT_FG`]. Layout fields are never
     /// touched. Sliders and progress bars read `border` as their track
     /// color.
+    #[inline]
     pub fn resolve(&self, kind: Kind, mut s: Style) -> Style {
         if s.fg == Style::DEFAULT_FG {
             s.fg = if kind == Kind::Button {
@@ -238,6 +239,7 @@ impl Theme {
             };
         }
         match kind {
+            Kind::Container | Kind::Label | Kind::Image | Kind::Custom => {}
             Kind::Button => {
                 s.bg.get_or_insert(self.accent);
             }
@@ -252,7 +254,6 @@ impl Theme {
                 s.bg.get_or_insert(self.accent);
                 s.border.get_or_insert(self.track);
             }
-            Kind::Container | Kind::Label | Kind::Image | Kind::Custom => {}
         }
         s
     }

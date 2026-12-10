@@ -218,8 +218,9 @@ impl InkDamage {
 fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem, stable: bool) -> InkMetrics {
     let (mut bounds, mut rows, mut x, base) =
         (Rect::EMPTY, None::<(i32, i32, u32)>, 0.0, size * 0.9);
-    for ch in visual_order(text).chars() {
-        if let Some(g) = sys.glyph(ch, size) {
+    let vis = visual_order(text);
+    sys.for_each_glyph(&vis, size, &mut |ch, g| {
+        if let Some(g) = g {
             bounds = bounds.union(Rect::new(
                 x + g.left as f32,
                 base - g.top as f32,
@@ -237,7 +238,7 @@ fn shaped_ink(text: &str, size: f32, sys: &dyn TextSystem, stable: bool) -> InkM
             bounds = bounds.union(Rect::new(x, 0.0, adv, size * 1.25));
             x += adv;
         }
-    }
+    });
     InkMetrics { rect: bounds, rows }
 }
 
@@ -347,6 +348,16 @@ pub fn translate_items(items: &[DisplayItem], dx: f32, dy: f32) -> Vec<DisplayIt
         .iter()
         .map(|it| transform_item(it, 1.0, dx, dy))
         .collect()
+}
+
+/// Append `items` shifted by `(dx, dy)` directly into `out`.
+#[doc(hidden)]
+#[inline]
+pub fn translate_items_into(items: &[DisplayItem], dx: f32, dy: f32, out: &mut Vec<DisplayItem>) {
+    out.reserve(items.len());
+    for it in items {
+        out.push(transform_item(it, 1.0, dx, dy));
+    }
 }
 
 /// Multiply every coordinate, radius and font size in `items` by `scale`,
@@ -565,6 +576,25 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         Color::from_argb(self.fb.as_ref()[(y * self.w + x) as usize])
     }
     #[inline(always)]
+    fn blend_swar(dst: u32, src_rb: u32, src_g: u32, a: u32) -> u32 {
+        let inv = 255 - a;
+        let rb = src_rb * a + (dst & 0x00ff_00ff) * inv + 0x0080_0080;
+        let rb = (rb + ((rb >> 8) & 0x00ff_00ff)) >> 8;
+        let g = src_g * a + ((dst >> 8) & 0xff) * inv + 128;
+        let g = (g + (g >> 8)) >> 8;
+        0xff00_0000 | (rb & 0x00ff_00ff) | (g << 8)
+    }
+
+    #[inline(always)]
+    fn blend_pre(dst: u32, sa_rb: u32, sa_g: u32, inv: u32) -> u32 {
+        let rb = sa_rb + (dst & 0x00ff_00ff) * inv;
+        let rb = (rb + ((rb >> 8) & 0x00ff_00ff)) >> 8;
+        let g = sa_g + ((dst >> 8) & 0xff) * inv;
+        let g = (g + (g >> 8)) >> 8;
+        0xff00_0000 | (rb & 0x00ff_00ff) | (g << 8)
+    }
+
+    #[inline(always)]
     fn blend(dst: u32, src: Color) -> u32 {
         if src.a == 255 {
             return src.to_argb();
@@ -572,9 +602,23 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         if src.a == 0 {
             return dst;
         }
-        let (a, inv) = (src.a as u32, 255 - src.a as u32);
-        let ch = |s: u8, sh: u32| (s as u32 * a + ((dst >> sh) & 0xff) * inv + 127) / 255;
-        0xff00_0000 | (ch(src.r, 16) << 16) | (ch(src.g, 8) << 8) | ch(src.b, 0)
+        let src_rb = ((src.r as u32) << 16) | (src.b as u32);
+        Self::blend_swar(dst, src_rb, src.g as u32, src.a as u32)
+    }
+
+    #[inline(always)]
+    fn fill_span(dst: &mut [u32], color: Color) {
+        if color.a == 255 {
+            dst.fill(color.to_argb());
+        } else if color.a != 0 {
+            let a = color.a as u32;
+            let inv = 255 - a;
+            let sa_rb = (((color.r as u32) << 16) | (color.b as u32)) * a + 0x0080_0080;
+            let sa_g = (color.g as u32) * a + 128;
+            for p in dst {
+                *p = Self::blend_pre(*p, sa_rb, sa_g, inv);
+            }
+        }
     }
 
     fn fill_at<const STRIP: bool>(
@@ -599,31 +643,168 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
             return;
         }
         let stride = self.w as usize;
-        if radius <= 0.0 && border.is_none() && color.a == 255 {
-            let val = color.to_argb();
-            for y in y0 as usize..y1 as usize {
-                let row = strip_row::<STRIP>(y, first) * stride;
-                self.fb.as_mut()[row + x0 as usize..row + x1 as usize].fill(val);
+        let fb = self.fb.as_mut();
+        let (ux0, ux1) = (x0 as usize, x1 as usize);
+
+        if radius <= 0.0 && border.is_none() {
+            if color.a == 255 {
+                let val = color.to_argb();
+                for y in y0 as usize..y1 as usize {
+                    let row = strip_row::<STRIP>(y, first) * stride;
+                    fb[row + ux0..row + ux1].fill(val);
+                }
+            } else {
+                let a = color.a as u32;
+                let inv = 255 - a;
+                let sa_rb = (((color.r as u32) << 16) | (color.b as u32)) * a + 0x0080_0080;
+                let sa_g = (color.g as u32) * a + 128;
+                for y in y0 as usize..y1 as usize {
+                    let row = strip_row::<STRIP>(y, first) * stride;
+                    for p in &mut fb[row + ux0..row + ux1] {
+                        *p = Self::blend_pre(*p, sa_rb, sa_g, inv);
+                    }
+                }
             }
             self.pixels_written += (x1 - x0) as u64 * (y1 - y0) as u64;
             return;
         }
-        for y in y0..y1 {
-            let row = strip_row::<STRIP>(y as usize, first) * stride;
-            for x in x0..x1 {
-                if radius > 0.0 && !rounded_contains(rect, radius, x as f32 + 0.5, y as f32 + 0.5) {
-                    continue;
+
+        let rad = if radius > 0.0 {
+            radius.min(rect.w * 0.5).min(rect.h * 0.5)
+        } else {
+            0.0
+        };
+        let (rect_right, rect_bottom) = (rect.right(), rect.bottom());
+
+        if rad <= 0.0 {
+            // Unrounded bordered rectangle: split border vs interior spans.
+            let bc = border.unwrap();
+            let mut inner_x0 = x0;
+            while inner_x0 < x1 && (inner_x0 as f32 - rect.x) < 1.0 {
+                inner_x0 += 1;
+            }
+            let mut inner_x1 = x1;
+            while inner_x1 > inner_x0 && (rect_right - (inner_x1 as f32)) < 1.0 {
+                inner_x1 -= 1;
+            }
+            let (ix0, ix1) = (inner_x0 as usize, inner_x1 as usize);
+            for y in y0..y1 {
+                let row = strip_row::<STRIP>(y as usize, first) * stride;
+                let ybdr = (y as f32 - rect.y < 1.0) || (rect_bottom - (y as f32 + 1.0) < 1.0);
+                if ybdr || ix0 >= ix1 {
+                    Self::fill_span(&mut fb[row + ux0..row + ux1], bc);
+                } else {
+                    if ux0 < ix0 {
+                        Self::fill_span(&mut fb[row + ux0..row + ix0], bc);
+                    }
+                    Self::fill_span(&mut fb[row + ix0..row + ix1], color);
+                    if ix1 < ux1 {
+                        Self::fill_span(&mut fb[row + ix1..row + ux1], bc);
+                    }
                 }
-                let bdr = border.is_some()
-                    && (x as f32 - rect.x < 1.0
-                        || rect.right() - (x as f32 + 1.0) < 1.0
-                        || y as f32 - rect.y < 1.0
-                        || rect.bottom() - (y as f32 + 1.0) < 1.0);
-                let p = &mut self.fb.as_mut()[row + x as usize];
-                *p = Self::blend(*p, if bdr { border.unwrap() } else { color });
-                self.pixels_written += 1;
+            }
+            self.pixels_written += (x1 - x0) as u64 * (y1 - y0) as u64;
+            return;
+        }
+
+        // Rounded rectangle: only corner bands need circle tests; interior spans use bulk fill.
+        let r2 = rad * rad;
+        let inner_y0 = rect.y + rad;
+        let inner_y1 = (rect_bottom - rad).max(inner_y0);
+        let inner_x0 = rect.x + rad;
+        let inner_x1 = (rect_right - rad).max(inner_x0);
+        let (mut bdr_ix0, mut bdr_ix1) = (x0, x1);
+        if border.is_some() {
+            while bdr_ix0 < x1 && (bdr_ix0 as f32 - rect.x) < 1.0 {
+                bdr_ix0 += 1;
+            }
+            while bdr_ix1 > bdr_ix0 && (rect_right - (bdr_ix1 as f32)) < 1.0 {
+                bdr_ix1 -= 1;
             }
         }
+        let mut mid_x0 = x0;
+        while mid_x0 < x1 {
+            let px = mid_x0 as f32 + 0.5;
+            if px >= inner_x0 || (px - inner_x0) * (px - inner_x0) <= r2 {
+                break;
+            }
+            mid_x0 += 1;
+        }
+        let mut mid_x1 = x1;
+        while mid_x1 > mid_x0 {
+            let px = (mid_x1 - 1) as f32 + 0.5;
+            if px <= inner_x1 || (px - inner_x1) * (px - inner_x1) <= r2 {
+                break;
+            }
+            mid_x1 -= 1;
+        }
+        let mut written = 0u64;
+        for y in y0..y1 {
+            let row = strip_row::<STRIP>(y as usize, first) * stride;
+            let py = y as f32 + 0.5;
+            let ny = py.max(inner_y0).min(inner_y1);
+            let dy = py - ny;
+            let dy2 = dy * dy;
+            let (sx0, sx1) = if dy2 == 0.0 {
+                (mid_x0, mid_x1)
+            } else {
+                if dy2 > r2 {
+                    continue;
+                }
+                let mut lx = x0;
+                while lx < x1 {
+                    let px = lx as f32 + 0.5;
+                    if px >= inner_x0 {
+                        break;
+                    }
+                    let dx = px - inner_x0;
+                    if dx * dx + dy2 <= r2 {
+                        break;
+                    }
+                    lx += 1;
+                }
+                let mut rx = x1;
+                while rx > lx {
+                    let px = (rx - 1) as f32 + 0.5;
+                    if px <= inner_x1 {
+                        break;
+                    }
+                    let dx = px - inner_x1;
+                    if dx * dx + dy2 <= r2 {
+                        break;
+                    }
+                    rx -= 1;
+                }
+                (lx, rx)
+            };
+            if sx0 >= sx1 {
+                continue;
+            }
+            written += (sx1 - sx0) as u64;
+            let (us0, us1) = (sx0 as usize, sx1 as usize);
+            match border {
+                None => Self::fill_span(&mut fb[row + us0..row + us1], color),
+                Some(bc) => {
+                    let ybdr = (y as f32 - rect.y < 1.0) || (rect_bottom - (y as f32 + 1.0) < 1.0);
+                    if ybdr {
+                        Self::fill_span(&mut fb[row + us0..row + us1], bc);
+                    } else {
+                        let mid0 = (bdr_ix0.max(sx0).min(sx1)) as usize;
+                        let mid1 = (bdr_ix1.max(sx0).min(sx1)) as usize;
+                        if us0 < mid0 {
+                            Self::fill_span(&mut fb[row + us0..row + mid0], bc);
+                        }
+                        if mid0 < mid1 {
+                            Self::fill_span(&mut fb[row + mid0..row + mid1], color);
+                        }
+                        if mid1 < us1 {
+                            Self::fill_span(&mut fb[row + mid1..row + us1], bc);
+                        }
+                    }
+                }
+            }
+        }
+        self.pixels_written += written;
     }
 
     /// Repaint only damaged rects: clear each to `clear`, redraw clipped items.
@@ -763,66 +944,593 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         first: u32,
     ) {
         let (lh, rh) = (t.size * 1.25, t.size * 1.25 / 7.0);
-        if sys.is_none() && lh.is_finite() && lh > 0.0 && t.origin.y.is_finite() {
+        let text = inr.resolve(t.text);
+        if text.is_empty() {
+            return;
+        }
+        if let Some(sys) = sys {
+            let (clip_l, clip_t, clip_r, clip_b) = (clip.x, clip.y, clip.right(), clip.bottom());
+            let (fb_w, fb_h) = (self.w as i32, self.h as i32);
+            let stride = self.w as usize;
+            let (mut x, base) = (t.origin.x, t.origin.y + t.size * 0.9);
+            let src_rb = ((t.color.r as u32) << 16) | (t.color.b as u32);
+            let src_g = t.color.g as u32;
+            let color_a = t.color.a;
+            let opaque_color = color_a == 255;
+            let vis = if text.is_ascii() {
+                alloc::borrow::Cow::Borrowed(text)
+            } else {
+                visual_order(text)
+            };
+            sys.for_each_glyph(&vis, t.size, &mut |ch, g| {
+                if let Some(g) = g {
+                    let (gx, gy) = (x + g.left as f32, base - g.top as f32);
+                    x += g.advance;
+                    if g.width == 0
+                        || g.height == 0
+                        || gx >= clip_r
+                        || gy >= clip_b
+                        || gx + ((g.width - 1) as f32) < clip_l
+                        || gy + ((g.height - 1) as f32) < clip_t
+                    {
+                        return;
+                    }
+                    let lo_x = clip_l.max(0.0);
+                    let hi_x = clip_r.min(fb_w as f32);
+                    let lo_y = clip_t.max(0.0);
+                    let hi_y = clip_b.min(fb_h as f32);
+                    let mut c0 = (floorf((lo_x - gx).max(0.0)) as u32).min(g.width);
+                    while c0 < g.width {
+                        let px = gx + c0 as f32;
+                        if px >= clip_l && (px as i32) >= 0 {
+                            break;
+                        }
+                        c0 += 1;
+                    }
+                    let mut c1 = (ceilf((hi_x - gx).max(0.0)) as u32).min(g.width);
+                    while c1 > c0 {
+                        let px = gx + (c1 - 1) as f32;
+                        if px < clip_r && (px as i32) < fb_w {
+                            break;
+                        }
+                        c1 -= 1;
+                    }
+                    if c0 >= c1 {
+                        return;
+                    }
+                    let mut r0 = (floorf((lo_y - gy).max(0.0)) as u32).min(g.height);
+                    while r0 < g.height {
+                        let py = gy + r0 as f32;
+                        if py >= clip_t && (py as i32) >= 0 {
+                            break;
+                        }
+                        r0 += 1;
+                    }
+                    let mut r1 = (ceilf((hi_y - gy).max(0.0)) as u32).min(g.height);
+                    while r1 > r0 {
+                        let py = gy + (r1 - 1) as f32;
+                        if py < clip_b && (py as i32) < fb_h {
+                            break;
+                        }
+                        r1 -= 1;
+                    }
+                    if r0 >= r1 {
+                        return;
+                    }
+                    let gw = g.width as usize;
+                    let ix0 = (gx + c0 as f32) as i32;
+                    let ix_last = (gx + (c1 - 1) as f32) as i32;
+                    let iy0 = (gy + r0 as f32) as i32;
+                    let iy_last = (gy + (r1 - 1) as f32) as i32;
+                    let linear_x = (ix_last - ix0) == (c1 - 1 - c0) as i32;
+                    let linear_y = (iy_last - iy0) == (r1 - 1 - r0) as i32;
+                    let fb = self.fb.as_mut();
+                    let mut written = 0u64;
+                    let argb_full = t.color.to_argb();
+                    if linear_x && linear_y {
+                        let span = (c1 - c0) as usize;
+                        let dx = ix0 as usize;
+                        for row in r0..r1 {
+                            let iy = (iy0 + (row - r0) as i32) as usize;
+                            let dst_row = strip_row::<STRIP>(iy, first) * stride + dx;
+                            let src_row = row as usize * gw + c0 as usize;
+                            let alphas = &g.alpha[src_row..src_row + span];
+                            let dst = &mut fb[dst_row..dst_row + span];
+                            if opaque_color {
+                                for (p, &a) in dst.iter_mut().zip(alphas) {
+                                    if a == 0 {
+                                        continue;
+                                    }
+                                    *p = if a == 255 {
+                                        argb_full
+                                    } else {
+                                        Self::blend_swar(*p, src_rb, src_g, a as u32)
+                                    };
+                                    written += 1;
+                                }
+                            } else {
+                                let ca = u32::from(color_a);
+                                for (p, &a) in dst.iter_mut().zip(alphas) {
+                                    if a == 0 {
+                                        continue;
+                                    }
+                                    let ma = ((u32::from(a) * ca + 127) / 255) as u8;
+                                    if ma != 0 {
+                                        *p = if ma == 255 {
+                                            argb_full
+                                        } else {
+                                            Self::blend_swar(*p, src_rb, src_g, ma as u32)
+                                        };
+                                    }
+                                    written += 1;
+                                }
+                            }
+                        }
+                    } else {
+                        for row in r0..r1 {
+                            let iy = (gy + row as f32) as i32;
+                            if iy < 0 || iy >= fb_h {
+                                continue;
+                            }
+                            let dst_row = strip_row::<STRIP>(iy as usize, first) * stride;
+                            let src_row = row as usize * gw;
+                            for col in c0..c1 {
+                                let a = g.alpha[src_row + col as usize];
+                                if a == 0 {
+                                    continue;
+                                }
+                                let ix = (gx + col as f32) as i32;
+                                if ix < 0 || ix >= fb_w {
+                                    continue;
+                                }
+                                let ma = if opaque_color {
+                                    a
+                                } else {
+                                    ((u16::from(a) * u16::from(color_a) + 127) / 255) as u8
+                                };
+                                let p = &mut fb[dst_row + ix as usize];
+                                *p = Self::blend(*p, Color { a: ma, ..t.color });
+                                written += 1;
+                            }
+                        }
+                    }
+                    self.pixels_written += written;
+                    return;
+                }
+                let adv = char_advance(ch, t.size);
+                if let Some(rows) = glyph_rows(ch) {
+                    for_each_char_cell(rows, x, t.origin.y, adv, rh, |cx, cy, cw, ch| {
+                        self.fill_at::<STRIP>(
+                            Rect::new(cx, cy, cw, ch),
+                            t.color,
+                            0.0,
+                            None,
+                            clip,
+                            first,
+                        );
+                    });
+                } else if ch != ' ' {
+                    let r = Rect::new(x, t.origin.y + rh, adv * 0.8, lh - 2.0 * rh);
+                    self.fill_at::<STRIP>(r, t.color, 0.0, Some(t.color), clip, first);
+                }
+                x += adv;
+            });
+            return;
+        }
+
+        // Built-in 5x7 bitmap font fast path.
+        if t.color.a == 0 {
+            return;
+        }
+        if lh.is_finite() && lh > 0.0 && t.origin.y.is_finite() {
             let bot = bitmap_text_bottom(t.origin.y, lh, rh);
             if t.origin.y >= clip.bottom() || bot <= clip.y {
                 return;
             }
         }
-        let (mut x, base) = (t.origin.x, t.origin.y + t.size * 0.9);
-        for ch in visual_order(inr.resolve(t.text)).chars() {
-            if let Some(g) = sys.and_then(|s| s.glyph(ch, t.size)) {
-                let (gx, gy) = (x + g.left as f32, base - g.top as f32);
-                x += g.advance;
-                if g.width == 0
-                    || g.height == 0
-                    || gx >= clip.right()
-                    || gy >= clip.bottom()
-                    || gx + ((g.width - 1) as f32) < clip.x
-                    || gy + ((g.height - 1) as f32) < clip.y
-                {
-                    continue;
+        let (clip_l, clip_t, clip_r, clip_b) = (clip.x, clip.y, clip.right(), clip.bottom());
+        let (fb_w, fb_h, stride) = (self.w as i32, self.h as i32, self.w as usize);
+        let ch_h = rh * 0.85;
+        let mut row_spans = [(0usize, 0usize); 7];
+        let mut any_row = false;
+        for (row, span) in row_spans.iter_mut().enumerate() {
+            let cy = t.origin.y + row as f32 * rh;
+            let ry0 = cy.max(clip_t);
+            let ry1 = (cy + ch_h).min(clip_b);
+            if ry1 > ry0 {
+                let y0 = ry0.max(0.0) as i32;
+                let y1 = (ceilf(ry0 + (ry1 - ry0)) as i32).min(fb_h);
+                if y0 < y1 {
+                    *span = (y0 as usize, y1 as usize);
+                    any_row = true;
                 }
-                for row in 0..g.height {
-                    for col in 0..g.width {
-                        let a = g.alpha[(row * g.width + col) as usize];
-                        let (px, py) = (gx + col as f32, gy + row as f32);
-                        if a == 0
-                            || px < clip.x
-                            || py < clip.y
-                            || px >= clip.right()
-                            || py >= clip.bottom()
-                        {
-                            continue;
-                        }
-                        let (ix, iy) = (px as i32, py as i32);
-                        if ix < 0 || iy < 0 || ix >= self.w as i32 || iy >= self.h as i32 {
-                            continue;
-                        }
-                        let idx =
-                            strip_row::<STRIP>(iy as usize, first) * self.w as usize + ix as usize;
-                        let a = if t.color.a == 255 {
-                            a
-                        } else {
-                            ((u16::from(a) * u16::from(t.color.a) + 127) / 255) as u8
-                        };
-                        let p = &mut self.fb.as_mut()[idx];
-                        *p = Self::blend(*p, Color { a, ..t.color });
-                        self.pixels_written += 1;
+            }
+        }
+        let opaque = t.color.a == 255;
+        let val = t.color.to_argb();
+        let a = t.color.a as u32;
+        let inv = 255 - a;
+        let sa_rb = (((t.color.r as u32) << 16) | (t.color.b as u32)) * a + 0x0080_0080;
+        let sa_g = (t.color.g as u32) * a + 128;
+
+        if text.is_ascii() {
+            let bytes = text.as_bytes();
+            if !any_row && bytes.iter().all(|&b| (b' '..=b'~').contains(&b)) {
+                return;
+            }
+            #[inline(always)]
+            fn ceil_pos(v: f32) -> i32 {
+                let i = v as i32;
+                i + i32::from(v > i as f32)
+            }
+            let adv = t.size * 0.6;
+            let cw = adv / 5.0;
+            let cw_fill = cw * 0.85;
+            let mut x = t.origin.x;
+            let mut start = 0usize;
+            if x < clip_l && adv > 0.0 {
+                let skip = (floorf((clip_l - x) / adv) as i32 - 1).max(0) as usize;
+                if skip >= bytes.len() {
+                    return;
+                }
+                start = skip;
+                x += skip as f32 * adv;
+            }
+            let mut written = 0u64;
+            let mut fallback_at = None;
+            let fb_wf = fb_w as f32;
+            let unclipped_l = clip_l.max(0.0);
+            let unclipped_r = clip_r.min(fb_wf);
+            let use_mask_batch = opaque && adv > 0.0 && adv <= 14.0 && stride >= 16;
+            {
+                let fb = self.fb.as_mut();
+                let mut pos = start;
+                let mut chunk_bx = [0usize; 128];
+                let mut chunk_cm = [[0u16; 5]; 128];
+                let mut chunk_gi = [0u8; 128];
+                while pos < bytes.len() {
+                    if x >= clip_r {
+                        break;
                     }
+                    if use_mask_batch
+                        && x >= unclipped_l
+                        && x + adv <= unclipped_r
+                        && (x as usize) + 16 <= stride
+                    {
+                        let mut k = 0usize;
+                        while pos < bytes.len() && k < 128 {
+                            if x >= clip_r {
+                                break;
+                            }
+                            let b = bytes[pos];
+                            if b == b' ' {
+                                x += adv;
+                                pos += 1;
+                                continue;
+                            }
+                            if !(b' '..=b'~').contains(&b) {
+                                fallback_at = Some((pos, x));
+                                pos = bytes.len();
+                                break;
+                            }
+                            if x + adv > unclipped_r || (x as usize) + 16 > stride {
+                                break;
+                            }
+                            let bx = x as usize;
+                            let mut cm = [0u16; 5];
+                            let mut cx = x;
+                            for m in &mut cm {
+                                let rx1 = cx + cw_fill;
+                                let x0 = cx as i32;
+                                let x1 = ceil_pos(cx + (rx1 - cx));
+                                if x0 < x1 {
+                                    let sh = (x0 as usize).saturating_sub(bx);
+                                    let len = (x1 - x0) as u32;
+                                    if sh + len as usize <= 16 {
+                                        *m = (((1u32 << len) - 1) << sh) as u16;
+                                    }
+                                }
+                                cx += cw;
+                            }
+                            chunk_bx[k] = bx;
+                            chunk_cm[k] = cm;
+                            chunk_gi[k] = b - b' ';
+                            k += 1;
+                            x += adv;
+                            pos += 1;
+                        }
+                        if k > 0 {
+                            for (row, &(y0, y1)) in row_spans.iter().enumerate() {
+                                if y0 >= y1 {
+                                    continue;
+                                }
+                                let rows_n = (y1 - y0) as u64;
+                                if y1 - y0 == 2 {
+                                    let b0 = strip_row::<STRIP>(y0, first) * stride;
+                                    let b1 = strip_row::<STRIP>(y0 + 1, first) * stride;
+                                    let (s0, s1) = if b0 < b1 {
+                                        let (lo, hi) = fb.split_at_mut(b1);
+                                        (&mut lo[b0..b0 + stride], &mut hi[..stride])
+                                    } else {
+                                        let (lo, hi) = fb.split_at_mut(b0);
+                                        (&mut hi[..stride], &mut lo[b1..b1 + stride])
+                                    };
+                                    for i in 0..k {
+                                        let bits = FONT5X7[chunk_gi[i] as usize][row];
+                                        if bits == 0 {
+                                            continue;
+                                        }
+                                        let cm = chunk_cm[i];
+                                        let mut mask = if bits & 16 != 0 { cm[0] } else { 0 }
+                                            | if bits & 8 != 0 { cm[1] } else { 0 }
+                                            | if bits & 4 != 0 { cm[2] } else { 0 }
+                                            | if bits & 2 != 0 { cm[3] } else { 0 }
+                                            | if bits & 1 != 0 { cm[4] } else { 0 };
+                                        written += mask.count_ones() as u64 * 2;
+                                        let bx = chunk_bx[i];
+                                        let r0 = &mut s0[bx..bx + 16];
+                                        let r1 = &mut s1[bx..bx + 16];
+                                        while mask != 0 {
+                                            let tz = mask.trailing_zeros() as usize;
+                                            r0[tz] = val;
+                                            r1[tz] = val;
+                                            mask &= mask - 1;
+                                        }
+                                    }
+                                } else {
+                                    for i in 0..k {
+                                        let bits = FONT5X7[chunk_gi[i] as usize][row];
+                                        if bits == 0 {
+                                            continue;
+                                        }
+                                        let cm = chunk_cm[i];
+                                        let mask0 = if bits & 16 != 0 { cm[0] } else { 0 }
+                                            | if bits & 8 != 0 { cm[1] } else { 0 }
+                                            | if bits & 4 != 0 { cm[2] } else { 0 }
+                                            | if bits & 2 != 0 { cm[3] } else { 0 }
+                                            | if bits & 1 != 0 { cm[4] } else { 0 };
+                                        written += mask0.count_ones() as u64 * rows_n;
+                                        let bx = chunk_bx[i];
+                                        for y in y0..y1 {
+                                            let base = strip_row::<STRIP>(y, first) * stride + bx;
+                                            let r = &mut fb[base..base + 16];
+                                            let mut mask = mask0;
+                                            while mask != 0 {
+                                                let tz = mask.trailing_zeros() as usize;
+                                                r[tz] = val;
+                                                mask &= mask - 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let b = bytes[pos];
+                    if x + adv <= clip_l || b == b' ' {
+                        x += adv;
+                        pos += 1;
+                        continue;
+                    }
+                    if (b' '..=b'~').contains(&b) {
+                        let rows = &FONT5X7[(b - b' ') as usize];
+                        let mut col_spans = [(0usize, 0usize); 5];
+                        if x >= unclipped_l && x + adv <= unclipped_r {
+                            for (col, span) in col_spans.iter_mut().enumerate() {
+                                let cx = x + col as f32 * cw;
+                                let rx1 = cx + cw_fill;
+                                let x0 = cx as i32;
+                                let x1 = ceil_pos(cx + (rx1 - cx));
+                                if x0 < x1 {
+                                    *span = (x0 as usize, x1 as usize);
+                                }
+                            }
+                        } else {
+                            for (col, span) in col_spans.iter_mut().enumerate() {
+                                let cx = x + col as f32 * cw;
+                                let rx0 = cx.max(clip_l);
+                                let rx1 = (cx + cw_fill).min(clip_r);
+                                if rx1 > rx0 {
+                                    let x0 = rx0.max(0.0) as i32;
+                                    let x1 = (ceilf(rx0 + (rx1 - rx0)) as i32).min(fb_w);
+                                    if x0 < x1 {
+                                        *span = (x0 as usize, x1 as usize);
+                                    }
+                                }
+                            }
+                        }
+                        if opaque {
+                            for row in 0..7 {
+                                let bits = rows[row];
+                                if bits == 0 {
+                                    continue;
+                                }
+                                let (y0, y1) = row_spans[row];
+                                if y0 >= y1 {
+                                    continue;
+                                }
+                                let mut row_px = 0usize;
+                                for y in y0..y1 {
+                                    let base = strip_row::<STRIP>(y, first) * stride;
+                                    let row_fb = &mut fb[base..base + stride];
+                                    if bits & 16 != 0 {
+                                        let (x0, x1) = col_spans[0];
+                                        for p in &mut row_fb[x0..x1] {
+                                            *p = val;
+                                        }
+                                    }
+                                    if bits & 8 != 0 {
+                                        let (x0, x1) = col_spans[1];
+                                        for p in &mut row_fb[x0..x1] {
+                                            *p = val;
+                                        }
+                                    }
+                                    if bits & 4 != 0 {
+                                        let (x0, x1) = col_spans[2];
+                                        for p in &mut row_fb[x0..x1] {
+                                            *p = val;
+                                        }
+                                    }
+                                    if bits & 2 != 0 {
+                                        let (x0, x1) = col_spans[3];
+                                        for p in &mut row_fb[x0..x1] {
+                                            *p = val;
+                                        }
+                                    }
+                                    if bits & 1 != 0 {
+                                        let (x0, x1) = col_spans[4];
+                                        for p in &mut row_fb[x0..x1] {
+                                            *p = val;
+                                        }
+                                    }
+                                }
+                                if bits & 16 != 0 {
+                                    row_px += col_spans[0].1 - col_spans[0].0;
+                                }
+                                if bits & 8 != 0 {
+                                    row_px += col_spans[1].1 - col_spans[1].0;
+                                }
+                                if bits & 4 != 0 {
+                                    row_px += col_spans[2].1 - col_spans[2].0;
+                                }
+                                if bits & 2 != 0 {
+                                    row_px += col_spans[3].1 - col_spans[3].0;
+                                }
+                                if bits & 1 != 0 {
+                                    row_px += col_spans[4].1 - col_spans[4].0;
+                                }
+                                written += (row_px * (y1 - y0)) as u64;
+                            }
+                        } else {
+                            for row in 0..7 {
+                                let bits = rows[row];
+                                if bits == 0 {
+                                    continue;
+                                }
+                                let (y0, y1) = row_spans[row];
+                                if y0 >= y1 {
+                                    continue;
+                                }
+                                for (col, &(x0, x1)) in col_spans.iter().enumerate() {
+                                    if bits & (1u8 << (4 - col)) != 0 && x0 < x1 {
+                                        for y in y0..y1 {
+                                            let base = strip_row::<STRIP>(y, first) * stride;
+                                            for p in &mut fb[base + x0..base + x1] {
+                                                *p = Self::blend_pre(*p, sa_rb, sa_g, inv);
+                                            }
+                                        }
+                                        written += ((x1 - x0) * (y1 - y0)) as u64;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        fallback_at = Some((pos, x));
+                        break;
+                    }
+                    x += adv;
+                    pos += 1;
                 }
+            }
+            self.pixels_written += written;
+            if let Some((idx, fx)) = fallback_at {
+                self.draw_bitmap_tail::<STRIP>(&bytes[idx..], fx, adv, t, rh, lh, clip, first);
+            }
+            return;
+        }
+
+        let mut x = t.origin.x;
+        for ch in visual_order(text).chars() {
+            let adv = char_advance(ch, t.size);
+            if x >= clip_r {
+                break;
+            }
+            if x + adv <= clip_l {
+                x += adv;
                 continue;
             }
-            let adv = char_advance(ch, t.size);
-            if sys.is_none() {
-                if x >= clip.right() {
-                    break;
+            if let Some(rows) = glyph_rows(ch) {
+                if any_row && ch != ' ' {
+                    let cw = adv / 5.0;
+                    let cw_fill = cw * 0.85;
+                    let mut col_spans = [(0usize, 0usize); 5];
+                    for (col, span) in col_spans.iter_mut().enumerate() {
+                        let cx = x + col as f32 * cw;
+                        let rx0 = cx.max(clip_l);
+                        let rx1 = (cx + cw_fill).min(clip_r);
+                        if rx1 > rx0 {
+                            let x0 = rx0.max(0.0) as i32;
+                            let x1 = (ceilf(rx0 + (rx1 - rx0)) as i32).min(fb_w);
+                            if x0 < x1 {
+                                *span = (x0 as usize, x1 as usize);
+                            }
+                        }
+                    }
+                    let fb = self.fb.as_mut();
+                    let mut written = 0u64;
+                    for row in 0..7 {
+                        let bits = rows[row];
+                        if bits == 0 {
+                            continue;
+                        }
+                        let (y0, y1) = row_spans[row];
+                        if y0 >= y1 {
+                            continue;
+                        }
+                        for (col, &(x0, x1)) in col_spans.iter().enumerate() {
+                            if bits & (1u8 << (4 - col)) != 0 && x0 < x1 {
+                                if opaque {
+                                    for y in y0..y1 {
+                                        let base = strip_row::<STRIP>(y, first) * stride;
+                                        for px in x0..x1 {
+                                            fb[base + px] = val;
+                                        }
+                                    }
+                                } else {
+                                    for y in y0..y1 {
+                                        let base = strip_row::<STRIP>(y, first) * stride;
+                                        for px in x0..x1 {
+                                            fb[base + px] =
+                                                Self::blend_pre(fb[base + px], sa_rb, sa_g, inv);
+                                        }
+                                    }
+                                }
+                                written += ((x1 - x0) * (y1 - y0)) as u64;
+                            }
+                        }
+                    }
+                    self.pixels_written += written;
                 }
-                if x + adv <= clip.x {
-                    x += adv;
-                    continue;
-                }
+            } else if ch != ' ' {
+                let r = Rect::new(x, t.origin.y + rh, adv * 0.8, lh - 2.0 * rh);
+                self.fill_at::<STRIP>(r, t.color, 0.0, Some(t.color), clip, first);
             }
+            x += adv;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_bitmap_tail<const STRIP: bool>(
+        &mut self,
+        bytes: &[u8],
+        mut x: f32,
+        adv: f32,
+        t: &TextItem,
+        rh: f32,
+        lh: f32,
+        clip: Rect,
+        first: u32,
+    ) {
+        for &b in bytes {
+            if x >= clip.right() {
+                break;
+            }
+            if x + adv <= clip.x {
+                x += adv;
+                continue;
+            }
+            let ch = b as char;
             if let Some(rows) = glyph_rows(ch) {
                 for_each_char_cell(rows, x, t.origin.y, adv, rh, |cx, cy, cw, ch| {
                     self.fill_at::<STRIP>(
@@ -890,6 +1598,7 @@ static FONT5X7: [[u8; 7]; 95] = unpack_font(concat!(
     "?AA?00FI@@@00?@>1N88L889600AAAC=00AAA:400AEEE:00A:4:A00AAA?100O248O688L8864444444<22722<009F000"
 ).as_bytes());
 
+#[cfg(test)]
 fn rounded_contains(rect: Rect, radius: f32, px: f32, py: f32) -> bool {
     let r = radius.min(rect.w / 2.0).min(rect.h / 2.0);
     if r <= 0.0 {
@@ -933,6 +1642,78 @@ mod tests {
     }
     fn dmg(r: Rect) -> Damage {
         Damage { rects: vec![r] }
+    }
+
+    #[test]
+    fn fast_rounded_fill_matches_reference() {
+        for (rect, rad, bdr) in [
+            (Rect::new(2.25, 3.75, 21.5, 17.5), 5.0, None),
+            (
+                Rect::new(1.5, 1.5, 19.0, 11.0),
+                4.5,
+                Some(Color::rgb(255, 0, 0)),
+            ),
+            (
+                Rect::new(0.0, 0.0, 10.0, 10.0),
+                8.0,
+                Some(Color::rgba(0, 255, 0, 140)),
+            ),
+        ] {
+            let clip = Rect::new(0.0, 0.0, 32.0, 32.0);
+            let col = Color::rgba(40, 120, 220, 200);
+            let mut fast = CpuRenderer::new(32, 32, Color::BLACK);
+            fast.fill_at::<false>(rect, col, rad, bdr, clip, 0);
+            let mut ref_fb = vec![Color::BLACK.to_argb(); 32 * 32];
+            let mut ref_written = 0u64;
+            let r = rect.intersect(clip);
+            let (x0, y0) = (r.x.max(0.0) as i32, r.y.max(0.0) as i32);
+            let (x1, y1) = (
+                (ceilf(r.right()) as i32).min(32),
+                (ceilf(r.bottom()) as i32).min(32),
+            );
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if rad > 0.0 && !rounded_contains(rect, rad, x as f32 + 0.5, y as f32 + 0.5) {
+                        continue;
+                    }
+                    let is_b = bdr.is_some()
+                        && (x as f32 - rect.x < 1.0
+                            || rect.right() - (x as f32 + 1.0) < 1.0
+                            || y as f32 - rect.y < 1.0
+                            || rect.bottom() - (y as f32 + 1.0) < 1.0);
+                    let p = &mut ref_fb[y as usize * 32 + x as usize];
+                    *p = CpuRenderer::<Vec<u32>>::blend(*p, if is_b { bdr.unwrap() } else { col });
+                    ref_written += 1;
+                }
+            }
+            assert_eq!(fast.fb, ref_fb);
+            assert_eq!(fast.pixels_written, ref_written);
+        }
+    }
+
+    #[test]
+    fn swar_blend_matches_exact_division() {
+        for a in [0u8, 1, 2, 64, 127, 128, 172, 253, 254, 255] {
+            for s in [0u8, 1, 37, 127, 128, 200, 254, 255] {
+                for d in [0u8, 1, 53, 127, 128, 211, 254, 255] {
+                    let dst = Color::rgb(d, 255 - d, d / 2).to_argb();
+                    let src = Color::rgba(s, 255 - s, s / 3, a);
+                    let got = CpuRenderer::<Vec<u32>>::blend(dst, src);
+                    let exp = if a == 255 {
+                        src.to_argb()
+                    } else if a == 0 {
+                        dst
+                    } else {
+                        let (aa, inv) = (a as u32, 255 - a as u32);
+                        let ch = |sv: u8, sh: u32| {
+                            (sv as u32 * aa + ((dst >> sh) & 0xff) * inv + 127) / 255
+                        };
+                        0xff00_0000 | (ch(src.r, 16) << 16) | (ch(src.g, 8) << 8) | ch(src.b, 0)
+                    };
+                    assert_eq!(got, exp, "a={a} s={s} d={d}");
+                }
+            }
+        }
     }
 
     #[test]

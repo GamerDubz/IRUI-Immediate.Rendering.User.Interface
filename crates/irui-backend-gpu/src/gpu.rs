@@ -43,16 +43,30 @@ struct InstanceData {
     radius_kind: [f32; 2],
 }
 impl InstanceData {
+    #[inline]
     fn write_bytes(&self, dst: &mut Vec<u8>) {
-        for v in self
-            .rect
-            .into_iter()
-            .chain(self.color)
-            .chain(self.uv_rect)
-            .chain(self.radius_kind)
-        {
-            dst.extend_from_slice(&v.to_le_bytes());
+        let mut buf = [0u8; 56];
+        let mut off = 0usize;
+        for f in [
+            self.rect[0],
+            self.rect[1],
+            self.rect[2],
+            self.rect[3],
+            self.color[0],
+            self.color[1],
+            self.color[2],
+            self.color[3],
+            self.uv_rect[0],
+            self.uv_rect[1],
+            self.uv_rect[2],
+            self.uv_rect[3],
+            self.radius_kind[0],
+            self.radius_kind[1],
+        ] {
+            buf[off..off + 4].copy_from_slice(&f.to_le_bytes());
+            off += 4;
         }
+        dst.extend_from_slice(&buf);
     }
 }
 
@@ -93,20 +107,40 @@ pub struct AtlasGlyph {
     pub advance: f32,
 }
 
-/// sRGB framebuffers expect linear shader outputs; convert when the target
-/// format is `*UnormSrgb` so stored bytes match the CPU renderer's exactly.
-fn c4_lin(c: Color, lin: bool) -> [f32; 4] {
-    let f = |v: u8| {
-        let s = v as f32 / 255.0;
-        if !lin {
-            s
-        } else if s <= 0.04045 {
+static SRGB_LUT: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+    let mut lut = [0.0f32; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let s = i as f32 / 255.0;
+        *slot = if s <= 0.04045 {
             s / 12.92
         } else {
             ((s + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    [f(c.r), f(c.g), f(c.b), c.a as f32 / 255.0]
+        };
+    }
+    lut
+});
+
+/// sRGB framebuffers expect linear shader outputs; convert when the target
+/// format is `*UnormSrgb` so stored bytes match the CPU renderer's exactly.
+#[inline]
+fn c4_lin(c: Color, lin: bool) -> [f32; 4] {
+    const INV255: f32 = 1.0 / 255.0;
+    if !lin {
+        [
+            c.r as f32 * INV255,
+            c.g as f32 * INV255,
+            c.b as f32 * INV255,
+            c.a as f32 * INV255,
+        ]
+    } else {
+        let lut = &*SRGB_LUT;
+        [
+            lut[c.r as usize],
+            lut[c.g as usize],
+            lut[c.b as usize],
+            c.a as f32 * INV255,
+        ]
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -247,7 +281,13 @@ fn build_instances(
                     continue;
                 }
                 let mut x = t.origin.x;
-                for ch in visual_order(inr.resolve(t.text)).chars() {
+                let raw = inr.resolve(t.text);
+                let vis = if raw.is_ascii() {
+                    std::borrow::Cow::Borrowed(raw)
+                } else {
+                    visual_order(raw)
+                };
+                for ch in vis.chars() {
                     if let Some(ag) = lookup(ch, t.size) {
                         let (mut gx, mut gy) = (x + ag.left, t.origin.y + t.size * 0.9 - ag.top);
                         if aligned {

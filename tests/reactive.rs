@@ -277,3 +277,36 @@ fn inputs_viewport_bindings_and_pruning() {
     app.frame(&idle());
     assert!(app.memo_cache().is_empty(), "unused regions are dropped");
 }
+
+view_app!(RemovingRegions, usize, |phase, ui| {
+    ui.label(&format!("phase {}", *phase));
+    if *phase < 2 {
+        ui.memo(1, 0, |ui| ui.label("removed"));
+    }
+    ui.memo(2, 0, |ui| ui.label("kept"));
+});
+
+#[test]
+fn removing_a_cached_region_preserves_pointer_hits_and_remaining_rects() {
+    let mut app = App::<RemovingRegions>::new(0, Size::new(400.0, 300.0));
+    app.frame(&idle());
+    app.model = 1;
+    app.frame(&idle());
+    assert_eq!(app.stats.memo_hits, 2);
+    assert!(app.find_rect("removed").is_some());
+
+    app.model = 2;
+    app.frame(&FrameInput {
+        mouse: Some(Point::new(399.0, 299.0)),
+        ..Default::default()
+    });
+    assert!(app.find_rect("removed").is_none());
+    let kept = app.find_rect("kept").unwrap();
+    let kept_id = app
+        .arena_snapshot()
+        .iter()
+        .find(|node| node.text == "kept")
+        .unwrap()
+        .id;
+    assert!(app.hit_test(center(kept)).contains(&kept_id));
+}
