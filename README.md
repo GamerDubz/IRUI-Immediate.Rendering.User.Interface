@@ -25,10 +25,10 @@ renders through a GPU renderer, a software rasterizer or a terminal.
   [embedded demo](embedded/README.md) runs a touch-and-button thermostat on an
   STM32F411 with a 240x320 ST7789 panel in 66 KB of flash and about 33 KB of
   RAM.
-- **One scene, many targets.** GPU (wgpu), software, terminal and
-  bare-metal backends draw the same batched scene. A web target projects it
-  to the DOM, and a native Win32 host maps it onto real Windows controls
-  (AppKit, GTK and UIKit hosts are experimental).
+- **One scene, multiple renderers.** GPU (`wgpu`), built-in CPU
+  (`CpuRenderer` / `softbuffer`), and bare-metal strip backends draw the same
+  batched scene. (Experimental targets for native OS controls, terminal output,
+  and web arena-patch codecs also live in the workspace.)
 - **Testable without a screen.** Drive clicks and keys headlessly, query
   the accessibility tree and compare rendered pixels in ordinary unit tests.
 - **Drivable by AI agents.** Run any app with `IRUI_AUTOMATION=1` and the
@@ -175,16 +175,15 @@ need. Commonly used features:
 | `softbuffer` | A CPU-rendered window for machines without a usable GPU |
 | `accesskit`, `accesskit-winit` (default) | Accessibility tree conversion and live platform accessibility |
 | `clipboard`, `file-dialog` | OS clipboard and native file dialogs |
-| `win32` | [Native Windows controls](#native-windows-controls) via `irui::run_native` |
-| `tui` | A terminal runner over the same scene |
 | `svg-icons`, `png-output` | Small rasterized SVG icons; PNG screenshots for the CLI |
 | `automation` | A loopback endpoint (`IRUI_AUTOMATION=1`) that tests and AI agents use to drive a running app |
 | `mcp` | The `irui` CLI and its [MCP server](docs/cli.md), which can attach to any app built with `automation` |
 | `persist` | Save app state as JSON in the platform config folder ([app kit](docs/APP_KIT.md)) |
 
-The [manifest](Cargo.toml) documents the remaining backends: alternative
-layout (`taffy-layout`), software rendering (`vello-cpu`, `tiny-skia`),
-and input (`ui-events`).
+Experimental backends and optional plugins documented in [Cargo.toml](Cargo.toml):
+`win32` (native Win32 controls via `irui::run_native`), `tui` (terminal runner),
+`taffy-layout` (alternative flex/grid solver), `ui-events`, `tiny-skia`, and
+`vello-cpu`.
 
 ## Examples and extensions
 
@@ -284,28 +283,26 @@ would be much lower.
 | IRUI: same, whole window repainted on the CPU | 437 |
 | IRUI: woken with nothing changed | 13 |
 | egui: layout, shapes and tessellation, no rasterization | 175 |
-| Iced: diff, layout, draw and whole-window tiny-skia paint | 38,120 |
 
-The rows do different work. Compare IRUI's whole-window repaint with Iced,
-and IRUI's damage-tracked frame with egui. We have not profiled why Iced's
-whole-frame time is this high in the harness.
+Compare IRUI's damage-tracked frame (38 µs) with egui's per-frame layout and
+tessellation (175 µs). Full harnesses and raw numbers for all compared
+frameworks live in [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench).
 
-## Native Windows controls
+## Experimental targets
 
-On Windows, the `win32` feature runs the same app on real Win32 controls
-instead of a GPU-drawn window: `irui::run_native` takes the same arguments
-as `irui::run`. Buttons, checkboxes, text fields, sliders, progress bars and
-labels become native controls, so the app gets the system font and keyboard
-behavior, and screen readers reach it through UI Automation. The window is
-per-monitor DPI aware and sleeps until input or a wakeup.
+Alongside the primary GPU, CPU (`softbuffer`), and bare-metal MCU targets, the
+workspace contains experimental backends whose APIs and platform coverage are
+still evolving:
 
-```sh
-cargo run --features win32 --example win32_native
-```
-
-Custom widgets and drawn-only styling have no native counterpart and are
-not shown; use `irui::run` when the app needs them. The AppKit, GTK and
-UIKit hosts in `irui-backend-os` project the tree but have no event loop yet.
+- **Native Windows controls (`win32`)**: `irui::run_native` maps buttons,
+  checkboxes, text fields, sliders, progress bars, and labels onto real Win32
+  controls with per-monitor DPI awareness and UI Automation
+  (`cargo run --features win32 --example win32_native`). Custom widgets and
+  drawn styling are omitted; AppKit, GTK, and UIKit projectors in
+  `irui-backend-os` do not yet have event loops.
+- **Terminal (`tui`)**, **web arena-patch codec (`irui-backend-web`)**,
+  **HTML subset (`irui-frontends/html`)**, and **alternative CPU devices
+  (`tiny-skia`, `vello-cpu`)** remain experimental prototypes.
 
 ## Platform and text behavior
 

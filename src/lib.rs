@@ -64,12 +64,14 @@ const OPTIONAL_FEATURES: &[(&str, bool)] = &[
     ("accesskit", cfg!(feature = "accesskit")),
     ("accesskit-winit", cfg!(feature = "accesskit-winit")),
     ("rope", cfg!(feature = "rope")),
+    ("grapheme", cfg!(feature = "grapheme")),
     ("ui-events", cfg!(feature = "ui-events")),
     ("vello-cpu", cfg!(feature = "vello-cpu")),
     ("tiny-skia", cfg!(feature = "tiny-skia")),
     ("ui-events-winit", cfg!(feature = "ui-events-winit")),
     ("taffy-layout", cfg!(feature = "taffy-layout")),
     ("softbuffer", cfg!(feature = "softbuffer")),
+    ("tui", cfg!(feature = "tui")),
     ("file-dialog", cfg!(feature = "file-dialog")),
     ("win32", cfg!(feature = "win32")),
     ("persist", cfg!(feature = "persist")),
@@ -102,8 +104,10 @@ pub mod file_dialog;
 pub mod persist;
 #[cfg(feature = "svg-icons")]
 pub mod svg;
+/// Experimental tiny-skia CPU backend (prefer the built-in `CpuRenderer` + `softbuffer`).
 #[cfg(feature = "tiny-skia")]
 pub use irui_backend_cpu::tiny_skia_backend;
+/// Experimental `vello_cpu` software backend (prototype; prefer `CpuRenderer` + `softbuffer`).
 #[cfg(feature = "vello-cpu")]
 pub use irui_backend_cpu::vello_backend;
 #[cfg(feature = "ui-events")]

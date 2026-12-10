@@ -15,5 +15,5 @@ The same three app shapes work for the rest of IRUI's [prior art](../../PROJECT_
 | Elm, Iced, libcosmic, Relm | `Program` (`Model`, `Msg`, `update`, `view`) or `irui::application(..)` |
 | egui, imgui, microui, CPUI | `ImmediateApp` + `Immediate<T>`, widgets answering inline |
 | Xilem | `extend::ViewProgram` (`view(&State, ui)` + `event(&mut State, msg)`) |
-| Slint, Floem, Leptos, SolidJS signals | `Signal<T>`: reading it in a view subscribes, and `set` repaints only what read it. See the [guide](../../GUIDE.md#3-reactive-signals). |
+| Slint, Floem, Leptos, SolidJS signals | `Signal<T>`: reading it in a view subscribes, and `set` repaints only what read it. See the [guide](../../GUIDE.md#4-reactive-signals). |
 | Masonry / egui_kittest / iced_test | `TestHarness`: headless clicks, typing, accessibility queries. See [Testing](../../TESTING.md). |
