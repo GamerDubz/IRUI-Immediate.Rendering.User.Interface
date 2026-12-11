@@ -63,6 +63,36 @@ impl ScrollController {
             self.pending_delta += f64::from(px) / f64::from(self.row_height);
         }
     }
+    /// Height of each row in logical pixels.
+    pub fn row_height(&self) -> f32 {
+        self.row_height
+    }
+    /// Updates the row height in logical pixels (must be finite and positive).
+    pub fn set_row_height(&mut self, row_height: f32) {
+        if row_height.is_finite() && row_height > 0.0 {
+            self.row_height = row_height;
+        }
+    }
+    /// Current scroll position as a `0.0..=1.0` fraction of scrollable range.
+    pub fn scroll_fraction(&self, total: usize, visible: usize) -> f32 {
+        let max_off = total.saturating_sub(visible);
+        if max_off == 0 {
+            0.0
+        } else {
+            (self.offset / max_off as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+    /// Sets the scroll position directly from a `0.0..=1.0` fraction.
+    pub fn set_scroll_fraction(&mut self, frac: f32, total: usize, visible: usize) {
+        let max_off = total.saturating_sub(visible) as f64;
+        self.offset = if frac.is_finite() {
+            f64::from(frac.clamp(0.0, 1.0)) * max_off
+        } else {
+            0.0
+        };
+        self.pending_delta = 0.0;
+        self.pending_row = None;
+    }
     /// Index of the first row on the last view, or zero when empty.
     pub fn first_visible_row(&self) -> usize {
         self.offset as usize
@@ -504,9 +534,9 @@ pub struct Ui<'a, M> {
     pub(crate) capture: &'a mut Option<NodeId>,
     bindings: &'a mut Vec<(NodeId, BoundValue)>,
     motions: &'a mut Vec<(u64, Spring)>,
-    focus: &'a mut Option<NodeId>,
+    pub(crate) focus: &'a mut Option<NodeId>,
     prev_focus: Option<NodeId>,
-    focus_target: Option<NodeId>,
+    pub(crate) focus_target: Option<NodeId>,
     focusables: &'a mut Vec<NodeId>,
     focused_button: Option<usize>,
     memo: &'a mut MemoCache,
@@ -832,7 +862,7 @@ impl<'a, M> Ui<'a, M> {
         self.input.click_edge && self.hovered_rect(r)
     }
     #[inline]
-    fn activated(&self, id: NodeId) -> bool {
+    pub(crate) fn activated(&self, id: NodeId) -> bool {
         !self.blocked_by_modal()
             && (self.input.access_click == Some(id)
                 || (self.input.click_edge
@@ -1266,7 +1296,7 @@ impl<'a, M> Ui<'a, M> {
     /// Register a widget in the Tab focus ring without stealing initial focus
     /// on launch (used by buttons, toggles, and headers so opening an app does
     /// not show an unsolicited focus ring before the user presses Tab).
-    fn focus_register_passive(&mut self, id: NodeId) -> bool {
+    pub(crate) fn focus_register_passive(&mut self, id: NodeId) -> bool {
         self.ext.passive_focusables.push(id);
         if self.blocked_by_modal() {
             self.focusables.push(id);

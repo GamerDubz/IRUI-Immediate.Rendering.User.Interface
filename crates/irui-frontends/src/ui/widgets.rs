@@ -58,6 +58,8 @@ pub(crate) struct WidgetState {
     pub(crate) scroll_areas: FastMap<NodeId, ScrollAreaState>,
     /// Auto-persisted panel widths and split ratios keyed by widget id.
     pub(crate) panel_sizes: FastMap<NodeId, f32>,
+    /// Auto-persisted table states keyed by table id.
+    pub(crate) table_states: FastMap<NodeId, crate::table::TableState>,
     /// Floating subtrees built this frame: arena index and requested origin.
     pub(crate) floating: Vec<(usize, Point)>,
     /// Where last frame's floating subtrees ended up; clicks inside them
@@ -172,7 +174,7 @@ impl<M> Ui<'_, M> {
         self.ext.theme = theme;
     }
 
-    pub(super) fn blocked_by_modal(&self) -> bool {
+    pub(crate) fn blocked_by_modal(&self) -> bool {
         self.ext.previous_modal.is_some_and(|modal| {
             !self
                 .stack
@@ -202,7 +204,7 @@ impl<M> Ui<'_, M> {
             .is_none_or(|clip| clip.contains(point))
     }
 
-    pub(super) fn hovered_rect(&self, r: Rect) -> bool {
+    pub(crate) fn hovered_rect(&self, r: Rect) -> bool {
         self.input
             .mouse
             .is_some_and(|m| r.contains(m) && self.inside_clip(m) && !self.occluded(m))

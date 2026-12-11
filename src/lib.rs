@@ -122,7 +122,7 @@ pub mod prelude;
 pub use irui_core::{anim, core, executor, fuzzy, geom, history, i18n, text_doc, text_edit, theme};
 #[cfg(feature = "automation")]
 pub use irui_frontends::automation;
-pub use irui_frontends::{effect, extend, kit, panels, snapshot, ui, widget};
+pub use irui_frontends::{effect, extend, kit, panels, snapshot, table, ui, widget};
 
 pub mod application;
 pub use application::{app, application, immediate, Application, ImmediateApplication};
@@ -209,6 +209,7 @@ pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, Vi
 #[cfg(feature = "ui-events")]
 pub use irui_frontends::input::UiEventsInput;
 pub use irui_frontends::panels::{CentralPanel, SidePanel, SplitPane, TopBottomPanel};
+pub use irui_frontends::table::{Column, RowUi, SortOrder, Table, TableResponse, TableState};
 pub use irui_frontends::ui::{
     AccessValue, App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program,
     ScrollAreaState, ScrollController, Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES,
