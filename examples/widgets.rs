@@ -29,7 +29,7 @@ const STATUS: &[(&str, &str, &str)] = &[
     ("Modal dialog", "New", "Blocks behind"),
     ("Drag and drop", "New", "Ghost + targets"),
     ("Tree view", "New", "kit::tree_view"),
-    ("Table sorting", "Planned", ""),
+    ("Table sorting", "New", "Virtualized rows"),
     ("Date picker", "Planned", ""),
     ("Color picker", "Planned", ""),
     ("Toasts", "New", "kit::Toasts"),

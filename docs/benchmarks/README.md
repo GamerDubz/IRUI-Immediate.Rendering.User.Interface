@@ -1,0 +1,254 @@
+# IRUI benchmark results
+
+[Download the workbook](irui-0.2.0-benchmarks.xlsx). The cross-framework fixture sources are in [IRUI-compare-bench](https://github.com/QromaDigital/IRUI-compare-bench).
+
+## Running the expanded suite
+
+```sh
+python scripts/benchmark.py 5 all
+python scripts/benchmark.py 1 bench_workloads --profile bitmap --long-churn
+```
+
+The harness builds stripped release examples once per feature profile and
+rotates the launch order across trials. The default matrix covers bitmap
+text, shaped text with rope and grapheme editing, and that same shaped profile
+with Taffy layout. Use `--profile default` to measure the default desktop
+feature set. The document fixture uses `Lines` when `rope` is disabled, so
+its bitmap-to-shaped comparison also changes document storage. Raw timing
+records, p50/p95/p99/max, peak process RSS, executable sizes and toolchain
+metadata go into `target/perf-runs/`. RSS and size apply to the whole process
+and executable respectively. The first-paint case begins inside `main` and
+includes application and font setup.
+
+The added workloads cover a clipped dashboard with a wrapped multilingual
+paragraph, pointer movement across buttons, wheel input over the clipped
+content, viewport resizing, 120 spring targets, a 100,000-line editor and
+10,000 frames of unique text churn. Taffy comparisons measure the whole
+application frame with each solver and the same shaped-text configuration.
+
+```sh
+cargo run --locked --release --example bench_workloads --features window,shaped-text -- --gpu
+cargo run --locked --release --example bench_native --features window,shaped-text -- --large
+cargo run --locked --release --example bench_native --features softbuffer,shaped-text -- --cpu --large
+```
+
+The offscreen wgpu cases report application-frame and device-draw timings
+when the adapter exposes timestamps. Native runs measure the interval between
+successive views in the event loop, including timer scheduling and the previous
+frame's submit and present calls. They use a 1 ms tick source. The Xvfb PR job
+rotates base and candidate over both redraw workloads on a software X11
+display. Physical display latency and cross-framework GPU comparisons require
+separate runs with the same hardware and renderer configuration.
+
+## Windows 60-row framework comparison
+
+The 900 × 700 fixture builds 60 rows and changes one label each frame. The
+Windows 11 run used a Ryzen 5 2600 and Rust 1.99.0 with the Windows GNU target,
+release profile and thin LTO. Each process reports the median of five
+500-frame batches. The table reports the median and range across five
+processes. [Raw trials](windows-frameworks.csv)
+
+| Framework and timed scope | Median | Range |
+| --- | ---: | ---: |
+| IRUI 0.2.0 candidate, view through CPU paint of damaged pixels | 44.6 µs | 43.5–51.9 µs |
+| IRUI 0.2.0 candidate, forced full-window CPU repaint | 177.9 µs | 175.5–196.1 µs |
+| IRUI 0.2.0 candidate, unchanged wakeup | 28.3 µs | 27.1–30.1 µs |
+| egui 0.38.0, layout, shapes and tessellation | 392.7 µs | 381.6–405.9 µs |
+| Iced 0.14, widget tree construction | 37.1 µs | 36.3–40.1 µs |
+| Iced 0.14 with tiny-skia 0.14.1, forced full-window CPU repaint | 2,522.2 µs | 2,504.7–2,787.5 µs |
+
+In this fixture, Iced's forced repaint took 14.18× as long as IRUI's forced
+repaint. We checked that IRUI's repaint covered the whole viewport and that
+100 Iced frames from the reused renderer matched fresh renders byte for byte.
+The Iced driver uses its shaped text stack and rebuilds the view while retaining
+its widget tree. IRUI uses its built-in bitmap font. The forced-repaint result
+describes this headless fixture and these text paths.
+
+The egui stage took 8.80× as long as the IRUI small-damage frame. IRUI includes
+partial CPU rasterization and egui stops at triangle meshes. Window
+presentation and GPU drawing are outside the timed scope.
+
+The rerun uses the IRUI, egui and Iced stages from
+[comparison PR #1 at `5cade75`](https://github.com/QromaDigital/IRUI-compare-bench/pull/1)
+with the [draw-list patch](iced-draw-list-reset.patch). The IRUI dependency
+points at the 0.2.0 candidate (`de68615`) with its default features disabled.
+The IRUI `Program::update` returns `Task::none()` for the 0.2 API, and the
+Iced forced paint uses the same 50 warm-up frames and five 500-frame batches
+as the other stages.
+
+## IRUI 0.2 Windows headless
+
+Measured on 2026-12-11 with the 0.2.0 candidate based on `de68615`, Windows 11
+(build 26200), a Ryzen 5 2600 and Rust 1.99.0 (`x86_64-pc-windows-gnullvm`).
+Release profile, fat LTO, `--no-default-features`, the built-in bitmap font
+and the CPU framebuffer. Each executable ran in five separate processes,
+with the launch order rotated by one position on each trial. Values are the
+median of the reported per-process statistic. The [raw trials](windows-headless.csv)
+and workbook include min–max ranges.
+
+| Workload | Per-run statistic | Result |
+| --- | --- | ---: |
+| 60 rows, rebuild an unchanged tree | Mean | 27.3 µs |
+| 60 rows, change one label | Mean | 45.1 µs |
+| 60 rows, change every row | Mean | 194.6 µs |
+| 10,003 nodes, unvirtualized, unchanged | Mean | 1,111.5 µs |
+| 10,003 nodes, unvirtualized, one change | Mean | 1,651.1 µs |
+
+The unchanged 60-row fixture skipped all 2,020 attempts, including 20 warm-up
+frames. The timing includes the app's view rebuild and hash. A sleeping
+window avoids making those frame calls in the first place.
+
+### Virtual table scale
+
+The two-column fixture uses prebuilt labels and a 640 × 420 viewport. Each
+sample jumps to a different row and times the frame through CPU paint. Each
+process warms up for 48 frames and measures 480. Every measured frame asserts
+that the target row is rendered and the number of built rows stays bounded.
+The harness times viewport rendering. Sorting and filtering costs depend
+on the app's data model.
+
+| Logical rows | Median p50 | Median p95 | Peak rows built |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 188.3 µs | 267.3 µs | 13 |
+| 10,000 | 188.7 µs | 279.1 µs | 13 |
+| 100,000 | 189.2 µs | 273.8 µs | 13 |
+
+### Reactive rows
+
+Same 2,000-row view and 600 × 1,000 framebuffer, with and without
+`Ui::reactive`. Each process measures 200 unchanged frames, 200 single-row
+changes and 20 all-row changes, after five warm-ups for each case.
+
+| Workload | Plain p50 | Reactive p50 |
+| --- | ---: | ---: |
+| Unchanged | 1,055.3 µs | 76.8 µs |
+| One row changes | 1,337.4 µs | 172.1 µs |
+| Every row changes | 3,322.8 µs | 4,019.4 µs |
+
+Reactive rows saved work when a small share of the view changed. Updating
+the entire dataset took about 21% longer with reactive tracking enabled.
+
+Reproduce the four benchmarks by building once and running each compiled
+example in turn. Keep hardware and build settings fixed across trials.
+
+```sh
+cargo build --locked --release --no-default-features --example bench --example bench_large --example bench_reactive --example bench_table
+```
+
+## Linux Xvfb idle and pointer input
+
+On 2026-12-09 the same 60-row app ran in a 900 × 700 Xvfb window on a
+four-core cloud Xeon with Rust 1.97. The median of three trials is shown
+as a percentage of one CPU core.
+
+| Workload | IRUI | egui (eframe) | Iced |
+| --- | ---: | ---: | ---: |
+| Untouched for 10 seconds | 0.00% | 0.00% | 0.00% |
+| Pointer over empty space at 60 Hz | 0.5% | 151% | 0.7% |
+
+The egui run used Mesa software OpenGL because the host had no GPU. Its
+CPU result includes software rasterization and is specific to this setup.
+
+A separate headless run of the fixture measured 38 µs for an IRUI frame
+with local damage, 437 µs for a forced full CPU repaint, and 13 µs for an
+unchanged wakeup. egui measured 175 µs through tessellation. Those rows
+time different stages of the rendering pipelines.
+
+The [original window setup and measurements](https://github.com/QromaDigital/IRUI-compare-bench/pull/1)
+use a separate runner from the corrected Iced headless benchmark.
+
+## Linux native presentation: damage-only surface copy
+
+Six rotated trials each of stock IRUI (`4cfce66`), the damage-only
+copy candidate, and standalone Iced. Same 900×700, 60-row changing-tick
+window, 300 warm-up and 600 measured frames per run. Standalone Rust
+1.100.1 release binaries, same software X11 virtual display over
+loopback, app pinned to one logical CPU. Values are the medians of the
+per-run statistics, with min–max in parentheses. This is runtime frame
+cadence, not monitor latency.
+
+| App | p50 interval, ms | p95 interval, ms | Peak app RSS, MiB |
+|---|---:|---:|---:|
+| IRUI stock | 1.731 (1.707–1.761) | 2.117 (2.075–2.436) | 10.53 (10.39–10.56) |
+| IRUI damage-only copy | 1.413 (1.233–1.444) | 1.849 (1.805–2.055) | 10.62 (10.60–10.72) |
+| Iced 0.14 tiny-skia | 1.536 (1.495–1.593) | 2.015 (1.939–2.128) | 11.04 (10.99–11.10) |
+
+The candidate was faster than both baselines on p50 in all six rotations.
+Median present-call elapsed time fell from 1.428 ms (1.395–1.449) to
+1.099 ms (0.918–1.140); median render time stayed at 0.267 ms
+(stock 0.266–0.272, candidate 0.265–0.270). An untimed X11 capture of the same final
+frame matched byte for byte; all measured IRUI redraws presented.
+Only age-one buffers reuse undamaged pixels. Unknown/older buffers still
+receive a full copy, and resizing or failed submission forces full
+presentation. Failed presentations schedule a delayed retry even when the window is idle.
+This is a small-damage software-window benchmark, not
+an all-workload, all-platform, or physical-GPU claim.
+
+### Large redraws, same native runtime
+
+The same window now alternated the background of the dashboard every
+frame. Consecutive captures differed across 91.3% of window pixels.
+Six paired runs alternated launch order, with the same display, build
+settings and frame counts as above. This is IRUI versus IRUI;
+the Iced numbers above are for the small-update workload only.
+
+| App | p50 interval, ms | p95 interval, ms | Peak app RSS, MiB |
+|---|---:|---:|---:|
+| IRUI stock | 2.174 (2.166–2.205) | 2.590 (2.557–2.975) | 10.69 (10.55–10.77) |
+| IRUI damage-only copy | 2.172 (2.151–2.183) | 2.664 (2.591–3.243) | 10.62 (10.57–10.67) |
+
+Each of the two alternating frames matched stock pixel for pixel in
+separate X11 captures. Both builds presented all 900 frames in every run.
+
+## Linux comparison: headless 60-row workload
+
+Three pinned release process runs of `compare-bench` on the same type of
+cloud host, 900×700. Each value is the range of process medians.
+The benchmark checks that Slint really paints nonempty damage on every tick.
+
+| Framework and timed scope | µs/frame |
+|---|---:|
+| IRUI: view, layout, damage and CPU paint | 98.4–103.0 |
+| IRUI: unchanged view, skipping layout and paint | 46.0–54.4 |
+| egui 0.38: layout, shapes and tessellation; no GPU draw | 234.7–262.3 |
+| Slint 1.19: software paint to a buffer; no presentation | 202.4–205.1 |
+| Iced 0.14: view construction only; no layout or paint | 15.9–16.8 |
+
+IRUI was faster than these egui and Slint timings for this workload.
+The paths time different stages. Earlier hand-driven Iced repaint timings
+were invalidated because the benchmark accumulated drawing commands between
+frames. The separate real-window measurements above still apply.
+
+## Earlier Windows headless comparison
+
+The older comparison keeps Iced 0.14's Cosmic Text 0.15 API through a local
+source patch using HarfRust 0.12 and fontdb 0.24. Slint's image dependencies
+use the patched Image source shared with the GPUI benchmark and the upstream
+GIF revision that uses Weezl 0.2. The lockfile selects typed-index-collections
+3.2.3, the latest compatible release before its optional Bincode dependency.
+The figures below were recorded before these dependency changes.
+
+Program: tick label + 60 rows of (label, button, label, spacer), 900×700,
+tick changes every frame. Median of 5 runs × 500 frames, repeated 4×.
+What each timing includes differs — read the middle column:
+
+| Framework | Includes | µs/frame (range) |
+|---|---|---|
+| **IRUI** | view + hash + layout + diff + scene + CPU paint | 269–329 |
+| **IRUI (idle)** | view + hash (layout/paint skipped) | 26–39 |
+| egui 0.38 | layout + shapes + tessellation (excl. GPU upload/draw) | 271–359 |
+| Iced 0.14 | view-tree construction only (lower bound; layout/paint excl.) | 38–48 |
+| Slint 1.19 | software-renderer whole frame (MinimalSoftwareWindow @900×700, excl. present; tick property changes every frame) | 215–416 (latest clean runs ~224) |
+
+## Iced draw-list correction
+
+The [benchmark patch](iced-draw-list-reset.patch) applies to
+[comparison PR #1](https://github.com/QromaDigital/IRUI-compare-bench/pull/1)
+at `5cade75`. It clears Iced's draw commands before recording the current
+frame while retaining the widget tree. The regression compares 100 reused
+frames with fresh renders byte for byte. The harness compares the corrected
+Iced full repaint with IRUI's forced full-window repaint.
+
+```sh
+cargo test --locked --release iced_reused_renderer_matches_fresh_frames
+```
