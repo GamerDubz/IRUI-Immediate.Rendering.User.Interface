@@ -47,7 +47,15 @@ fn prepare_cpu_present(
         }
     }
     let copy = |dst: &mut [u32], src: &[u32]| {
-        for (o, p) in dst.iter_mut().zip(src) {
+        let n = dst.len().min(src.len());
+        let (dc, dr) = dst[..n].as_chunks_mut::<8>();
+        let (sc, sr) = src[..n].as_chunks::<8>();
+        for (o, p) in dc.iter_mut().zip(sc) {
+            for k in 0..8 {
+                o[k] = p[k] & 0x00ff_ffff;
+            }
+        }
+        for (o, p) in dr.iter_mut().zip(sr) {
             *o = p & 0x00ff_ffff;
         }
     };
