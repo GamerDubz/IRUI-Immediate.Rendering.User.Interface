@@ -43,8 +43,8 @@ impl DynamicAtlas {
         }
     }
 
-    fn place_ref(&mut self, key: u64, g: Option<GlyphRef<'_>>) -> Option<AtlasGlyph> {
-        let slot = match self.shaped_entries.get(&key) {
+    fn place_ref(&mut self, key: u64, g: Option<GlyphRef<'_>>) -> Slot {
+        match self.shaped_entries.get(&key) {
             Some(&s) => s,
             None if self.entries.len() + self.shaped_entries.len() >= MAX_ENTRIES => Slot::Full,
             None => {
@@ -70,14 +70,6 @@ impl DynamicAtlas {
                 };
                 self.shaped_entries.insert(key, s);
                 s
-            }
-        };
-        match slot {
-            Slot::Placed(ag) => Some(ag),
-            Slot::Missing => None,
-            Slot::Full => {
-                self.pressure = true;
-                None
             }
         }
     }
@@ -162,38 +154,56 @@ impl DynamicAtlas {
                             emit_char_text(insts, t, raw, lin, ATLAS_SIZE, true, |_, _| None);
                             return;
                         }
-                        sys.for_each_shaped_glyph(
-                            raw,
-                            t.size,
-                            &mut |pen_x, base_dy, key, g, ch| {
-                                if let Some(ag) = self.place_ref(key, g) {
+                        let emit = |insts: &mut Vec<InstanceData>,
+                                    pen_x: f32,
+                                    base_dy: f32,
+                                    slot,
+                                    ch,
+                                    pressure: &mut bool| {
+                            if let Slot::Placed(ag) = slot {
+                                if ag.w > 0.0 && ag.h > 0.0 {
                                     let gx = (t.origin.x + pen_x + ag.left).floor();
                                     let gy = (t.origin.y + base_dy + t.size * 0.9 - ag.top).floor();
-                                    if ag.w > 0.0 && ag.h > 0.0 {
-                                        push_quad_rgba(
-                                            insts,
-                                            Rect::new(gx, gy, ag.w, ag.h),
-                                            [ag.u0, ag.v0],
-                                            [ag.u1 - ag.u0, ag.v1 - ag.v0],
-                                            text_rgba,
-                                            0.0,
-                                            1.0,
-                                        );
-                                    }
-                                } else {
-                                    emit_bitmap_fallback(
+                                    push_quad_rgba(
                                         insts,
-                                        ch,
-                                        t.origin.x + pen_x,
-                                        t.origin.y + base_dy,
-                                        t.size,
-                                        lh,
+                                        Rect::new(gx, gy, ag.w, ag.h),
+                                        [ag.u0, ag.v0],
+                                        [ag.u1 - ag.u0, ag.v1 - ag.v0],
                                         text_rgba,
-                                        ATLAS_SIZE,
+                                        0.0,
+                                        1.0,
                                     );
                                 }
-                            },
-                        );
+                            } else {
+                                *pressure |= matches!(slot, Slot::Full);
+                                emit_bitmap_fallback(
+                                    insts,
+                                    ch,
+                                    t.origin.x + pen_x,
+                                    t.origin.y + base_dy,
+                                    t.size,
+                                    lh,
+                                    text_rgba,
+                                    ATLAS_SIZE,
+                                );
+                            }
+                        };
+                        let start = insts.len();
+                        let all_cached =
+                            sys.for_each_shaped_glyph_keys(raw, t.size, &mut |x, y, key, ch| {
+                                let Some(&slot) = self.shaped_entries.get(&key) else {
+                                    return false;
+                                };
+                                emit(insts, x, y, slot, ch, &mut self.pressure);
+                                true
+                            });
+                        if !all_cached {
+                            insts.truncate(start);
+                            sys.for_each_shaped_glyph(raw, t.size, &mut |x, y, key, glyph, ch| {
+                                let slot = self.place_ref(key, glyph);
+                                emit(insts, x, y, slot, ch, &mut self.pressure);
+                            });
+                        }
                     },
                 );
             } else {

@@ -47,6 +47,14 @@ pub struct CosmicTextSystem {
     inner: Mutex<Inner>,
 }
 
+#[inline]
+fn hash_cache_key(key: &CacheKey) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut fh = irui_core::core::FastHasher::default();
+    key.hash(&mut fh);
+    fh.finish()
+}
+
 impl CosmicTextSystem {
     /// Scans system fonts, which can take up to a second. Create once and share.
     pub fn new() -> Self {
@@ -137,6 +145,42 @@ impl CosmicTextSystem {
         }
         (w, font_size * 1.25 * lines.max(1) as f32)
     }
+
+    fn ensure_shaped_run(inner: &mut Inner, text: &str, px: f32) -> (u64, u32) {
+        let px_bits = px.to_bits();
+        let run_key = (fnv1a(0xcbf2_9ce4_8422_2325, text.as_bytes()), px_bits);
+        let hit = inner
+            .run_cache
+            .get(&run_key)
+            .is_some_and(|(cached_text, _)| cached_text == text);
+        if !hit {
+            Self::shape_into_scratch(inner, text, px, Wrap::None, 1_000_000.0);
+            let mut slots = Vec::new();
+            for run in inner.scratch_buf.layout_runs() {
+                for g in run.glyphs {
+                    let phys = g.physical((0.0, 0.0), 1.0);
+                    let key = phys.cache_key;
+                    let key_u64 = hash_cache_key(&key);
+                    let ch = text
+                        .get(g.start..g.end)
+                        .and_then(|s| s.chars().next())
+                        .unwrap_or(' ');
+                    slots.push(ShapedGlyphSlot {
+                        x: phys.x as f32,
+                        y: phys.y as f32,
+                        key,
+                        key_u64,
+                        ch,
+                    });
+                }
+            }
+            if inner.run_cache.len() >= MAX_SHAPED_RUNS {
+                inner.run_cache.clear();
+            }
+            inner.run_cache.insert(run_key, (text.to_owned(), slots));
+        }
+        run_key
+    }
 }
 
 impl Default for CosmicTextSystem {
@@ -165,41 +209,7 @@ impl TextSystem for CosmicTextSystem {
             return;
         }
         let mut inner = self.lock();
-        let px_bits = px.to_bits();
-        let run_key = (fnv1a(0xcbf2_9ce4_8422_2325, text.as_bytes()), px_bits);
-        let hit = inner
-            .run_cache
-            .get(&run_key)
-            .is_some_and(|(cached_text, _)| cached_text == text);
-        if !hit {
-            Self::shape_into_scratch(&mut inner, text, px, Wrap::None, 1_000_000.0);
-            let mut slots = Vec::new();
-            for run in inner.scratch_buf.layout_runs() {
-                for g in run.glyphs {
-                    let phys = g.physical((0.0, 0.0), 1.0);
-                    let key = phys.cache_key;
-                    use std::hash::{Hash, Hasher};
-                    let mut fh = irui_core::core::FastHasher::default();
-                    key.hash(&mut fh);
-                    let key_u64 = fh.finish();
-                    let ch = text
-                        .get(g.start..g.end)
-                        .and_then(|s| s.chars().next())
-                        .unwrap_or(' ');
-                    slots.push(ShapedGlyphSlot {
-                        x: phys.x as f32,
-                        y: phys.y as f32,
-                        key,
-                        key_u64,
-                        ch,
-                    });
-                }
-            }
-            if inner.run_cache.len() >= MAX_SHAPED_RUNS {
-                inner.run_cache.clear();
-            }
-            inner.run_cache.insert(run_key, (text.to_owned(), slots));
-        }
+        let run_key = Self::ensure_shaped_run(&mut inner, text, px);
         let Inner {
             fs,
             cache,
@@ -251,6 +261,25 @@ impl TextSystem for CosmicTextSystem {
                 slot.ch,
             );
         }
+    }
+
+    fn for_each_shaped_glyph_keys(
+        &self,
+        text: &str,
+        px: f32,
+        f: &mut dyn FnMut(f32, f32, u64, char) -> bool,
+    ) -> bool {
+        if text.is_empty() {
+            return true;
+        }
+        let mut inner = self.lock();
+        let run_key = Self::ensure_shaped_run(&mut inner, text, px);
+        for slot in &inner.run_cache[&run_key].1 {
+            if !f(slot.x, slot.y, slot.key_u64, slot.ch) {
+                return false;
+            }
+        }
+        true
     }
 
     fn for_each_glyph(&self, text: &str, px: f32, f: &mut dyn FnMut(char, Option<GlyphRef<'_>>)) {
@@ -515,5 +544,33 @@ mod tests {
                 && cmds.iter().any(|c| matches!(c, OutlineCmd::Close))
                 && cmds.iter().any(|c| matches!(c, OutlineCmd::MoveTo(..)))
         );
+    }
+
+    #[test]
+    fn shaped_glyph_keys_match_rasterized_runs_and_stop_on_a_miss() {
+        let system = CosmicTextSystem::new();
+        for text in ["AVATAR office", "e\u{301} العربية", "one\r\ntwo"] {
+            let mut rasterized = Vec::new();
+            system.for_each_shaped_glyph(text, 14.0, &mut |x, y, key, _, ch| {
+                rasterized.push((x, y, key, ch));
+            });
+            let mut keys = Vec::new();
+            assert!(
+                system.for_each_shaped_glyph_keys(text, 14.0, &mut |x, y, key, ch| {
+                    keys.push((x, y, key, ch));
+                    true
+                })
+            );
+            assert_eq!(keys, rasterized);
+
+            let mut calls = 0;
+            assert!(
+                !system.for_each_shaped_glyph_keys(text, 14.0, &mut |_, _, _, _| {
+                    calls += 1;
+                    false
+                })
+            );
+            assert_eq!(calls, 1);
+        }
     }
 }

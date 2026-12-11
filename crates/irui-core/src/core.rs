@@ -824,6 +824,21 @@ pub trait TextSystem {
             x += g.map_or_else(|| char_advance(ch, px), |m| m.advance);
         });
     }
+    /// Key-only shaped glyph iteration over `text` at `px` without rasterizing:
+    /// calls `f(pen_x, baseline_y_offset, cache_key, fallback_char)`. Returning
+    /// `false` from `f` aborts early and returns `false` so callers (like a GPU
+    /// glyph atlas on cache miss) can fall back to
+    /// [`for_each_shaped_glyph`](Self::for_each_shaped_glyph). Default returns
+    /// `false`.
+    #[doc(hidden)]
+    fn for_each_shaped_glyph_keys(
+        &self,
+        _text: &str,
+        _px: f32,
+        _f: &mut dyn FnMut(f32, f32, u64, char) -> bool,
+    ) -> bool {
+        false
+    }
     /// Vector outline of one glyph at `px` size `(advance, commands)`,
     /// pixel space relative to the glyph origin, y down from the baseline.
     /// `None` = bitmap-only backend (vector-text devices like vello skip
@@ -924,6 +939,7 @@ const MAX_TEXT_CACHE_ENTRIES: usize = 65_536;
 pub struct TextCache {
     map: FastMap<(InternId, u32, u32), Rc<ShapedText>>,
     sizes: FastMap<(InternId, u32, u32), Size>,
+    wrapped: FastMap<(InternId, u32, u32), Vec<InternId>>,
     /// Direct-indexed fast table for the primary font size (unwrapped).
     fast_fs: u32,
     fast_sizes: Vec<Size>,
@@ -939,6 +955,7 @@ impl Default for TextCache {
         Self {
             map: FastMap::default(),
             sizes: FastMap::default(),
+            wrapped: FastMap::default(),
             fast_fs: 14.0f32.to_bits(),
             fast_sizes: Vec::new(),
             fast_len: 0,
@@ -980,8 +997,33 @@ impl TextCache {
     pub fn clear(&mut self) {
         self.map.clear();
         self.sizes.clear();
+        self.wrapped.clear();
         self.fast_sizes.clear();
         self.fast_len = 0;
+    }
+    /// Cached greedy word-wrapping into interned line IDs for scene building.
+    #[doc(hidden)]
+    pub fn wrap_lines_cached(
+        &mut self,
+        inr: &mut Interner,
+        text: InternId,
+        fs: f32,
+        max_w: f32,
+    ) -> &[InternId] {
+        let key = (text, fs.to_bits(), max_w.to_bits());
+        if !self.wrapped.contains_key(&key) {
+            let lines = wrap_lines(inr.resolve(text), max_w, |s| self.measure_any(s, fs));
+            let ids: Vec<InternId> = if lines.len() <= 1 {
+                vec![text]
+            } else {
+                lines.iter().map(|line| inr.get_or_intern(line)).collect()
+            };
+            if self.wrapped.len() >= 4096 {
+                self.wrapped.clear();
+            }
+            self.wrapped.insert(key, ids);
+        }
+        &self.wrapped[&key]
     }
     #[inline]
     fn cached(

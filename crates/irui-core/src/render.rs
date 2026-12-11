@@ -1170,23 +1170,53 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         let src_g = color.g as u32;
         let base_a = color.a as f32;
         let inv_blur = 1.0 / blur;
+        let alpha_at = |dist: f32| {
+            let t = ((blur - dist) * 0.5 * inv_blur).clamp(0.0, 1.0);
+            let falloff = t * t * (3.0 - 2.0 * t);
+            ((falloff * base_a + 0.5) as u32).min(255)
+        };
         let mut written = 0u64;
         for y in y0..y1 {
-            let py = y as f32 + 0.5;
-            let dy = (py - cy).abs() - by;
+            let dy = ((y as f32 + 0.5) - cy).abs() - by;
             let row = strip_row::<STRIP>(y as usize, first) * stride;
-            for x in x0..x1 {
-                let px = x as f32 + 0.5;
-                let dx = (px - cx).abs() - bx;
+            let oy = dy.max(0.0);
+            let oy2 = oy * oy;
+            let dx_at = |x| ((x as f32 + 0.5) - cx).abs() - bx;
+            // Where dx <= min(dy, 0), the SDF and alpha are constant across the span.
+            let threshold = dy.min(0.0);
+            let half_span = bx + threshold;
+            let (mut lo, mut hi) = (x0, x0);
+            if half_span >= 0.0 {
+                lo = (ceilf(cx - half_span - 0.5) as i32).clamp(x0, x1);
+                hi = (floorf(cx + half_span - 0.5) as i32)
+                    .saturating_add(1)
+                    .clamp(lo, x1);
+                while lo < hi && dx_at(lo) > threshold {
+                    lo += 1;
+                }
+                while hi > lo && dx_at(hi - 1) > threshold {
+                    hi -= 1;
+                }
+            }
+            if lo < hi {
+                let a = alpha_at(sqrtf(oy2) + threshold - rad);
+                if a > 0 {
+                    Self::blend_span_pre(
+                        &mut fb[row + lo as usize..row + hi as usize],
+                        src_rb * a + 0x0080_0080,
+                        src_g * a + 128,
+                        255 - a,
+                    );
+                    written += (hi - lo) as u64;
+                }
+            }
+            for x in (x0..lo).chain(hi..x1) {
+                let dx = dx_at(x);
                 let ox = dx.max(0.0);
-                let oy = dy.max(0.0);
-                let dist = sqrtf(ox * ox + oy * oy) + dx.max(dy).min(0.0) - rad;
-                let t = ((blur - dist) * 0.5 * inv_blur).clamp(0.0, 1.0);
-                let falloff = t * t * (3.0 - 2.0 * t);
-                let a = (falloff * base_a + 0.5) as u32;
+                let a = alpha_at(sqrtf(ox * ox + oy2) + dx.max(dy).min(0.0) - rad);
                 if a > 0 {
                     let p = &mut fb[row + x as usize];
-                    *p = Self::blend_swar(*p, src_rb, src_g, a.min(255));
+                    *p = Self::blend_swar(*p, src_rb, src_g, a);
                     written += 1;
                 }
             }
@@ -1293,38 +1323,66 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         let fb = self.fb.as_mut();
         let (sw, sh) = (img.width as f32, img.height as f32);
         let (iw, ih) = (img.width as usize, img.height as usize);
+        let max_sx = (iw - 1) as f32;
+        let max_sy = (ih - 1) as f32;
         let alpha_mul = f32::from(opacity) / 255.0;
         let mut written = 0u64;
-        for y in y0..y1 {
-            let py = y as f32 + 0.5;
-            let sy = (((py - rect.y) / rect.h) * sh).clamp(0.0, (ih - 1) as f32) as usize;
-            let dy = (py - cy).abs() - by;
-            let row = strip_row::<STRIP>(y as usize, first) * stride;
-            let src_row = sy * iw * 4;
-            for x in x0..x1 {
-                let px = x as f32 + 0.5;
-                let cov = if rad > 0.0 {
+        if rad <= 0.0 {
+            let full_opacity = opacity == 255;
+            for y in y0..y1 {
+                let py = y as f32 + 0.5;
+                let sy = (((py - rect.y) / rect.h) * sh).clamp(0.0, max_sy) as usize;
+                let row = strip_row::<STRIP>(y as usize, first) * stride;
+                let src_row = sy * iw * 4;
+                for x in x0..x1 {
+                    let px = x as f32 + 0.5;
+                    let sx = (((px - rect.x) / rect.w) * sw).clamp(0.0, max_sx) as usize;
+                    let off = src_row + sx * 4;
+                    let a_raw = img.rgba[off + 3];
+                    let ca = if full_opacity {
+                        a_raw
+                    } else {
+                        ((a_raw as f32) * alpha_mul + 0.5) as u8
+                    };
+                    if ca != 0 {
+                        let p = &mut fb[row + x as usize];
+                        *p = Self::blend(
+                            *p,
+                            Color::rgba(img.rgba[off], img.rgba[off + 1], img.rgba[off + 2], ca),
+                        );
+                        written += 1;
+                    }
+                }
+            }
+        } else {
+            for y in y0..y1 {
+                let py = y as f32 + 0.5;
+                let sy = (((py - rect.y) / rect.h) * sh).clamp(0.0, max_sy) as usize;
+                let dy = (py - cy).abs() - by;
+                let oy = dy.max(0.0);
+                let oy2 = oy * oy;
+                let row = strip_row::<STRIP>(y as usize, first) * stride;
+                let src_row = sy * iw * 4;
+                for x in x0..x1 {
+                    let px = x as f32 + 0.5;
                     let dx = (px - cx).abs() - bx;
                     let ox = dx.max(0.0);
-                    let oy = dy.max(0.0);
-                    let dist = sqrtf(ox * ox + oy * oy) + dx.max(dy).min(0.0) - rad;
-                    (0.5 - dist).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                if cov <= 0.002 {
-                    continue;
-                }
-                let sx = (((px - rect.x) / rect.w) * sw).clamp(0.0, (iw - 1) as f32) as usize;
-                let off = src_row + sx * 4;
-                let cr = img.rgba[off];
-                let cg = img.rgba[off + 1];
-                let cb = img.rgba[off + 2];
-                let ca = ((img.rgba[off + 3] as f32) * cov * alpha_mul + 0.5) as u8;
-                if ca != 0 {
-                    let p = &mut fb[row + x as usize];
-                    *p = Self::blend(*p, Color::rgba(cr, cg, cb, ca));
-                    written += 1;
+                    let dist = sqrtf(ox * ox + oy2) + dx.max(dy).min(0.0) - rad;
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    if cov <= 0.002 {
+                        continue;
+                    }
+                    let sx = (((px - rect.x) / rect.w) * sw).clamp(0.0, max_sx) as usize;
+                    let off = src_row + sx * 4;
+                    let ca = ((img.rgba[off + 3] as f32) * cov * alpha_mul + 0.5) as u8;
+                    if ca != 0 {
+                        let p = &mut fb[row + x as usize];
+                        *p = Self::blend(
+                            *p,
+                            Color::rgba(img.rgba[off], img.rgba[off + 1], img.rgba[off + 2], ca),
+                        );
+                        written += 1;
+                    }
                 }
             }
         }
@@ -2929,5 +2987,100 @@ mod tests {
         assert_eq!(r.pixel(48, 15), Color::WHITE);
         // Registered image draws its actual green RGBA8 pixels.
         assert_eq!(r.pixel(5, 28), Color::rgb(20, 200, 90));
+    }
+
+    #[test]
+    fn draw_shadow_optimized_matches_reference_sdf() {
+        fn render_ref(
+            (w, h): (u32, u32),
+            clear: Color,
+            rect: Rect,
+            radius: f32,
+            blur: f32,
+            color: Color,
+            clip: Rect,
+        ) -> Vec<u32> {
+            let mut fb = vec![clear.to_argb(); (w * h) as usize];
+            let blur = blur.max(1.0);
+            let bounds = rect.inflate(blur);
+            let r = bounds.intersect(clip);
+            let (x0, y0) = (r.x.max(0.0) as i32, r.y.max(0.0) as i32);
+            let (x1, y1) = (
+                (ceilf(r.right()) as i32).min(w as i32),
+                (ceilf(r.bottom()) as i32).min(h as i32),
+            );
+            let rad = radius.max(0.0).min(rect.w * 0.5).min(rect.h * 0.5);
+            let (hx, hy) = (rect.w * 0.5, rect.h * 0.5);
+            let (cx, cy) = (rect.x + hx, rect.y + hy);
+            let (bx, by) = (hx - rad, hy - rad);
+            let src_rb = ((color.r as u32) << 16) | (color.b as u32);
+            let src_g = color.g as u32;
+            let base_a = color.a as f32;
+            for y in y0..y1 {
+                let dy = ((y as f32 + 0.5) - cy).abs() - by;
+                for x in x0..x1 {
+                    let dx = ((x as f32 + 0.5) - cx).abs() - bx;
+                    let ox = dx.max(0.0);
+                    let oy = dy.max(0.0);
+                    let dist = sqrtf(ox * ox + oy * oy) + dx.max(dy).min(0.0) - rad;
+                    let t = ((blur - dist) * 0.5 * (1.0 / blur)).clamp(0.0, 1.0);
+                    let falloff = t * t * (3.0 - 2.0 * t);
+                    let a = ((falloff * base_a + 0.5) as u32).min(255);
+                    if a > 0 {
+                        let i = (y as u32 * w + x as u32) as usize;
+                        fb[i] = CpuRenderer::<Vec<u32>>::blend_swar(fb[i], src_rb, src_g, a);
+                    }
+                }
+            }
+            fb
+        }
+
+        let cases = [
+            (
+                Rect::new(20.0, 18.0, 84.0, 56.0),
+                10.0,
+                16.0,
+                Color::rgba(12, 18, 30, 140),
+                Rect::new(0.0, 0.0, 140.0, 110.0),
+            ),
+            (
+                Rect::new(15.5, 12.25, 42.0, 30.0),
+                0.0,
+                6.0,
+                Color::rgba(0, 0, 0, 220),
+                Rect::new(10.0, 8.0, 55.0, 45.0),
+            ),
+            (
+                Rect::new(24.0, 24.0, 14.0, 10.0),
+                20.0,
+                2.0,
+                Color::rgba(30, 60, 180, 95),
+                Rect::new(0.0, 0.0, 140.0, 110.0),
+            ),
+            (
+                Rect::new(5.0, 5.0, 110.0, 80.0),
+                12.0,
+                0.25,
+                Color::rgba(255, 10, 40, 255),
+                Rect::new(20.0, 15.0, 90.0, 60.0),
+            ),
+        ];
+        for (rect, radius, blur, color, clip) in cases {
+            let clear = Color::rgb(235, 240, 248);
+            let mut r = CpuRenderer::new(140, 110, clear);
+            let items = [DisplayItem::Shadow {
+                rect,
+                radius,
+                blur,
+                color,
+            }];
+            let d = Damage { rects: vec![clip] };
+            r.render(&items, &Interner::new(), &d);
+            let expected = render_ref((140, 110), clear, rect, radius, blur, color, clip);
+            assert_eq!(
+                r.fb, expected,
+                "shadow mismatch for rect={rect:?} radius={radius} blur={blur}"
+            );
+        }
     }
 }

@@ -5301,10 +5301,11 @@ fn arrange_with_floating_flat(
     let arrange_sub = |d: &mut AppInner, idx, rect, allow_skip| {
         if irui_layout::USES_BUILT_IN_LAYOUT {
             arrange_builtin(d, idx, rect, allow_skip);
-        } else {
-            let mut rects = FastMap::default();
-            let mut order = Vec::new();
-            irui_layout::arrange(
+            return;
+        }
+        // Scrolled subtrees still use the built-in layout for intrinsic content sizing.
+        if d.scroll_offsets.is_empty()
+            && irui_layout::try_arrange_taffy_flat(
                 &d.arena,
                 &d.styles,
                 &d.interner,
@@ -5312,33 +5313,49 @@ fn arrange_with_floating_flat(
                 &mut d.layout_cache,
                 idx,
                 rect,
-                &mut rects,
-                &mut order,
+                &mut d.cur_rects,
+                &mut d.cur_order,
                 Some(&d.customs),
-            );
-            let mut by_id: FastMap<NodeId, usize> =
-                FastMap::with_capacity_and_hasher(d.arena.alive(), BuildFastHasher);
-            for (i, n) in d.arena.as_slice().iter().enumerate() {
-                by_id.insert(n.id, i);
-                if let Some(&r) = rects.get(&n.id) {
-                    d.cur_rects[i] = r;
-                }
+            )
+        {
+            return;
+        }
+        let mut rects = FastMap::default();
+        let mut order = Vec::new();
+        irui_layout::arrange(
+            &d.arena,
+            &d.styles,
+            &d.interner,
+            &mut d.text_cache,
+            &mut d.layout_cache,
+            idx,
+            rect,
+            &mut rects,
+            &mut order,
+            Some(&d.customs),
+        );
+        let mut by_id: FastMap<NodeId, usize> =
+            FastMap::with_capacity_and_hasher(d.arena.alive(), BuildFastHasher);
+        for (i, n) in d.arena.as_slice().iter().enumerate() {
+            by_id.insert(n.id, i);
+            if let Some(&r) = rects.get(&n.id) {
+                d.cur_rects[i] = r;
             }
-            let mut order = order.into_iter();
-            while let Some(id) = order.next() {
-                let Some(&i) = by_id.get(&id) else { continue };
-                if d.scroll_offsets.contains_key(&id) {
-                    // Keep the viewport size from Taffy and lay out its
-                    // scrollable content at its intrinsic width.
-                    let subtree_size = d.arena.get(i).subtree_size;
-                    let viewport = d.cur_rects[i];
-                    arrange_builtin(d, i, viewport, false);
-                    for _ in 1..subtree_size {
-                        order.next();
-                    }
-                } else {
-                    d.cur_order.push(i as u32);
+        }
+        let mut order = order.into_iter();
+        while let Some(id) = order.next() {
+            let Some(&i) = by_id.get(&id) else { continue };
+            if d.scroll_offsets.contains_key(&id) {
+                // Keep the viewport size from Taffy and lay out its
+                // scrollable content at its intrinsic width.
+                let subtree_size = d.arena.get(i).subtree_size;
+                let viewport = d.cur_rects[i];
+                arrange_builtin(d, i, viewport, false);
+                for _ in 1..subtree_size {
+                    order.next();
                 }
+            } else {
+                d.cur_order.push(i as u32);
             }
         }
     };
