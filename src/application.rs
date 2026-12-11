@@ -478,7 +478,13 @@ mod tests {
                 Theme::dark()
             }
         })
-        .subscription(|_| Subscription::every(Duration::from_millis(50), Message::Increment))
+        .subscription(|s| {
+            if s.light {
+                Subscription::every(Duration::from_millis(50), Message::Increment)
+            } else {
+                Subscription::none()
+            }
+        })
         .into_harness();
 
         assert_eq!(h.app.renderer.clear, Theme::dark().background);
