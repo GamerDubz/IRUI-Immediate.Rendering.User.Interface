@@ -19,9 +19,9 @@ jobs:
     timeout-minutes: 25
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      BEFORE_SHA: ${{ github.event.before }}
+      # Keep the baseline stable across follow-up pushes while resolving PR #117.
+      BEFORE_SHA: ${{ github.event.pull_request.number == 117 && 'ba2052c4b594981f5d7b9221808cdebf9dde8e5d' || github.event.before }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      CARGO_TARGET_DIR: ${{ runner.temp }}/irui-native-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,6 +32,7 @@ jobs:
       - name: Build identical native fixtures on the base and candidate
         shell: bash
         run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/irui-native-target"
           bin="$RUNNER_TEMP/irui-native-bin"
           output="$RUNNER_TEMP/irui-native-runs"
           mkdir -p "$bin" "$output"
