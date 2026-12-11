@@ -47,19 +47,41 @@ fn prepare_cpu_present(
         }
     }
     let copy = |dst: &mut [u32], src: &[u32]| {
-        for (o, p) in dst.iter_mut().zip(src) {
+        let n = dst.len().min(src.len());
+        let (dc, dr) = dst[..n].as_chunks_mut::<8>();
+        let (sc, sr) = src[..n].as_chunks::<8>();
+        for (o, p) in dc.iter_mut().zip(sc) {
+            for k in 0..8 {
+                o[k] = p[k] & 0x00ff_ffff;
+            }
+        }
+        for (o, p) in dr.iter_mut().zip(sr) {
             *o = p & 0x00ff_ffff;
         }
     };
+    let total_pixels = u64::from(w) * u64::from(h);
     let area = rects.iter().fold(0u64, |s, r| {
         s.saturating_add(u64::from(r.width.get()) * u64::from(r.height.get()))
     });
-    if age == 1 && !rects.is_empty() && area < u64::from(w) * u64::from(h) / 2 {
+    if !rects.is_empty() && area >= total_pixels / 2 {
+        // Large redraws copy the full buffer; clear damage rects so softbuffer
+        // uses a single full-window `present()` instead of `present_with_damage`.
+        rects.clear();
+        copy(target, source);
+    } else if age == 1 && !rects.is_empty() {
+        let stride = w as usize;
         for r in rects.iter() {
-            for y in r.y..r.y + r.height.get() {
-                let s = y as usize * w as usize + r.x as usize;
-                let e = s + r.width.get() as usize;
+            let rw = r.width.get() as usize;
+            if r.x == 0 && rw == stride {
+                let s = r.y as usize * stride;
+                let e = (r.y + r.height.get()) as usize * stride;
                 copy(&mut target[s..e], &source[s..e]);
+            } else {
+                for y in r.y..r.y + r.height.get() {
+                    let s = y as usize * stride + r.x as usize;
+                    let e = s + rw;
+                    copy(&mut target[s..e], &source[s..e]);
+                }
             }
         }
     } else {
@@ -283,5 +305,19 @@ mod cpu_present_tests {
             );
             assert_eq!((t, rects.is_empty()), ([0x0011_2233; 16], retry));
         }
+
+        // Large redraw (>= 50% area) falls back to full copy and clears damage
+        // rects so softbuffer calls `present()` directly.
+        let mut t = [0xffff_ffff; 16];
+        prepare_cpu_present(
+            &mut t,
+            &[0xff22_3344; 16],
+            (4, 4),
+            1,
+            false,
+            &[Rect::new(0.0, 0.0, 4.0, 3.0)],
+            &mut rects,
+        );
+        assert_eq!((t, rects.is_empty()), ([0x0022_3344; 16], true));
     }
 }
