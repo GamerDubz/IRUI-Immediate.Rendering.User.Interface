@@ -36,10 +36,10 @@ impl Program for Form {
     }
     fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
         ui.column(Style::default().padding_all(12.0).gap(8.0), |ui| {
-            ui.label(&format!("count: {}", m.count));
+            ui.label(format!("count: {}", m.count));
             ui.add(Button::new("Add one").on_press(Msg::Inc));
             ui.text_input(&mut m.name, "Your name", Style::default().width(240.0));
-            ui.label(&format!("hello, {}", m.name));
+            ui.label(format!("hello, {}", m.name));
             ui.checkbox(&mut m.agree, "I agree");
             ui.label(if m.agree { "agreed" } else { "not agreed" });
         });

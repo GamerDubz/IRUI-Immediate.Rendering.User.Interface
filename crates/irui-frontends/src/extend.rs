@@ -216,7 +216,7 @@ mod tests {
     }
     impl ImmediateApp for Counter {
         fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
-            ui.label(&format!("n={}", self.n));
+            ui.label(format!("n={}", self.n));
             if ui.button("+") {
                 self.n += 1;
             }

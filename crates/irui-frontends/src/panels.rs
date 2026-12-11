@@ -309,7 +309,8 @@ impl SidePanel {
         if self.resizable {
             let prev_handle = ui.prev_rect(handle_id);
             let prev_outer = ui.prev_rect(outer_id);
-            if let (Some((m, _)), Some(or)) = (ui.pointer_drag(handle_id, prev_handle), prev_outer) {
+            if let (Some((m, _)), Some(or)) = (ui.pointer_drag(handle_id, prev_handle), prev_outer)
+            {
                 let raw = match self.edge {
                     SideEdge::Left => m.x - or.x,
                     SideEdge::Right => or.right() - m.x,
@@ -714,9 +715,8 @@ mod tests {
                             ui.label("Sidebar");
                         });
                     CentralPanel::default().show(ui, |ui| {
-                        m.split_ratio = SplitPane::horizontal("main-split")
-                            .default_ratio(0.5)
-                            .show(
+                        m.split_ratio =
+                            SplitPane::horizontal("main-split").default_ratio(0.5).show(
                                 ui,
                                 |ui| {
                                     let out = ScrollArea::vertical().show(ui, |ui| {
@@ -773,7 +773,10 @@ mod tests {
         // Drag SplitPane divider toward the right to increase split_ratio.
         let ratio_before = h.app.model.split_ratio;
         let divider_x = insp_after.x - 3.0;
-        h.drag(Point::new(divider_x, 200.0), Point::new(divider_x + 90.0, 200.0));
+        h.drag(
+            Point::new(divider_x, 200.0),
+            Point::new(divider_x + 90.0, 200.0),
+        );
         h.frame(&FrameInput::default());
         assert!(
             h.app.model.split_ratio > ratio_before + 0.05,
@@ -799,12 +802,7 @@ mod tests {
             fn view(ratio: &mut f32, ui: &mut Ui<'_, ()>) {
                 SplitPane::vertical("vsplit")
                     .ratio_range(0.2..=0.8)
-                    .show_with_ratio(
-                        ui,
-                        ratio,
-                        |ui| ui.label("Upper"),
-                        |ui| ui.label("Lower"),
-                    );
+                    .show_with_ratio(ui, ratio, |ui| ui.label("Upper"), |ui| ui.label("Lower"));
             }
         }
 

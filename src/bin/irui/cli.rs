@@ -173,19 +173,27 @@ fn write_rgb_image(path: &Path, w: u32, h: u32, rgb: &[u8]) -> io::Result<()> {
     if rgb.len() != expected {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("expected {expected} RGB bytes for {w}x{h}, got {}", rgb.len()),
+            format!(
+                "expected {expected} RGB bytes for {w}x{h}, got {}",
+                rgb.len()
+            ),
         ));
     }
-    let is_png = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    let extension = path.extension().unwrap_or_default();
+    let is_png = extension.eq_ignore_ascii_case("png");
+    if !is_png && !extension.eq_ignore_ascii_case("ppm") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "screenshot output must end in .png or .ppm",
+        ));
+    }
     if is_png && !cfg!(feature = "png-output") {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "PNG requires the png-output Cargo feature",
         ));
     }
-    let mut file = BufWriter::new(File::create(path)?);
+    let mut file = BufWriter::new(File::create_new(path)?);
     #[cfg(feature = "png-output")]
     if is_png {
         let mut enc = png::Encoder::new(&mut file, w, h);

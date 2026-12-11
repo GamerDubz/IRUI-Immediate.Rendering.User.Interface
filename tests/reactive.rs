@@ -48,7 +48,7 @@ impl Program for RowsApp {
                 ui.reactive(i as u64, |ui| {
                     builds.set(builds.get() + 1);
                     ui.row(Style::default().gap(4.0), |ui| {
-                        ui.label(&format!("row {i} = {}", cell.get()));
+                        ui.label(format!("row {i} = {}", cell.get()));
                         ui.add(Button::new(format!("bump {i}")).on_press(RowMsg::Clicked(i)));
                     });
                 });
@@ -185,11 +185,11 @@ view_app!(NestedApp, Nested, |m, ui| {
     let m = &*m;
     ui.reactive(10, |ui| {
         m.builds[0].set(m.builds[0].get() + 1);
-        ui.label(&format!("outer {}", m.outer.get()));
+        ui.label(format!("outer {}", m.outer.get()));
         for i in 0..2 {
             ui.reactive(i, |ui| {
                 m.builds[i as usize + 1].set(m.builds[i as usize + 1].get() + 1);
-                ui.label(&format!("inner {i} {}", m.inner[i as usize].get()));
+                ui.label(format!("inner {i} {}", m.inner[i as usize].get()));
             });
         }
     });
@@ -241,7 +241,7 @@ view_app!(ToggleApp, Toggle, |m, ui| {
         ui.memo(3, m.inputs, |ui| {
             b.set(b.get() + 1);
             ui.label_signal(bound);
-            ui.label(&format!("size {:?}", ui.viewport().map(|v| v.w)));
+            ui.label(format!("size {:?}", ui.viewport().map(|v| v.w)));
         });
     }
 });
@@ -279,7 +279,7 @@ fn inputs_viewport_bindings_and_pruning() {
 }
 
 view_app!(RemovingRegions, usize, |phase, ui| {
-    ui.label(&format!("phase {}", *phase));
+    ui.label(format!("phase {}", *phase));
     if *phase < 2 {
         ui.memo(1, 0, |ui| ui.label("removed"));
     }

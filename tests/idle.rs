@@ -49,7 +49,7 @@ impl Program for Screen {
     fn view(m: &mut Model, ui: &mut Ui<'_, Msg>) {
         ui.row(Style::default().padding_all(12.0).gap(12.0), |ui| {
             ui.column(Style::default().width(300.0).gap(8.0), |ui| {
-                ui.label(&format!("count: {}", m.count));
+                ui.label(format!("count: {}", m.count));
                 ui.add(Button::new("Add one").on_press(Msg::Inc));
                 ui.text_input(&mut m.name, "Your name", Style::default());
                 ui.checkbox(&mut m.on, "Enabled");

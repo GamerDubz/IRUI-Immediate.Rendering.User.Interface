@@ -153,7 +153,11 @@ fn view(studio: &mut Studio, ui: &mut Ui<'_, NoMsg>) {
                 ui.radio_value(&mut studio.severity, Severity::Warning, "Warning");
                 ui.radio_value(&mut studio.severity, Severity::Critical, "Critical");
                 ui.separator();
-                ui.label(format!("Showing {} / {}", visible.len(), studio.services.len()));
+                ui.label(format!(
+                    "Showing {} / {}",
+                    visible.len(),
+                    studio.services.len()
+                ));
             });
 
         CentralPanel::default().show(ui, |ui| {
@@ -267,7 +271,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(h.click_text("Mark Healthy"));
     h.frame(&FrameInput::default());
     let idle = h.frame(&FrameInput::default());
-    assert!(idle.skipped, "studio must hit zero-idle skip gate when idle");
+    assert!(
+        idle.skipped,
+        "studio must hit zero-idle skip gate when idle"
+    );
     println!(
         "IRUI Studio headless check passed: {} services, status={:?}, idle_skipped={}",
         h.app.model.state().services.len(),

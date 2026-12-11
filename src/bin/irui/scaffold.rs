@@ -116,12 +116,7 @@ fn rewrite_relative_patch_line(line: &str, base: &Path) -> Option<String> {
         return None;
     }
     let abs = toml_path(&base.join(p));
-    Some(format!(
-        "{}{}{}",
-        &line[..val_start],
-        abs,
-        &rest[end..]
-    ))
+    Some(format!("{}{}{}", &line[..val_start], abs, &rest[end..]))
 }
 
 fn cargo_toml(name: &str, template: Template, irui_path: Option<&Path>) -> String {
@@ -520,7 +515,10 @@ pub(super) fn run(args: &[OsString]) -> Result<(), (u8, String)> {
         if is_non_empty {
             return Err((
                 1,
-                format!("destination directory {} already exists and is not empty", dir.display()),
+                format!(
+                    "destination directory {} already exists and is not empty",
+                    dir.display()
+                ),
             ));
         }
     }
@@ -533,12 +531,18 @@ pub(super) fn run(args: &[OsString]) -> Result<(), (u8, String)> {
     let main_path = src_dir.join("main.rs");
     let gitignore_path = dir.join(".gitignore");
 
-    fs::write(&cargo_path, cargo_toml(&name, template, irui_path.as_deref()))
-        .map_err(|e| (1, format!("writing {}: {e}", cargo_path.display())))?;
-    fs::write(&main_path, main_rs(&name, template))
-        .map_err(|e| (1, format!("writing {}: {e}", main_path.display())))?;
-    fs::write(&gitignore_path, "/target\n")
-        .map_err(|e| (1, format!("writing {}: {e}", gitignore_path.display())))?;
+    for (path, contents) in [
+        (
+            &cargo_path,
+            cargo_toml(&name, template, irui_path.as_deref()),
+        ),
+        (&main_path, main_rs(&name, template)),
+        (&gitignore_path, "/target\n".to_owned()),
+    ] {
+        fs::File::create_new(path)
+            .and_then(|mut file| file.write_all(contents.as_bytes()))
+            .map_err(|e| (1, format!("writing {}: {e}", path.display())))?;
+    }
 
     let mut out = io::stdout().lock();
     if as_json {

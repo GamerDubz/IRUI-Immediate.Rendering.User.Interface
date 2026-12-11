@@ -712,98 +712,95 @@ impl Table {
                     .clip(),
                 |ui| {
                     ui.key(body_vp_key);
-                    ui.column(
-                        Style::default().width(0.0).grow(1.0).clip(),
-                        |ui| {
-                            let wheel = ui.scroll_y();
-                            let range = state.scroll.resolve_visible_range(
-                                total_rows,
-                                visible_rows,
-                                wheel,
-                            );
-                            let selected_ref = &mut state.selected;
-                            for row_idx in range {
-                                let row_key = mix_u64(ROW_SALT, row_idx as u64);
-                                ui.key(row_key);
-                                let row_id = ui.node_id_peek(Kind::Container);
-                                let row_prev = ui.prev_rect(row_id);
-                                let hovered = !ui.blocked_by_modal()
-                                    && row_prev.is_some_and(|r| ui.hovered_rect(r));
-                                let clicked = ui.activated(row_id);
-                                let double_clicked = clicked && ui.input().click_count >= 2;
-                                let right_clicked =
-                                    !ui.blocked_by_modal() && ui.input().right_click && hovered;
+                    ui.column(Style::default().width(0.0).grow(1.0).clip(), |ui| {
+                        let wheel = ui.scroll_y();
+                        let range =
+                            state
+                                .scroll
+                                .resolve_visible_range(total_rows, visible_rows, wheel);
+                        let selected_ref = &mut state.selected;
+                        for row_idx in range {
+                            let row_key = mix_u64(ROW_SALT, row_idx as u64);
+                            ui.key(row_key);
+                            let row_id = ui.node_id_peek(Kind::Container);
+                            let row_prev = ui.prev_rect(row_id);
+                            let hovered = !ui.blocked_by_modal()
+                                && row_prev.is_some_and(|r| ui.hovered_rect(r));
+                            let clicked = ui.activated(row_id);
+                            let double_clicked = clicked && ui.input().click_count >= 2;
+                            let right_clicked =
+                                !ui.blocked_by_modal() && ui.input().right_click && hovered;
 
-                                if clicked {
-                                    resp.clicked_row = Some(row_idx);
-                                    if *selected_ref != Some(row_idx) {
-                                        *selected_ref = Some(row_idx);
-                                        resp.selection_changed = true;
-                                    }
-                                }
-                                if double_clicked {
-                                    resp.double_clicked_row = Some(row_idx);
-                                }
-                                if right_clicked {
-                                    resp.right_clicked_row = Some(row_idx);
-                                    if *selected_ref != Some(row_idx) {
-                                        *selected_ref = Some(row_idx);
-                                        resp.selection_changed = true;
-                                    }
-                                    let anchor = ui
-                                        .input()
-                                        .mouse
-                                        .or_else(|| row_prev.map(|r| Point::new(r.x, r.bottom())))
-                                        .unwrap_or(Point::ZERO);
-                                    resp.right_click_anchor =
-                                        Some((anchor.x.to_bits(), anchor.y.to_bits()));
-                                }
-
-                                let is_selected = *selected_ref == Some(row_idx);
-                                let bg = if is_selected {
-                                    t.accent.with_alpha(55)
-                                } else if hovered {
-                                    t.surface_raised
-                                } else if striped && row_idx % 2 == 1 {
-                                    t.background.lerp(t.surface, 0.5)
-                                } else {
-                                    Color::TRANSPARENT
-                                };
-
-                                let focusables_start = ui.focusables.len();
-                                ui.row(
-                                    Style::default()
-                                        .height(row_height)
-                                        .bg(bg)
-                                        .align(Align::Center)
-                                        .clip(),
-                                    |ui| {
-                                        let mut row_ui = RowUi {
-                                            ui,
-                                            columns,
-                                            widths,
-                                            col_idx: 0,
-                                            row_height,
-                                        };
-                                        render_row(row_idx, &mut row_ui);
-                                    },
-                                );
-                                // Only focus the table container if clicking the
-                                // row did not target a focusable child inside a cell.
-                                let child_focused = ui.focus_target.is_some_and(|t| {
-                                    ui.focusables[focusables_start..].contains(&t)
-                                });
-                                if clicked && !child_focused {
-                                    *ui.focus = Some(table_id);
-                                    ui.focus_target = Some(table_id);
+                            if clicked {
+                                resp.clicked_row = Some(row_idx);
+                                if *selected_ref != Some(row_idx) {
+                                    *selected_ref = Some(row_idx);
+                                    resp.selection_changed = true;
                                 }
                             }
-                        },
-                    );
+                            if double_clicked {
+                                resp.double_clicked_row = Some(row_idx);
+                            }
+                            if right_clicked {
+                                resp.right_clicked_row = Some(row_idx);
+                                if *selected_ref != Some(row_idx) {
+                                    *selected_ref = Some(row_idx);
+                                    resp.selection_changed = true;
+                                }
+                                let anchor = ui
+                                    .input()
+                                    .mouse
+                                    .or_else(|| row_prev.map(|r| Point::new(r.x, r.bottom())))
+                                    .unwrap_or(Point::ZERO);
+                                resp.right_click_anchor =
+                                    Some((anchor.x.to_bits(), anchor.y.to_bits()));
+                            }
+
+                            let is_selected = *selected_ref == Some(row_idx);
+                            let bg = if is_selected {
+                                t.accent.with_alpha(55)
+                            } else if hovered {
+                                t.surface_raised
+                            } else if striped && row_idx % 2 == 1 {
+                                t.background.lerp(t.surface, 0.5)
+                            } else {
+                                Color::TRANSPARENT
+                            };
+
+                            let focusables_start = ui.focusables.len();
+                            ui.row(
+                                Style::default()
+                                    .height(row_height)
+                                    .bg(bg)
+                                    .align(Align::Center)
+                                    .clip(),
+                                |ui| {
+                                    let mut row_ui = RowUi {
+                                        ui,
+                                        columns,
+                                        widths,
+                                        col_idx: 0,
+                                        row_height,
+                                    };
+                                    render_row(row_idx, &mut row_ui);
+                                },
+                            );
+                            // Only focus the table container if clicking the
+                            // row did not target a focusable child inside a cell.
+                            let child_focused = ui
+                                .focus_target
+                                .is_some_and(|t| ui.focusables[focusables_start..].contains(&t));
+                            if clicked && !child_focused {
+                                *ui.focus = Some(table_id);
+                                ui.focus_target = Some(table_id);
+                            }
+                        }
+                    });
 
                     if show_vbar {
                         let frac = state.scroll.scroll_fraction(total_rows, visible_rows);
-                        let ratio = (visible_rows as f32 / total_rows.max(1) as f32).clamp(0.0, 1.0);
+                        let ratio =
+                            (visible_rows as f32 / total_rows.max(1) as f32).clamp(0.0, 1.0);
                         let thumb_h =
                             (eff_body_h * ratio).clamp(24.0_f32.min(eff_body_h * 0.5), eff_body_h);
                         let travel = (eff_body_h - thumb_h).max(0.0);

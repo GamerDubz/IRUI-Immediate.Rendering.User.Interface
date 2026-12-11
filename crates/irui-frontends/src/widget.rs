@@ -1125,13 +1125,19 @@ mod tests {
             ..Default::default()
         });
         assert!(!h.app.model.first_focus.0);
-        assert!(h.app.model.first_focus.2, "first input should report lost_focus");
+        assert!(
+            h.app.model.first_focus.2,
+            "first input should report lost_focus"
+        );
         h.frame(&FrameInput {
             key: Some(irui_core::core::KeyAction::BackTab),
             ..Default::default()
         });
         assert!(h.app.model.first_focus.0);
-        assert!(h.app.model.first_focus.1, "first input should report gained_focus");
+        assert!(
+            h.app.model.first_focus.1,
+            "first input should report gained_focus"
+        );
 
         // Hover + tooltip + rect query.
         let btn_rect = h.app.find_rect("Inspect").unwrap();
@@ -1197,14 +1203,12 @@ mod tests {
                         }
                     });
                     m.v_state = out.state;
-                    let hout = ScrollArea::horizontal()
-                        .max_height(48.0)
-                        .show(ui, |ui| {
-                            for i in 0..12 {
-                                ui.spacer(Style::default().size(60.0, 20.0));
-                                ui.label(format!("Col {i}"));
-                            }
-                        });
+                    let hout = ScrollArea::horizontal().max_height(48.0).show(ui, |ui| {
+                        for i in 0..12 {
+                            ui.spacer(Style::default().size(60.0, 20.0));
+                            ui.label(format!("Col {i}"));
+                        }
+                    });
                     m.h_state = hout.state;
                     ui.label("Bottom Bar");
                 });

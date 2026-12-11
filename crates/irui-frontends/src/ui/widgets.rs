@@ -351,8 +351,16 @@ impl<M> Ui<'_, M> {
                 0.0
             };
         } else {
-            state.offset_y = if enable_y { state.offset_y.max(0.0) } else { 0.0 };
-            state.offset_x = if enable_x { state.offset_x.max(0.0) } else { 0.0 };
+            state.offset_y = if enable_y {
+                state.offset_y.max(0.0)
+            } else {
+                0.0
+            };
+            state.offset_x = if enable_x {
+                state.offset_x.max(0.0)
+            } else {
+                0.0
+            };
         }
 
         let content_style = Style::default()

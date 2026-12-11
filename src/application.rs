@@ -18,7 +18,7 @@
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     irui::app(0_i32, |count, ui| {
 //!         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
-//!             ui.label(&format!("count: {count}"));
+//!             ui.label(format!("count: {count}"));
 //!             if ui.button("+") {
 //!                 *count += 1;
 //!             }
@@ -32,6 +32,7 @@
 //! ```
 
 use std::marker::PhantomData;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 
 use crate::core::Size;
 use crate::effect::{Subscription, Task};
@@ -39,10 +40,15 @@ use crate::extend::{ImmediateApp, NoMsg};
 use crate::theme::Theme;
 use crate::ui::{App, FrameInput, Program, TestHarness, Ui};
 
+type ThemeFn<S> = dyn Fn(&S) -> Theme + Send + Sync + RefUnwindSafe + UnwindSafe;
+type SubscriptionFn<S, M> =
+    dyn Fn(&S) -> Subscription<M> + Send + Sync + RefUnwindSafe + UnwindSafe;
+type ImmediateView<S> = fn(&mut S, &mut Ui<'_, NoMsg>);
+
 enum ThemeSource<S> {
     Default,
     Initial(Option<Theme>),
-    Dynamic(Box<dyn Fn(&S) -> Theme>),
+    Dynamic(Box<ThemeFn<S>>),
 }
 
 impl<S> ThemeSource<S> {
@@ -73,7 +79,7 @@ pub struct Application<S, M, U, V, R = ()> {
     state: S,
     update: U,
     view: V,
-    subscription: Option<Box<dyn Fn(&S) -> Subscription<M>>>,
+    subscription: Option<Box<SubscriptionFn<S, M>>>,
     theme: ThemeSource<S>,
     title: String,
     size: Size,
@@ -134,14 +140,20 @@ where
     }
 
     /// Derives the [`Theme`] dynamically from the current state on each frame.
-    pub fn theme_fn(mut self, f: impl Fn(&S) -> Theme + 'static) -> Self {
+    pub fn theme_fn(
+        mut self,
+        f: impl Fn(&S) -> Theme + Send + Sync + RefUnwindSafe + UnwindSafe + 'static,
+    ) -> Self {
         self.theme = ThemeSource::Dynamic(Box::new(f));
         self
     }
 
     /// Registers a subscription builder (such as [`Subscription::every`]),
     /// matching Iced's `application(...).subscription(...)`.
-    pub fn subscription(mut self, f: impl Fn(&S) -> Subscription<M> + 'static) -> Self {
+    pub fn subscription(
+        mut self,
+        f: impl Fn(&S) -> Subscription<M> + Send + Sync + RefUnwindSafe + UnwindSafe + 'static,
+    ) -> Self {
         self.subscription = Some(Box::new(f));
         self
     }
@@ -258,9 +270,7 @@ where
 /// Wraps an [`ImmediateApp`] value in an [`ImmediateApplication`] builder so
 /// it can be configured and launched with `.title(..).window_size(..).run()`
 /// without turbofish wrapper types.
-pub fn immediate<T: ImmediateApp>(
-    initial: T,
-) -> ImmediateApplication<T, fn(&mut T, &mut Ui<'_, NoMsg>)> {
+pub fn immediate<T: ImmediateApp>(initial: T) -> ImmediateApplication<T, ImmediateView<T>> {
     app(initial, T::ui)
 }
 
@@ -288,7 +298,10 @@ where
     }
 
     /// Derives the [`Theme`] dynamically from the current state on each frame.
-    pub fn theme_fn(mut self, f: impl Fn(&S) -> Theme + 'static) -> Self {
+    pub fn theme_fn(
+        mut self,
+        f: impl Fn(&S) -> Theme + Send + Sync + RefUnwindSafe + UnwindSafe + 'static,
+    ) -> Self {
         self.theme = ThemeSource::Dynamic(Box::new(f));
         self
     }
@@ -392,6 +405,17 @@ mod tests {
     }
 
     #[test]
+    fn application_preserves_auto_traits() {
+        fn assert_traits(_: impl Send + Sync + RefUnwindSafe + UnwindSafe) {}
+
+        assert_traits(
+            application(u64::default, update, view)
+                .theme_fn(|_| Theme::light())
+                .subscription(|_| Subscription::none()),
+        );
+    }
+
+    #[test]
     fn update_can_return_a_task() {
         let mut h = application(
             u64::default,
@@ -447,7 +471,13 @@ mod tests {
                 ui.add(button("Theme").on_press(Message::ToggleTheme));
             },
         )
-        .theme_fn(|s| if s.light { Theme::light() } else { Theme::dark() })
+        .theme_fn(|s| {
+            if s.light {
+                Theme::light()
+            } else {
+                Theme::dark()
+            }
+        })
         .subscription(|_| Subscription::every(Duration::from_millis(50), Message::Increment))
         .into_harness();
 
@@ -466,7 +496,7 @@ mod tests {
     #[test]
     fn immediate_closure_app_works_and_skips_when_idle() {
         let mut h = app(0_i32, |count, ui| {
-            ui.label(&format!("count: {count}"));
+            ui.label(format!("count: {count}"));
             if ui.button("+") {
                 *count += 1;
             }
@@ -495,7 +525,7 @@ mod tests {
         }
         impl ImmediateApp for Counter {
             fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
-                ui.label(&format!("n={}", self.n));
+                ui.label(format!("n={}", self.n));
                 if ui.button("Inc") {
                     self.n += 1;
                 }

@@ -105,7 +105,7 @@ impl ImmediateApp for Explorer {
                 let count = self
                     .i18n
                     .tr("open-count", &[("count", self.open.len().into())]);
-                ui.label(&format!("{count}: {}", self.open.join(", ")));
+                ui.label(format!("{count}: {}", self.open.join(", ")));
                 show_toasts(ui, &mut self.toasts);
             },
         );

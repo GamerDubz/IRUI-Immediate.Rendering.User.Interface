@@ -1277,7 +1277,13 @@ impl<'a, M> Ui<'a, M> {
         if hit {
             sig.set(!sig.peek());
         }
-        self.push_node(Kind::Checkbox, text.as_ref(), Style::default(), 0.0, sig.peek());
+        self.push_node(
+            Kind::Checkbox,
+            text.as_ref(),
+            Style::default(),
+            0.0,
+            sig.peek(),
+        );
         self.bindings.push((id, BoundValue::Bool(sig.clone())));
         hit
     }
@@ -5130,7 +5136,7 @@ mod tests {
         struct Counter(i32);
         impl ImmediateApp for Counter {
             fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
-                ui.label(&format!("Clicked {} times", self.0));
+                ui.label(format!("Clicked {} times", self.0));
                 if ui.button("Click me") {
                     self.0 += 1;
                 }
@@ -5326,7 +5332,7 @@ mod tests {
             fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
                 ui.column(Style::default(), |ui| {
                     for i in 0..300 {
-                        if ui.button(&format!("btn-{i}")) {
+                        if ui.button(format!("btn-{i}")) {
                             self.0 = i;
                         }
                     }

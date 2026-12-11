@@ -95,6 +95,8 @@ irui mcp --attach 127.0.0.1:41873
 
 or call the `irui_attach` tool with `{"address": "127.0.0.1:41873"}`.
 
+Live screenshots require a new output file with a `.ppm` or `.png` extension.
+
 | Tool | Does |
 | --- | --- |
 | `irui_tree` | Accessibility tree: node ids, roles, labels, rects, focus and disabled state |

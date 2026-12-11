@@ -20,7 +20,7 @@ fn main() {
         }
         fn view(m: &mut i32, ui: &mut Ui<'_, Msg>) {
             ui.window("CPU window", Style::default().grow(1.0), |ui| {
-                ui.label(&format!("count: {m}"));
+                ui.label(format!("count: {m}"));
                 ui.row(Style::default().gap(8.0), |ui| {
                     ui.add(Button::new("-").on_press(Msg::Dec));
                     ui.add(Button::new("+").on_press(Msg::Inc));

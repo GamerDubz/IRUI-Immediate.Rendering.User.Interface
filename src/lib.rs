@@ -34,7 +34,7 @@
 //!     }
 //!     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
 //!         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
-//!             ui.label(&format!("count: {}", m.count));
+//!             ui.label(format!("count: {}", m.count));
 //!             ui.add(Button::new("+").on_press(Msg::Inc));
 //!         });
 //!     }

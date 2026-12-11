@@ -615,7 +615,13 @@ fn mcp_stdio_negotiation_errors_batches_and_replay() {
 #[test]
 fn cli_new_scaffolds_templates_validates_names_and_rewrites_local_patches() {
     let dir = tempdir();
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let checkout = dir.path().join("local irui");
+    fs::create_dir_all(checkout.join("vendor/test-dep")).unwrap();
+    fs::write(
+        checkout.join("Cargo.toml"),
+        "[patch.crates-io]\ntest-dep = { path = \"vendor/test-dep\" }\n",
+    )
+    .unwrap();
 
     for template in ["immediate", "elm", "dashboard", "tui"] {
         let proj_name = format!("demo-{template}");
@@ -628,7 +634,7 @@ fn cli_new_scaffolds_templates_validates_names_and_rewrites_local_patches() {
                 "--template",
                 template,
                 "--irui-path",
-                repo_root.to_str().unwrap(),
+                checkout.to_str().unwrap(),
                 "--json",
             ],
         );
@@ -644,10 +650,7 @@ fn cli_new_scaffolds_templates_validates_names_and_rewrites_local_patches() {
             assert!(!cargo_toml.contains("[patch.crates-io]"));
         } else {
             assert!(cargo_toml.contains("[patch.crates-io]"));
-            assert!(
-                !cargo_toml.contains("\"vendor/"),
-                "relative patch paths must be resolved against --irui-path: {cargo_toml}"
-            );
+            assert!(cargo_toml.contains("/local irui/vendor/test-dep\""));
         }
         assert!(main_rs.contains("into_harness"));
         if template == "tui" {
@@ -687,7 +690,11 @@ fn cli_doctor_reports_toolchain_and_features() {
     assert_eq!(report["version"], irui::VERSION);
     assert_eq!(report["healthy"], true);
     assert_eq!(report["msrvOk"], true);
-    assert!(report["features"].as_array().unwrap().iter().any(|f| f == "mcp"));
+    assert!(report["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f == "mcp"));
 }
 
 #[test]
@@ -775,9 +782,32 @@ fn cli_attach_inspect_tree_and_screenshot_drive_live_app() {
         ],
     ))
     .unwrap();
-    assert_eq!((&shot_json["width"], &shot_json["height"]), (&json!(320), &json!(200)));
+    assert_eq!(
+        (&shot_json["width"], &shot_json["height"]),
+        (&json!(320), &json!(200))
+    );
     let ppm_bytes = fs::read(&ppm_path).unwrap();
     assert!(ppm_bytes.starts_with(b"P6\n320 200\n255\n"));
+    fs::write(&ppm_path, "existing file").unwrap();
+    let overwrite = run_in(
+        None,
+        &["screenshot", "--attach", &addr, ppm_path.to_str().unwrap()],
+    );
+    assert!(!overwrite.status.success());
+    assert_eq!(fs::read_to_string(&ppm_path).unwrap(), "existing file");
+
+    let invalid_path = dir.path().join("live.jpg");
+    let invalid_format = run_in(
+        None,
+        &[
+            "screenshot",
+            "--attach",
+            &addr,
+            invalid_path.to_str().unwrap(),
+        ],
+    );
+    assert!(!invalid_format.status.success());
+    assert!(!invalid_path.exists());
 
     let png_path = dir.path().join("live.png");
     if cfg!(feature = "png-output") {

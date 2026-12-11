@@ -213,7 +213,7 @@ fn long_lines_are_windowed_around_the_caret() {
 fn interner_is_rebuilt_before_it_grows_without_bound() {
     view_app!(Ticker, u64, |n, ui| {
         *n += 1;
-        ui.label(&format!("{n}:{}", "x".repeat(1 << 20)));
+        ui.label(format!("{n}:{}", "x".repeat(1 << 20)));
     });
     let mut app = App::<Ticker>::new(0, Size::new(200.0, 100.0));
     for _ in 0..40 {
