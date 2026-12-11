@@ -834,15 +834,9 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         if radius <= 0.0 && border.is_none() {
             if color.a == 255 {
                 let val = color.to_argb();
-                if ux0 == 0 && ux1 == stride {
-                    let start = strip_row::<STRIP>(y0 as usize, first) * stride;
-                    let end = strip_row::<STRIP>(y1 as usize, first) * stride;
-                    fb[start..end].fill(val);
-                } else {
-                    for y in y0 as usize..y1 as usize {
-                        let row = strip_row::<STRIP>(y, first) * stride;
-                        fb[row + ux0..row + ux1].fill(val);
-                    }
+                for y in y0 as usize..y1 as usize {
+                    let row = strip_row::<STRIP>(y, first) * stride;
+                    fb[row + ux0..row + ux1].fill(val);
                 }
             } else {
                 let a = color.a as u32;
