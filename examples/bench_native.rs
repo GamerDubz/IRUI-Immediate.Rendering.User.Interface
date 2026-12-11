@@ -11,6 +11,7 @@ const SAMPLES: usize = 600;
 
 struct Model {
     large: bool,
+    table: Option<TableState>,
     last_view: Instant,
     frames: usize,
     intervals: Vec<f64>,
@@ -37,7 +38,9 @@ impl Program for Benchmark {
                 .intervals
                 .push((now - model.last_view).as_secs_f64() * 1e6);
             if model.intervals.len() == SAMPLES {
-                let name = if model.large {
+                let name = if model.table.is_some() {
+                    "native table scroll cadence"
+                } else if model.large {
                     "native large redraw cadence"
                 } else {
                     "native small update cadence"
@@ -54,6 +57,19 @@ impl Program for Benchmark {
             Color::rgb(26, 34, 48)
         };
         ui.root_style(Style::default().bg(bg));
+        if let Some(table) = &mut model.table {
+            table.scroll_to_row(32 + (model.frames % 48) * 31);
+            Table::new("services")
+                .columns([
+                    Column::fixed(160.0).header("Service"),
+                    Column::remainder().header("Status"),
+                ])
+                .show(ui, table, 100_000, |index, row| {
+                    row.cell(|ui| ui.label(format!("Service {index:05}")));
+                    row.cell(|ui| ui.label("Ready"));
+                });
+            return;
+        }
         ui.label(format!("Frame {}", model.frames));
         ui.grid(4, Style::default().gap(6.0), |ui| {
             for row in 0..60 {
@@ -69,6 +85,9 @@ impl Program for Benchmark {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model = Model {
         large: std::env::args().any(|arg| arg == "--large"),
+        table: std::env::args()
+            .any(|arg| arg == "--table")
+            .then(TableState::new),
         last_view: Instant::now(),
         frames: 0,
         intervals: Vec::with_capacity(SAMPLES),

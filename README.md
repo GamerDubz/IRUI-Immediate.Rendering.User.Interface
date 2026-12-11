@@ -94,6 +94,11 @@ The Iced driver clears its draw list every frame. Both libraries shape
 text with different font and rasterization paths. These Windows headless
 runs used a Ryzen 5 2600. [Comparisons, timed scopes and raw trials](docs/benchmarks/README.md#windows-shaped-text-framework-rerun)
 
+On a GTX 1070, IRUI, eframe, and Iced had similar native wgpu frame cadence.
+GPUI's Direct3D 11 path recorded shorter callback intervals and the lowest
+working set. IRUI had the smallest stripped executable in this fixture.
+[Native GPU results](docs/benchmarks/README.md#windows-native-gpu-framework-comparison)
+
 The headless virtual table built at most 13 rows at a time, from 1,000 to
 100,000 logical rows. Its median p50 was 188–189 µs across those dataset
 sizes. [Table scale measurements](docs/benchmarks/README.md#virtual-table-scale)

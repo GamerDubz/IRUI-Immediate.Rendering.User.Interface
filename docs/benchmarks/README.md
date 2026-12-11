@@ -37,8 +37,8 @@ when the adapter exposes timestamps. Native runs measure the interval between
 successive views in the event loop, including wake scheduling and the previous
 frame's submit and present calls. Each completed frame requests the next wake
 immediately. The Xvfb PR job rotates base and candidate over both redraw workloads on a software X11
-display. Physical display latency and cross-framework GPU comparisons require
-separate runs with the same hardware and renderer configuration.
+display. For the real-window Windows framework comparison, see the measured
+cadence and renderer differences below.
 
 ### Windows optimization preflight
 
@@ -114,6 +114,32 @@ On the same Windows machine, five rotating native-window trials measured
 small-update trials were 5.10 ms p50 and 10.19 ms p95. Alternating the full
 window background gave 5.10 ms p50 and 10.18 ms p95. The graphics surface's
 presentation pacing is part of these intervals. [Trial data](windows-wgpu-native.tsv)
+
+### Windows native GPU framework comparison
+
+Three rotating trials per framework and workload used the same GTX 1070 and
+primary monitor. Each process recorded 600 frame-start intervals after 300
+warm-up frames at a 900 × 700 logical window size. The table reports the
+median of each process statistic. IRUI scrolls its virtual `Table`. The
+comparison apps build a moving range of 26 visible rows from the same logical
+dataset. [Fixture and commands](native-gpu/README.md) · [Trial data](windows-native-gpu-frameworks.tsv)
+
+| Framework | One label p50 / p95 | Full redraw p50 / p95 | Table scroll p50 / p95 | Table peak working set | Stripped executable |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| IRUI wgpu 31 | 5.12 / 10.16 ms | 5.16 / 10.19 ms | 5.07 / 10.14 ms | 136.5 MiB | 7.33 MiB |
+| eframe 0.38 wgpu 30 | 5.11 / 10.15 ms | 5.10 / 10.16 ms | 5.11 / 10.18 ms | 168.7 MiB | 10.99 MiB |
+| Iced 0.14 wgpu 27 | 5.14 / 10.20 ms | 5.09 / 10.17 ms | 5.10 / 10.15 ms | 147.3 MiB | 8.27 MiB |
+| GPUI `0.3.16` Direct3D 11 | 4.97 / 6.06 ms | 5.00 / 6.09 ms | 4.98 / 6.09 ms | 52.2 MiB | 9.01 MiB |
+
+The wgpu apps had similar frame cadence. GPUI had shorter callback intervals
+and the lowest working set. IRUI produced the smallest stripped executable
+and used less memory than the other wgpu apps. These intervals include each
+framework's pacing and submission behavior. GPUI uses DWM scheduling and a
+zero-sync-interval Direct3D present. IRUI uses FIFO presentation. The
+measurement does not resolve device-only draw or display scanout latency.
+The GNU release builds used Rust 1.99 for the wgpu apps and 1.100.1 for GPUI.
+IRUI used fat LTO. The comparison executables used thin LTO. GPUI's GNU
+linker warned about duplicate Windows manifests and the binary ran all trials.
 
 ### Linux Xvfb base and candidate redraws
 
