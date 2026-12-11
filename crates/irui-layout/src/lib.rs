@@ -29,6 +29,48 @@ pub mod taffy_layout;
 /// Whether this build uses the built-in layout solver.
 pub const USES_BUILT_IN_LAYOUT: bool = !cfg!(feature = "taffy-layout");
 
+/// Arrange directly into arena-indexed rectangles and paint order when Taffy is enabled.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn try_arrange_taffy_flat(
+    arena: &Arena<Node>,
+    styles: &StyleTable,
+    interner: &Interner,
+    text: &mut TextCache,
+    cache: &mut LayoutCache,
+    idx: usize,
+    rect: Rect,
+    rects: &mut [Rect],
+    order: &mut Vec<u32>,
+    customs: Option<&WidgetRegistry>,
+) -> bool {
+    #[cfg(feature = "taffy-layout")]
+    {
+        taffy_layout::arrange_taffy_with(
+            arena,
+            styles,
+            interner,
+            text,
+            cache,
+            idx,
+            rect,
+            customs,
+            |index, rect| {
+                rects[index] = rect;
+                order.push(index as u32);
+            },
+        );
+        true
+    }
+    #[cfg(not(feature = "taffy-layout"))]
+    {
+        let _ = (
+            arena, styles, interner, text, cache, idx, rect, rects, order, customs,
+        );
+        false
+    }
+}
+
 /// Arrange the subtree at `idx` into absolute `rects`/`order` (DFS paint
 /// order). The single layout entry point for front-ends: taffy
 /// whole-tree solve under `taffy-layout`, built-in flex/grid otherwise.

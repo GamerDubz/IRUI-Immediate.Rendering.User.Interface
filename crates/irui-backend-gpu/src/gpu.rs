@@ -789,7 +789,7 @@ pub struct WgpuRenderer {
     instance_bytes: Vec<u8>,
     prev_instance_bytes: Vec<u8>,
     surface: Option<SurfaceTarget>,
-    offscreen: Option<Texture>,
+    offscreen: Option<(Texture, TextureView)>,
     viewport: Size,
     target_size: [u32; 2],
     clear_color: Color,
@@ -1101,13 +1101,15 @@ impl WgpuRenderer {
         let (dev, q, name) = request_offscreen("irui-gpu", true)?;
         let fmt = TextureFormat::Rgba8UnormSrgb;
         let mut r = Self::finish(dev.clone(), q, fmt, Size::new(w as f32, h as f32), name);
-        r.offscreen = Some(tex2d(
+        let tex = tex2d(
             &dev,
             Some("irui-offscreen"),
             [w, h],
             fmt,
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-        ));
+        );
+        let view = tex_view(&tex);
+        r.offscreen = Some((tex, view));
         Ok(r)
     }
 
@@ -1433,6 +1435,7 @@ impl WgpuRenderer {
         }
         if let Some(p) = &self.profiler {
             enc.resolve_query_set(&p.query_set, 0..2, &p.query_buf, 0);
+            enc.copy_buffer_to_buffer(&p.query_buf, 0, &p.read_buf, 0, 16);
         }
         self.queue.submit(Some(enc.finish()));
         self.frames_presented += 1;
@@ -1476,13 +1479,6 @@ impl WgpuRenderer {
 
     fn read_timestamps(&mut self) {
         let Some(p) = &self.profiler else { return };
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("irui-ts-copy"),
-            });
-        enc.copy_buffer_to_buffer(&p.query_buf, 0, &p.read_buf, 0, 16);
-        self.queue.submit(Some(enc.finish()));
         let period = self.queue.get_timestamp_period() as f64;
         if let Ok(Some(us)) = map_read(&self.device, &p.read_buf, 5, |m| {
             (m.len() >= 16).then(|| {
@@ -1497,7 +1493,7 @@ impl WgpuRenderer {
 
     /// Read back the offscreen target as RGBA8 rows (tightly packed).
     pub fn read_offscreen(&self) -> Result<(u32, u32, Vec<u8>), GpuError> {
-        let tex = self.offscreen.as_ref().ok_or(GpuError::NotOffscreen)?;
+        let (tex, _) = self.offscreen.as_ref().ok_or(GpuError::NotOffscreen)?;
         let (w, h) = (tex.width(), tex.height());
         Ok((
             w,
@@ -1522,8 +1518,8 @@ impl GpuDevice for WgpuRenderer {
         WgpuRenderer::sync_images(self, images);
     }
     fn draw(&mut self, _: &[Batch], items: &[DisplayItem], inr: &Interner) {
-        if let Some(tex) = &self.offscreen {
-            let view = tex_view(tex);
+        if let Some((_, view)) = &self.offscreen {
+            let view = view.clone();
             self.draw_into(&view, items, inr);
             return;
         }

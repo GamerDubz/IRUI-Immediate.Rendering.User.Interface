@@ -108,21 +108,28 @@ pub(crate) fn map_read<T>(
         let _ = tx.send(r);
     });
     let deadline = Instant::now() + Duration::from_secs(secs);
-    let mut spins = 0u32;
     loop {
         match rx.try_recv() {
             Ok(Ok(())) => break,
             Ok(Err(e)) => return Err(GpuError::BufferMap(Box::new(e))),
             Err(TryRecvError::Empty) => {
-                if Instant::now() > deadline {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    b.unmap();
                     return Err(GpuError::ReadbackTimedOut);
-                }
-                let _ = dev.poll(wgpu::PollType::Poll);
-                if spins < 4 {
-                    spins += 1;
-                    std::thread::yield_now();
-                } else {
-                    std::thread::sleep(Duration::from_micros(250));
+                };
+                match dev.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(rem),
+                }) {
+                    Ok(_) => {}
+                    Err(wgpu::PollError::Timeout) => {
+                        b.unmap();
+                        return Err(GpuError::ReadbackTimedOut);
+                    }
+                    Err(_) => {
+                        let _ = dev.poll(wgpu::PollType::Poll);
+                        std::thread::yield_now();
+                    }
                 }
             }
             Err(TryRecvError::Disconnected) => return Err(GpuError::ReadbackCancelled),

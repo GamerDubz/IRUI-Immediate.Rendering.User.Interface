@@ -2489,6 +2489,10 @@ impl SceneCtx<'_> {
                         rect.x + st.padding.left,
                         rect.y + st.padding.top,
                     );
+                    if c.cursor == 0 && c.anchor == 0 && c.hide_caret && !c.select_eol {
+                        self.push_text(x0, y0, node.text, st);
+                        return;
+                    }
                     let line = self.interner.resolve(node.text);
                     let w = |b: usize| {
                         let b = line.floor_char_boundary(b);
@@ -2524,16 +2528,18 @@ impl SceneCtx<'_> {
                 if max_w <= 0.0 || sw <= max_w + WRAP_SLACK {
                     self.push_text(x, y0, node.text, st);
                 } else {
-                    let full = self.interner.resolve(node.text).to_owned();
-                    let lines =
-                        wrap_lines(&full, max_w, |s| self.text.measure_any(s, st.font_size));
-                    if lines.len() <= 1 {
-                        self.push_text(x, y0, node.text, st);
-                    } else {
-                        for (i, line) in lines.iter().enumerate() {
-                            let id = self.interner.get_or_intern(line);
-                            self.push_text(x, y0 + i as f32 * st.font_size * 1.25, id, st);
-                        }
+                    let color = self.tint(st.fg);
+                    let fs = st.font_size;
+                    let lines = self
+                        .text
+                        .wrap_lines_cached(self.interner, node.text, fs, max_w);
+                    for (i, &id) in lines.iter().enumerate() {
+                        self.items.push(DisplayItem::Text(TextItem {
+                            origin: Point::new(x, y0 + i as f32 * fs * 1.25),
+                            text: id,
+                            size: fs,
+                            color,
+                        }));
                     }
                 }
             }

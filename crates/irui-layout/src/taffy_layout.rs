@@ -3,6 +3,7 @@
 
 use irui_core::core::*;
 use irui_core::tree::{measure_ex, LayoutCache, Node, WidgetRegistry};
+use taffy::prelude::TraversePartialTree;
 
 fn to_taffy_style(style: &Style) -> taffy::Style {
     use taffy::prelude::*;
@@ -92,6 +93,35 @@ pub fn arrange_taffy(
     order: &mut Vec<NodeId>,
     customs: Option<&WidgetRegistry>,
 ) {
+    arrange_taffy_with(
+        arena,
+        styles,
+        interner,
+        text,
+        cache,
+        idx,
+        rect,
+        customs,
+        |index, rect| {
+            let id = arena.get(index).id;
+            rects.insert(id, rect);
+            order.push(id);
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn arrange_taffy_with(
+    arena: &Arena<Node>,
+    styles: &StyleTable,
+    interner: &Interner,
+    text: &mut TextCache,
+    cache: &mut LayoutCache,
+    idx: usize,
+    rect: Rect,
+    customs: Option<&WidgetRegistry>,
+    mut visit: impl FnMut(usize, Rect),
+) {
     use taffy::TaffyTree;
     fn build(
         tree: &mut TaffyTree<usize>,
@@ -99,10 +129,8 @@ pub fn arrange_taffy(
         styles: &StyleTable,
         idx: usize,
         root: (usize, Size),
-        order: &mut Vec<NodeId>,
     ) -> taffy::NodeId {
         let node = arena.get(idx);
-        order.push(node.id);
         let mut style = to_taffy_style(styles.get(node.style));
         if idx == root.0 {
             style.size = taffy::Size {
@@ -116,7 +144,7 @@ pub fn arrange_taffy(
             let mut ctids = Vec::with_capacity(node.child_count as usize);
             let mut cur = node.first_child();
             while let Some(c) = cur {
-                ctids.push(build(tree, arena, styles, c, root, order));
+                ctids.push(build(tree, arena, styles, c, root));
                 cur = arena.get(c).next_sibling();
             }
             let tid = tree
@@ -129,21 +157,17 @@ pub fn arrange_taffy(
     }
     fn walk(
         tree: &TaffyTree<usize>,
-        arena: &Arena<Node>,
         tid: taffy::NodeId,
         parent: Point,
-        rects: &mut FastMap<NodeId, Rect>,
+        visit: &mut impl FnMut(usize, Rect),
     ) {
         let l = tree.layout(tid).expect("taffy layout");
         let abs = Point::new(parent.x + l.location.x, parent.y + l.location.y);
         if let Some(&ai) = tree.get_node_context(tid) {
-            rects.insert(
-                arena.get(ai).id,
-                Rect::new(abs.x, abs.y, l.size.width, l.size.height),
-            );
+            visit(ai, Rect::new(abs.x, abs.y, l.size.width, l.size.height));
         }
-        for c in tree.children(tid).unwrap_or_default() {
-            walk(tree, arena, c, abs, rects);
+        for child in tree.child_ids(tid) {
+            walk(tree, child, abs, visit);
         }
     }
 
@@ -155,7 +179,6 @@ pub fn arrange_taffy(
         styles,
         idx,
         (idx, Size::new(rect.w, rect.h)),
-        order,
     );
     let _ = tree.compute_layout_with_measure(
         root_tid,
@@ -199,5 +222,5 @@ pub fn arrange_taffy(
             out
         },
     );
-    walk(&tree, arena, root_tid, Point::new(rect.x, rect.y), rects);
+    walk(&tree, root_tid, Point::new(rect.x, rect.y), &mut visit);
 }
