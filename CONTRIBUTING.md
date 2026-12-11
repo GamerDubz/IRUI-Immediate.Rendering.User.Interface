@@ -64,6 +64,10 @@ vulnerabilities using [the security policy](SECURITY.md).
    To retry a failed upload, run
    `gh workflow run publish.yml --ref vMAJOR.MINOR.PATCH`. The retry skips
    crate versions that are already on crates.io.
+4. Run `gh workflow run published-consumer.yml -f version=MAJOR.MINOR.PATCH`
+   after the registry upload succeeds. The workflow installs the released CLI
+   from crates.io and builds and tests an `irui new demo` project on Windows,
+   Linux and macOS.
 
 For a brand-new workspace crate, a registry owner uploads its first version
 with a local crates.io token, then registers this repository's `publish.yml`

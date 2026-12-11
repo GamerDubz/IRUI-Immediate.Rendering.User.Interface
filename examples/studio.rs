@@ -1,5 +1,5 @@
 //! IRUI Studio: a realistic desktop developer tool showcasing the ergonomic
-//! Rust API in ~150 lines of app code.
+//! Rust API.
 //!
 //! Demonstrates `irui::app`, `TopBottomPanel`, resizable `SidePanel`,
 //! `CentralPanel`, `SplitPane`, virtualized sortable/resizable 10,000-row
@@ -10,6 +10,7 @@
 //! cargo run --example studio                    # open a window
 //! cargo run --no-default-features --example studio  # headless verification
 //! cargo run --example studio -- --headless          # headless verification
+//! cargo run --example studio -- --screenshots       # capture both themes
 //! ```
 
 use irui::prelude::*;
@@ -247,15 +248,23 @@ fn build_app() -> ImmediateApplication<Studio, fn(&mut Studio, &mut Ui<'_, NoMsg
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let screenshots = std::env::args().any(|arg| arg == "--screenshots");
     #[cfg(feature = "window")]
-    if !std::env::args().any(|a| a == "--headless") {
+    if !screenshots && !std::env::args().any(|arg| arg == "--headless") {
         return build_app().run();
     }
 
     let mut h = build_app().into_harness();
+    if screenshots {
+        std::fs::create_dir_all("target")?;
+        #[cfg(feature = "shaped-text")]
+        h.app
+            .set_text_system(std::rc::Rc::new(irui::CosmicTextSystem::new()));
+        h.app.set_scale_factor(2.0);
+    }
     h.frame(&FrameInput::default());
 
-    // Verify sorting, filtering, context menu, and zero-idle skip gate.
+    // Verify sorting, row actions, and the idle skip gate.
     assert!(h.click_text("Latency (ms)"));
     assert_eq!(
         h.app.model.state().table.sort(),
@@ -268,6 +277,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .expect("visible service row");
     assert!(h.right_click_text(&first_svc));
     assert!(h.texts().iter().any(|t| t == "Mark Healthy"));
+    if screenshots {
+        h.app.write_ppm("target/studio-dark.ppm")?;
+    }
     assert!(h.click_text("Mark Healthy"));
     h.frame(&FrameInput::default());
     let idle = h.frame(&FrameInput::default());
@@ -275,6 +287,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         idle.skipped,
         "studio must hit zero-idle skip gate when idle"
     );
+    if screenshots {
+        assert!(h.click_text("Light"));
+        h.frame(&FrameInput::default());
+        assert!(!h.app.theme().is_dark());
+        h.app.write_ppm("target/studio-light.ppm")?;
+    }
     println!(
         "IRUI Studio headless check passed: {} services, status={:?}, idle_skipped={}",
         h.app.model.state().services.len(),

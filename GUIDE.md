@@ -143,8 +143,8 @@ structural hash of the view output — never by signal deps alone.
 ## 5. Widgets & virtual lists — `examples/dashboard.rs`
 
 Labels, buttons, checkboxes, sliders (`ui.slider(v, style) -> (changed,
-value)`), text inputs, images (placeholders until a texture backend fills
-them), spacers, progress bars (`ui.progress(fraction, style)`), custom
+value)`), text inputs, registered images, spacers, progress bars
+(`ui.progress(fraction, style)`), custom
 widgets (§5), and `ui.virtual_list(total, row_h, scroll, viewport_h,
 render_row)` for 100k-row lists that only build a viewport of nodes.
 
@@ -169,6 +169,14 @@ The viewport builds only whole visible rows. Unique item IDs keep keyboard
 focus on the same row after sorting, even if that row moved out of view.
 The index callback is only used when the focused item's old index no longer
 matches. Each row's contents must fit the controller's row height.
+
+### CPU raster images
+
+For already-decoded images, `irui::render::CpuRenderer::blit_rgba8` composites
+tightly packed RGBA8 pixels directly into a CPU framebuffer. It validates the
+source and clips writes to the visible bounds without an intermediate buffer.
+Use the registered image API and `ui.image()` to include an image in the
+scene shared by CPU and GPU renderers.
 
 ## 6. Custom widgets
 

@@ -2,32 +2,7 @@
 
 Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
-
-### Added
-
-- The built-in CPU renderer and wgpu renderer draw registered RGBA8 images,
-  rounded borders, vector lines, and drop shadows. `Style::clip()` clips
-  descendant painting to the container's rectangular bounds.
-
-- Desktop apps can use keyboard shortcuts, function keys, multi-click
-  selection, and `Ui::scroll_area` for pixel-level scrolling.
-
-### Changed
-
-- Escape reaches the app as an input event. Close windows using the platform's
-  window controls. Terminal apps exit with Ctrl+C.
-- Desktop defaults enable shaped system fonts, clipboard support, and
-  grapheme-aware editing. Headless apps can still use the built-in bitmap
-  font.
-
-- When the number of GPU draw instances stays the same, the wgpu renderer
-  uploads only the range of instances that changed.
-- The GPU window, terminal, and Win32 native runners skip redundant CPU
-  rasterization. `App::write_ppm` renders on demand when the CPU framebuffer
-  is disabled.
-
-## [0.2.0] (not yet tagged)
+## [0.2.0]
 
 ### Upgrading from 0.1
 
@@ -56,6 +31,25 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Added
 
+- `irui::app` runs a stateful view closure and `irui::immediate` wraps an
+  `ImmediateApp`. App builders configure the title, size, theme and subscriptions,
+  and can build a headless `TestHarness` from the same view.
+- `TopBottomPanel`, `SidePanel`, `CentralPanel` and `SplitPane` compose desktop
+  layouts with resizable dividers. `ScrollArea` keeps its own scroll state and
+  supports draggable horizontal and vertical scrollbars.
+- `Table` builds the visible rows of a large dataset and supports sortable headers,
+  resizable columns, keyboard navigation, row selection and row context menus.
+  Widget responses expose focus, hover and bounds, and can open context menus.
+- `irui new` scaffolds immediate, Elm, dashboard and TUI apps with headless
+  tests. `irui doctor` checks the Rust toolchain, features and GPU adapter.
+  `inspect`, `tree` and `screenshot` can attach to a running app.
+- The [Studio example](examples/studio.rs) combines these APIs in a 10,000-row
+  service inspector with sorting, filtering and a theme toggle.
+- The CPU and wgpu renderers draw registered RGBA8 images, rounded borders,
+  vector lines and drop shadows. `Style::clip()` clips descendant painting
+  to the container's rectangular bounds.
+- Desktop input supports keyboard shortcuts, function keys, multi-click
+  selection and pixel-level scrolling.
 - The native Win32 host (`irui::run_native`) starts the automation endpoint
   when `IRUI_AUTOMATION` is set and the `automation` feature is on, so
   `irui mcp --attach` can drive native-control apps too.
@@ -177,6 +171,13 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Changed
 
+- Escape reaches the app as input. Use platform window controls to close a
+  desktop window and Ctrl+C to exit a terminal app.
+- Desktop defaults enable shaped system fonts, clipboard support and
+  grapheme-aware editing. Headless apps can use the built-in bitmap font.
+- The wgpu renderer uploads only changed instances when their count stays
+  fixed. The GPU window, terminal and Win32 native runners skip redundant
+  CPU rasterization. `App::write_ppm` rasterizes on demand in those runners.
 - **Breaking:** `Program::update` now returns `Task<Self::Msg>`. Existing
   apps add `-> Task<Msg>` to the signature and end `update` with
   `Task::none()`.
@@ -219,6 +220,10 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 - The Win32 host no longer shows a text field's placeholder as its text.
 - With `accesskit-winit`, the first frame was painted while the window was
   hidden and the visible window stayed blank until the first input.
+- IME input works in winit windows. While a text field has focus, the
+  candidate window follows the caret and composition replaces the selection.
+  Key input goes to the IME while it is open.
+- Copy and cut now reach the OS clipboard with the `clipboard` feature.
 
 ### Removed
 
@@ -230,14 +235,6 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
   `PrevScene`. It saved 5 to 8% of scene building at best, and it reused stale
   items for containers holding a hovered button, so hover highlights never
   appeared. `Ui::reactive` and `Ui::memo` skip the view work instead.
-
-### Fixed
-
-- IME input works in winit windows: IME was never enabled, so composition
-  events never arrived. It is now on while a text field has focus, and the
-  candidate window follows the caret. A composition replaces the selection and
-  keys go to the IME while it is open.
-- Copy and cut reach the OS clipboard (`clipboard` feature); before only paste did.
 
 ## [0.1.1] — 2026-12-09
 
