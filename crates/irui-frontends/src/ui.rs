@@ -501,7 +501,7 @@ pub struct Ui<'a, M> {
     viewport: Option<Size>,
     customs: &'a mut WidgetRegistry,
     access: &'a mut FastMap<NodeId, AccessInfo>,
-    capture: &'a mut Option<NodeId>,
+    pub(crate) capture: &'a mut Option<NodeId>,
     bindings: &'a mut Vec<(NodeId, BoundValue)>,
     motions: &'a mut Vec<(u64, Spring)>,
     focus: &'a mut Option<NodeId>,

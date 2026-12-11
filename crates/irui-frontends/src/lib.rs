@@ -22,6 +22,7 @@ pub mod html;
 #[cfg(feature = "ui-events")]
 pub mod input;
 pub mod kit;
+pub mod panels;
 mod perfetto;
 pub mod snapshot;
 pub mod ui;
