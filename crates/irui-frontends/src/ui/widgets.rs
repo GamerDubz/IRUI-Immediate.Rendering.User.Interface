@@ -54,6 +54,12 @@ pub(crate) struct WidgetState {
     pub(crate) theme: Theme,
     /// Small per-widget memory (open/closed and similar), keyed by id.
     mem: FastMap<NodeId, u64>,
+    /// Auto-persisted scroll area state keyed by widget id.
+    pub(crate) scroll_areas: FastMap<NodeId, ScrollAreaState>,
+    /// Auto-persisted panel widths and split ratios keyed by widget id.
+    pub(crate) panel_sizes: FastMap<NodeId, f32>,
+    /// Auto-persisted table states keyed by table id.
+    pub(crate) table_states: FastMap<NodeId, crate::table::TableState>,
     /// Floating subtrees built this frame: arena index and requested origin.
     pub(crate) floating: Vec<(usize, Point)>,
     /// Where last frame's floating subtrees ended up; clicks inside them
@@ -70,7 +76,16 @@ pub(crate) struct WidgetState {
     pub(super) modal_focus: Option<std::ops::Range<usize>>,
     pub(crate) drag: Option<Drag>,
     pub(crate) prev_mouse_down: bool,
+    pub(crate) context_menu: Option<ContextMenuState>,
     close_popup: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ContextMenuState {
+    pub(crate) target: NodeId,
+    pub(crate) popup_id: NodeId,
+    pub(crate) anchor: Point,
+    pub(crate) row: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +104,7 @@ const DRAG_THRESHOLD: f32 = 4.0;
 const POPUP_KEY: u64 = 0x504f_5055_5000;
 const BODY_KEY: u64 = 0x424f_4459_0000;
 const TIP_KEY: u64 = 0x5449_5000;
+const CTX_MENU_KEY: u64 = 0x4354_584d_454e;
 const GHOST_KEY: u64 = 0x4748_4f53_5400;
 
 struct ChevronIcon {
@@ -158,7 +174,7 @@ impl<M> Ui<'_, M> {
         self.ext.theme = theme;
     }
 
-    pub(super) fn blocked_by_modal(&self) -> bool {
+    pub(crate) fn blocked_by_modal(&self) -> bool {
         self.ext.previous_modal.is_some_and(|modal| {
             !self
                 .stack
@@ -188,7 +204,7 @@ impl<M> Ui<'_, M> {
             .is_none_or(|clip| clip.contains(point))
     }
 
-    pub(super) fn hovered_rect(&self, r: Rect) -> bool {
+    pub(crate) fn hovered_rect(&self, r: Rect) -> bool {
         self.input
             .mouse
             .is_some_and(|m| r.contains(m) && self.inside_clip(m) && !self.occluded(m))
@@ -208,8 +224,8 @@ impl<M> Ui<'_, M> {
     ///
     /// Handles mouse wheel / trackpad scrolling (vertical and horizontal),
     /// clips children to the viewport bounds, prevents clipped-out children
-    /// from intercepting clicks, and shows a draggable vertical scrollbar
-    /// whenever the content exceeds the viewport height.
+    /// from intercepting clicks, and shows draggable vertical and horizontal
+    /// scrollbars whenever the content exceeds the viewport.
     #[track_caller]
     pub fn scroll_area(
         &mut self,
@@ -217,16 +233,35 @@ impl<M> Ui<'_, M> {
         style: Style,
         f: impl FnOnce(&mut Self),
     ) {
+        self.scroll_area_impl(state, style, true, true, f);
+    }
+
+    #[track_caller]
+    pub(crate) fn scroll_area_impl<R>(
+        &mut self,
+        state: &mut ScrollAreaState,
+        style: Style,
+        enable_x: bool,
+        enable_y: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let t = self.ext.theme;
         let outer_id = self.node_id_peek(Kind::Container);
+        let top_row_key = mix_u64(outer_id, 0x5343_524f_4c4c_5450);
         let vp_key = mix_u64(outer_id, 0x5343_524f_4c4c_5650);
         let content_key = mix_u64(outer_id, 0x5343_524f_4c4c_4354);
         let track_key = mix_u64(outer_id, 0x5343_524f_4c4c_5452);
+        let hrow_key = mix_u64(outer_id, 0x5343_524f_4c4c_4852);
+        let htrack_key = mix_u64(outer_id, 0x5343_524f_4c4c_4854);
 
         // Compute deterministic child ids so we can read previous-frame rects
         // and apply wheel/scrollbar updates before building children.
-        let vp_id = mix_u64(
+        let top_row_id = mix_u64(
             mix_u64(outer_id, Kind::Container as u64 + 1),
+            top_row_key ^ 0x4b45_795f,
+        );
+        let vp_id = mix_u64(
+            mix_u64(top_row_id, Kind::Container as u64 + 1),
             vp_key ^ 0x4b45_795f,
         );
         let content_id = mix_u64(
@@ -234,8 +269,16 @@ impl<M> Ui<'_, M> {
             content_key ^ 0x4b45_795f,
         );
         let track_id = mix_u64(
-            mix_u64(outer_id, Kind::Container as u64 + 1),
+            mix_u64(top_row_id, Kind::Container as u64 + 1),
             track_key ^ 0x4b45_795f,
+        );
+        let hrow_id = mix_u64(
+            mix_u64(outer_id, Kind::Container as u64 + 1),
+            hrow_key ^ 0x4b45_795f,
+        );
+        let htrack_id = mix_u64(
+            mix_u64(hrow_id, Kind::Container as u64 + 1),
+            htrack_key ^ 0x4b45_795f,
         );
 
         let prev_vp = self.prev_rect(vp_id);
@@ -247,19 +290,28 @@ impl<M> Ui<'_, M> {
             state.content_size = Size::new(r.w, r.h);
         }
 
-        let wy = self.scroll_y_over(outer_id);
-        let wx = self.scroll_x_over(outer_id);
-        if wy != 0.0 {
-            state.offset_y += wy;
+        if enable_y {
+            let wy = self.scroll_y_over(outer_id);
+            if wy != 0.0 {
+                state.offset_y += wy;
+            }
+        } else {
+            state.offset_y = 0.0;
         }
-        if wx != 0.0 {
-            state.offset_x += wx;
+        if enable_x {
+            let wx = self.scroll_x_over(outer_id);
+            if wx != 0.0 {
+                state.offset_x += wx;
+            }
+        } else {
+            state.offset_x = 0.0;
         }
 
-        let max_y = state.max_offset_y();
-        let max_x = state.max_offset_x();
+        let max_y = if enable_y { state.max_offset_y() } else { 0.0 };
+        let max_x = if enable_x { state.max_offset_x() } else { 0.0 };
+
         let prev_track = self.prev_rect(track_id);
-        if max_y > 0.5 {
+        if enable_y && max_y > 0.5 {
             if let (Some((m, _)), Some(tr)) = (self.pointer_drag(track_id, prev_track), prev_track)
             {
                 let vp_h = state.viewport_size.h.max(1.0);
@@ -272,12 +324,43 @@ impl<M> Ui<'_, M> {
         }
         self.release_capture(track_id);
 
+        let prev_htrack = self.prev_rect(htrack_id);
+        if enable_x && max_x > 0.5 {
+            if let (Some((m, _)), Some(tr)) =
+                (self.pointer_drag(htrack_id, prev_htrack), prev_htrack)
+            {
+                let vp_w = state.viewport_size.w.max(1.0);
+                let content_w = state.content_size.w.max(vp_w);
+                let thumb_w = (vp_w * (vp_w / content_w)).clamp(24.0_f32.min(vp_w * 0.5), vp_w);
+                let travel = (tr.w - thumb_w).max(1.0);
+                let frac = ((m.x - tr.x - thumb_w * 0.5) / travel).clamp(0.0, 1.0);
+                state.offset_x = frac * max_x;
+            }
+        }
+        self.release_capture(htrack_id);
+
         if prev_vp.is_some() && prev_content.is_some() {
-            state.offset_y = state.offset_y.clamp(0.0, max_y);
-            state.offset_x = state.offset_x.clamp(0.0, max_x);
+            state.offset_y = if enable_y {
+                state.offset_y.clamp(0.0, max_y)
+            } else {
+                0.0
+            };
+            state.offset_x = if enable_x {
+                state.offset_x.clamp(0.0, max_x)
+            } else {
+                0.0
+            };
         } else {
-            state.offset_y = state.offset_y.max(0.0);
-            state.offset_x = state.offset_x.max(0.0);
+            state.offset_y = if enable_y {
+                state.offset_y.max(0.0)
+            } else {
+                0.0
+            };
+            state.offset_x = if enable_x {
+                state.offset_x.max(0.0)
+            } else {
+                0.0
+            };
         }
 
         let content_style = Style::default()
@@ -293,7 +376,7 @@ impl<M> Ui<'_, M> {
         };
 
         let mut outer_style = style;
-        outer_style.direction = Direction::Row;
+        outer_style.direction = Direction::Column;
         outer_style.padding = Edges::ZERO;
         outer_style.gap = 0.0;
         outer_style.grid_cols = None;
@@ -301,11 +384,29 @@ impl<M> Ui<'_, M> {
         outer_style.justify = Justify::Start;
         outer_style.clip = true;
 
+        let bounded_y = outer_style.height.is_some()
+            || outer_style.grow > 0.0
+            || (enable_y && self.parent_direction() == Direction::Row);
         let offset = Point::new(state.offset_x, state.offset_y);
         let scroll_hash = mix_u64(offset.x.to_bits() as u64, offset.y.to_bits() as u64);
-        let show_vbar = max_y > 0.5 && state.viewport_size.h > 8.0;
+        let show_vbar = enable_y && max_y > 0.5 && state.viewport_size.h > 8.0;
+        let show_hbar = enable_x && max_x > 0.5 && state.viewport_size.w > 8.0;
 
+        let mut out = None;
         self.container(outer_style, |ui| {
+            ui.next_key = Some(top_row_key);
+            let mut top_style = Style::default()
+                .row()
+                .grow(1.0)
+                .align(Align::Stretch)
+                .clip();
+            if bounded_y {
+                top_style = top_style.height(0.0);
+            }
+            let top_idx = ui.push_node(Kind::Container, "", top_style, 0.0, false);
+            debug_assert_eq!(ui.arena.get(top_idx).id, top_row_id);
+            ui.push_frame(top_idx);
+
             ui.next_key = Some(vp_key);
             let vp_idx = ui.push_node(
                 Kind::Container,
@@ -335,7 +436,7 @@ impl<M> Ui<'_, M> {
             let ct_idx = ui.push_node(Kind::Container, "", content_style, 0.0, false);
             debug_assert_eq!(ui.arena.get(ct_idx).id, content_id);
             ui.push_frame(ct_idx);
-            f(ui);
+            out = Some(f(ui));
             ui.stack.pop();
 
             if pushed_clip {
@@ -380,7 +481,66 @@ impl<M> Ui<'_, M> {
                 );
                 ui.stack.pop();
             }
+            ui.stack.pop();
+
+            if show_hbar {
+                let vp_w = state.viewport_size.w;
+                let content_w = state.content_size.w.max(vp_w);
+                let thumb_w = (vp_w * (vp_w / content_w)).clamp(24.0_f32.min(vp_w * 0.5), vp_w);
+                let travel = (vp_w - thumb_w).max(0.0);
+                let thumb_left = if max_x > 0.0 {
+                    (state.offset_x / max_x).clamp(0.0, 1.0) * travel
+                } else {
+                    0.0
+                };
+                ui.next_key = Some(hrow_key);
+                let hrow_idx = ui.push_node(
+                    Kind::Container,
+                    "",
+                    Style::default().row().height(8.0).align(Align::Stretch),
+                    0.0,
+                    false,
+                );
+                debug_assert_eq!(ui.arena.get(hrow_idx).id, hrow_id);
+                ui.push_frame(hrow_idx);
+
+                ui.next_key = Some(htrack_key);
+                let htrack_style = Style::default()
+                    .row()
+                    .width(0.0)
+                    .grow(1.0)
+                    .height(8.0)
+                    .padding(Edges {
+                        left: thumb_left,
+                        right: 0.0,
+                        top: 1.0,
+                        bottom: 1.0,
+                    })
+                    .bg(t.track.with_alpha(90))
+                    .cursor(CursorIcon::Pointer);
+                let htrack_idx = ui.push_node(Kind::Container, "", htrack_style, 0.0, false);
+                debug_assert_eq!(ui.arena.get(htrack_idx).id, htrack_id);
+                ui.push_frame(htrack_idx);
+                let thumb_color = if *ui.capture == Some(htrack_id) {
+                    t.accent
+                } else {
+                    t.border_strong
+                };
+                ui.spacer(
+                    Style::default()
+                        .size(thumb_w, 6.0)
+                        .radius(3.0)
+                        .bg(thumb_color),
+                );
+                ui.stack.pop();
+
+                if show_vbar {
+                    ui.spacer(Style::default().size(8.0, 8.0).bg(t.track.with_alpha(90)));
+                }
+                ui.stack.pop();
+            }
         });
+        out.expect("scroll_area container runs its closure")
     }
 
     /// Build `f` on the floating layer with its top-left corner at `pos`
@@ -418,7 +578,7 @@ impl<M> Ui<'_, M> {
         self.floating(pos, style, f)
     }
 
-    pub(super) fn last_node_id(&self) -> Option<NodeId> {
+    pub(crate) fn last_node_id(&self) -> Option<NodeId> {
         let parent = self.stack.last()?.arena_idx;
         self.arena
             .get(parent)
@@ -426,17 +586,7 @@ impl<M> Ui<'_, M> {
             .map(|c| self.arena.get(c).id)
     }
 
-    /// Show `text` in a tooltip while the pointer rests on the widget made
-    /// just before this call.
-    ///
-    /// ```ignore
-    /// ui.button("Save");
-    /// ui.tooltip("Write the file to disk (Ctrl+S)");
-    /// ```
-    pub fn tooltip(&mut self, text: &str) {
-        let Some(id) = self.last_node_id() else {
-            return;
-        };
+    pub(crate) fn tooltip_for(&mut self, id: NodeId, text: &str) {
         let Some(r) = self.prev_rect(id) else {
             return;
         };
@@ -457,6 +607,93 @@ impl<M> Ui<'_, M> {
         });
     }
 
+    /// Show `text` in a tooltip while the pointer rests on the widget made
+    /// just before this call.
+    ///
+    /// ```ignore
+    /// ui.button("Save");
+    /// ui.tooltip("Write the file to disk (Ctrl+S)");
+    /// ```
+    pub fn tooltip(&mut self, text: impl AsRef<str>) {
+        if let Some(id) = self.last_node_id() {
+            self.tooltip_for(id, text.as_ref());
+        }
+    }
+
+    pub(crate) fn open_context_menu(&mut self, target: NodeId, anchor: Point, row: Option<usize>) {
+        self.ext.context_menu = Some(ContextMenuState {
+            target,
+            popup_id: 0,
+            anchor,
+            row,
+        });
+    }
+
+    pub(crate) fn show_context_menu_for(
+        &mut self,
+        target: NodeId,
+        just_opened: bool,
+        f: impl FnOnce(Option<usize>, &mut Self),
+    ) {
+        let Some(cm) = self.ext.context_menu else {
+            return;
+        };
+        if cm.target != target {
+            return;
+        }
+        if !just_opened
+            && (self.input.key == Some(KeyAction::Escape)
+                || ((self.input.click_edge || self.input.right_click)
+                    && (cm.popup_id == 0 || !self.pointer_in(cm.popup_id))))
+        {
+            self.ext.context_menu = None;
+            return;
+        }
+        let style = self.popup_style().min_width(160.0);
+        let mut closed = false;
+        let popup = self.floating_keyed(mix_u64(target, CTX_MENU_KEY), cm.anchor, style, |ui| {
+            let outer = ui.ext.close_popup;
+            ui.ext.close_popup = false;
+            f(cm.row, ui);
+            closed = ui.ext.close_popup;
+            ui.ext.close_popup = outer;
+        });
+        if closed {
+            self.ext.context_menu = None;
+        } else if let Some(slot) = self.ext.context_menu.as_mut() {
+            if slot.target == target {
+                slot.popup_id = popup;
+            }
+        }
+    }
+
+    pub(crate) fn context_menu_for(&mut self, id: NodeId, f: impl FnOnce(&mut Self)) {
+        let mut just_opened = false;
+        if !self.blocked_by_modal()
+            && self.input.right_click
+            && self.prev_rect(id).is_some_and(|r| self.hovered_rect(r))
+        {
+            let anchor = self
+                .input
+                .mouse
+                .or_else(|| self.prev_rect(id).map(|r| Point::new(r.x, r.bottom())))
+                .unwrap_or(Point::ZERO);
+            self.open_context_menu(id, anchor, None);
+            just_opened = true;
+        }
+        self.show_context_menu_for(id, just_opened, |_, ui| f(ui));
+    }
+
+    /// Attach a right-click context menu to the widget made just before this call.
+    ///
+    /// Use [`Ui::menu_item`] inside `f`; clicking an item, pressing Escape, or
+    /// clicking outside dismisses the menu automatically.
+    pub fn context_menu(&mut self, f: impl FnOnce(&mut Self)) {
+        if let Some(id) = self.last_node_id() {
+            self.context_menu_for(id, f);
+        }
+    }
+
     /// A thin line between groups: horizontal in a column, vertical in a row.
     #[track_caller]
     pub fn separator(&mut self) {
@@ -473,12 +710,12 @@ impl<M> Ui<'_, M> {
     /// A radio button. Returns true on the frame it is clicked; the caller
     /// decides what "selected" means.
     #[track_caller]
-    pub fn radio(&mut self, text: &str, selected: bool) -> bool {
+    pub fn radio(&mut self, text: impl AsRef<str>, selected: bool) -> bool {
         let id = self.node_id_peek(Kind::Checkbox);
         let hit = self.activated(id);
         self.push_node(
             Kind::Checkbox,
-            text,
+            text.as_ref(),
             Style::default().radius(9.0),
             0.0,
             selected,
@@ -489,8 +726,13 @@ impl<M> Ui<'_, M> {
     /// A radio button bound to `current`: selected when `*current == value`,
     /// and clicking it sets `*current = value`. Returns true when it changed.
     #[track_caller]
-    pub fn radio_value<T: PartialEq>(&mut self, current: &mut T, value: T, text: &str) -> bool {
-        let hit = self.radio(text, *current == value);
+    pub fn radio_value<T: PartialEq>(
+        &mut self,
+        current: &mut T,
+        value: T,
+        text: impl AsRef<str>,
+    ) -> bool {
+        let hit = self.radio(text.as_ref(), *current == value);
         if hit && *current != value {
             *current = value;
             return true;
@@ -501,7 +743,8 @@ impl<M> Ui<'_, M> {
     /// An on/off switch with a label. Click it, or focus it and press Space
     /// or Enter. Returns true when it flipped.
     #[track_caller]
-    pub fn toggle(&mut self, on: &mut bool, text: &str) -> bool {
+    pub fn toggle(&mut self, on: &mut bool, text: impl AsRef<str>) -> bool {
+        let text = text.as_ref();
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
         let hit = self.activated(id) | self.key_activated(id);
@@ -542,7 +785,7 @@ impl<M> Ui<'_, M> {
     /// A row of tabs. `selected` is the index of the active tab; clicking
     /// another tab changes it. Returns true when the selection changed.
     #[track_caller]
-    pub fn tabs(&mut self, selected: &mut usize, labels: &[&str]) -> bool {
+    pub fn tabs(&mut self, selected: &mut usize, labels: &[impl AsRef<str>]) -> bool {
         let t = self.ext.theme;
         let mut changed = false;
         let bar = Style::default()
@@ -560,7 +803,7 @@ impl<M> Ui<'_, M> {
                     Style::default().bg(Color::TRANSPARENT).fg(t.text)
                 };
                 ui.key(i as u64);
-                if ui.add(Button::new(*label).style(s)).clicked() && *selected != i {
+                if ui.add(Button::new(label.as_ref()).style(s)).clicked() && *selected != i {
                     *selected = i;
                     changed = true;
                 }
@@ -575,10 +818,11 @@ impl<M> Ui<'_, M> {
     #[track_caller]
     pub fn collapsing(
         &mut self,
-        title: &str,
+        title: impl AsRef<str>,
         default_open: bool,
         f: impl FnOnce(&mut Self),
     ) -> bool {
+        let title = title.as_ref();
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
         let mut open = match self.mem(id) {
@@ -694,11 +938,11 @@ impl<M> Ui<'_, M> {
     /// anywhere else also closes it. Returns true when the selection
     /// changed.
     #[track_caller]
-    pub fn combo_box(&mut self, selected: &mut usize, options: &[&str]) -> bool {
+    pub fn combo_box(&mut self, selected: &mut usize, options: &[impl AsRef<str>]) -> bool {
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
         let mut open = self.popup_state(id);
-        let current = options.get(*selected).copied().unwrap_or("");
+        let current = options.get(*selected).map_or("", AsRef::as_ref);
         let trigger = Style::default()
             .row()
             .align(Align::Center)
@@ -727,7 +971,7 @@ impl<M> Ui<'_, M> {
             for (i, opt) in options.iter().enumerate() {
                 ui.key(i as u64);
                 let s = ui.item_style(i == *selected);
-                if ui.add(Button::new(*opt).style(s)).clicked() {
+                if ui.add(Button::new(opt.as_ref()).style(s)).clicked() {
                     changed = *selected != i;
                     *selected = i;
                     *open = false;
@@ -740,7 +984,8 @@ impl<M> Ui<'_, M> {
     /// A button that opens a menu built by `f`. Use [`Ui::menu_item`] inside
     /// `f`; clicking an item closes the menu. Returns whether it is open.
     #[track_caller]
-    pub fn menu_button(&mut self, text: &str, f: impl FnOnce(&mut Self)) -> bool {
+    pub fn menu_button(&mut self, text: impl AsRef<str>, f: impl FnOnce(&mut Self)) -> bool {
+        let text = text.as_ref();
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
         let mut open = self.popup_state(id);
@@ -769,12 +1014,12 @@ impl<M> Ui<'_, M> {
         open
     }
 
-    /// An entry in a [`Ui::menu_button`] menu. Returns true when clicked,
-    /// and closes the menu.
+    /// An entry in a [`Ui::menu_button`] or [`Ui::context_menu`] menu. Returns
+    /// true when clicked, and closes the menu.
     #[track_caller]
-    pub fn menu_item(&mut self, text: &str) -> bool {
+    pub fn menu_item(&mut self, text: impl AsRef<str>) -> bool {
         let s = self.item_style(false);
-        let hit = self.add(Button::new(text).style(s)).clicked();
+        let hit = self.add(Button::new(text.as_ref()).style(s)).clicked();
         if hit {
             self.ext.close_popup = true;
         }
@@ -785,7 +1030,8 @@ impl<M> Ui<'_, M> {
     /// backdrop that blocks clicks to everything else. Show it while your
     /// model says it is open; close it from a button inside `f`.
     #[track_caller]
-    pub fn modal(&mut self, title: &str, f: impl FnOnce(&mut Self)) {
+    pub fn modal(&mut self, title: impl AsRef<str>, f: impl FnOnce(&mut Self)) {
+        let title = title.as_ref();
         let t = self.ext.theme;
         let vp = self.viewport.unwrap_or(Size::new(800.0, 600.0));
         let backdrop = Style::default()

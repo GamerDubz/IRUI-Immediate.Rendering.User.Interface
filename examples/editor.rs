@@ -24,7 +24,7 @@ impl Program for EditorApp {
                     ui.column(Style::default().gap(0.0), |ui| {
                         for i in 1..=ed.line_count() {
                             ui.label_styled(
-                                &format!("{i:>2}"),
+                                format!("{i:>2}"),
                                 Style::default().fg(Color::from_hex(0x6a6a75)),
                             );
                         }
@@ -35,7 +35,7 @@ impl Program for EditorApp {
                         Style::default().grow(1.0).height(180.0),
                     );
                 });
-                ui.label(&format!(
+                ui.label(format!(
                     "lines {} · chars {} · cursor {}",
                     ed.line_count(),
                     ed.text.chars().count(),

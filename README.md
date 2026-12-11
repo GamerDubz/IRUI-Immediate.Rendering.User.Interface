@@ -70,21 +70,18 @@ To try the first snippet verbatim, save it as `examples/my_counter.rs`
 in the checkout and run `cargo run --locked --example my_counter`.
 
 ```rust
-use irui::*;
-
-struct Counter { count: i32 }
-
-impl ImmediateApp for Counter {
-    fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
-        ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
-            ui.label(&format!("Clicked {} times", self.count));
-            if ui.button("Click me") { self.count += 1; }
-        });
-    }
-}
+use irui::prelude::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    run::<Immediate<Counter>>(Counter { count: 0 }, "Counter", Size::new(320.0, 160.0))
+    irui::app(0_i32, |count, ui| {
+        CentralPanel::default().show(ui, |ui| {
+            ui.label(format!("Clicked {count} times"));
+            if ui.button("Click me") { *count += 1; }
+        });
+    })
+    .title("Counter")
+    .window_size((320.0, 160.0))
+    .run()
 }
 ```
 
@@ -141,20 +138,36 @@ You can keep the app shape you already know. Both of these compile against IRUI:
 // egui style: one `ui` method, widgets answer inline.
 impl ImmediateApp for MyApp {
     fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
-        ui.heading("Hello");
-        ui.add(Slider::new(&mut self.age, 0..=120).text("age"));
-        if ui.add(Button::new("Increment")).clicked() { self.age += 1; }
+        CentralPanel::default().show(ui, |ui| {
+            ui.heading("Hello");
+            ui.add(Slider::new(&mut self.age, 0..=120).text("age"));
+            if ui.add(Button::new("Increment")).on_hover_text(ui, "Add 1").clicked() {
+                self.age += 1;
+            }
+        });
     }
 }
-// irui::run::<Immediate<MyApp>>(MyApp::default(), "My app", Size::new(320.0, 240.0))
+// irui::immediate(MyApp::default()).title("My app").window_size((320.0, 240.0)).run()
 
 // Iced style: state, messages, update and view as plain functions.
 fn view(value: &i64, ui: &mut Ui<'_, Message>) {
     ui.add(button("+").on_press(Message::Increment));
     ui.add(text(value).size(50.0));
 }
-// irui::application(i64::default, update, view).run()
+// irui::application(i64::default, update, view).theme(Theme::dark()).run()
 ```
+
+Or scaffold a new project right away with the `irui` CLI:
+
+```sh
+irui new my-app --template dashboard   # or: immediate, elm, tui
+irui doctor
+```
+
+Run `cargo run --example studio` for a desktop developer tool showcasing
+`TopBottomPanel`, resizable `SidePanel`, `CentralPanel`, `SplitPane`, a
+virtualized sortable 10,000-row `Table`, auto-state `ScrollArea`, tooltips,
+and right-click context menus in ~150 lines of Rust.
 
 The [egui guide](docs/migrating/from-egui.md) and [Iced guide](docs/migrating/from-iced.md)
 put complete apps side by side and map every common call.

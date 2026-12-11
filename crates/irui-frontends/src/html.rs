@@ -938,7 +938,7 @@ fn render_element<'a, M>(
         }
         "img" => ui.image(el.attr("src").unwrap_or(""), style),
         "br" | "hr" => ui.spacer(style),
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => ui.label_styled(&el.text_content(), style),
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => ui.label_styled(el.text_content(), style),
         _ => {
             ctx.ancestors.push(pos);
             let saved = core::mem::replace(&mut ctx.parent_style, style.clone());

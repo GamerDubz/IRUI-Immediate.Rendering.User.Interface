@@ -35,7 +35,7 @@ fn main() {
                         "IRUI windowed (wgpu)",
                         Style::default().font_size(20.0).fg(Color::WHITE),
                     );
-                    ui.label(&format!("count: {}", m.count));
+                    ui.label(format!("count: {}", m.count));
                     ui.row(Style::default().gap(8.0), |ui| {
                         ui.add(Button::new("-").on_press(Msg::Dec));
                         ui.add(Button::new("+").on_press(Msg::Inc));
@@ -44,9 +44,9 @@ fn main() {
                     if changed {
                         m.volume = v;
                     }
-                    ui.label(&format!("volume: {:.0}%", m.volume * 100.0));
+                    ui.label(format!("volume: {:.0}%", m.volume * 100.0));
                     ui.text_input(&mut m.name, "type here…", Style::default().width(240.0));
-                    ui.label(&format!(
+                    ui.label(format!(
                         "hello {}",
                         if m.name.is_empty() { "?" } else { &m.name }
                     ));

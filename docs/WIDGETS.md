@@ -30,11 +30,13 @@ and `target/widgets-light.ppm` headlessly.
 | Drag and drop | New | `drag_source`, `drop_target`, `dragging` | Ghost follows the pointer |
 | Floating layer | New | `floating` | Building block for popups |
 | Tree view | New | `kit::tree_view` | Keyboard navigation; walks your data through a callback |
-| Table sorting | Planned | | |
+| Scroll area | Stable | `ScrollArea::vertical/horizontal/both`, `ui.scroll_area` | Auto-persisted state, 2D draggable scrollbars |
+| Layout panels | New | `TopBottomPanel`, `SidePanel`, `CentralPanel`, `SplitPane` | Bounded desktop shells with resizable dividers |
+| Data table | New | `Table`, `Column`, `TableState` | Virtualized 100k+ rows, header sorting, column resizing, row context menus |
+| Context menu | New | `ui.context_menu`, `Response::context_menu`, `TableResponse::row_context_menu` | Right-click popup; closes on item click, Escape, or outside click |
 | Date and color pickers | Planned | | |
 | Toasts | New | `kit::Toasts`, `kit::show_toasts` | Expire on their own |
 | Command palette | New | `kit::CommandPalette` | |
-| Context menu | Planned | | |
 
 "New" widgets have unit tests in `crates/irui-frontends/src/ui/widgets.rs`
 and are exercised in `examples/todo.rs`, `examples/widgets.rs`, and

@@ -17,7 +17,7 @@ impl ImmediateApp for Model {
                 .gap(4.0)
                 .grow(1.0),
             |ui| {
-                ui.label(&format!("frame tick {t}"));
+                ui.label(format!("frame tick {t}"));
                 for i in 0..60 {
                     let lbl = if self.churn {
                         format!("row {i} value {}", t * 1000 + i as u64)

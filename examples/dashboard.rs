@@ -71,7 +71,7 @@ impl Program for Dash {
                 Style::default().padding_all(18.0).gap(12.0).grow(1.0),
                 |ui| {
                     ui.label_styled(
-                        &format!(
+                        format!(
                             "Hello, {}",
                             if m.name.is_empty() {
                                 "stranger"
@@ -101,9 +101,9 @@ impl Program for Dash {
                     if changed {
                         m.volume = v;
                     }
-                    ui.label_styled(&format!("volume: {:.0}%", m.volume * 100.0), txt(14.0));
+                    ui.label_styled(format!("volume: {:.0}%", m.volume * 100.0), txt(14.0));
                     ui.row(Style::default().gap(8.0).align(Align::Center), |ui| {
-                        ui.label_styled(&format!("Text size: {}%", m.text_scale), txt(14.0));
+                        ui.label_styled(format!("Text size: {}%", m.text_scale), txt(14.0));
                         for (l, a) in [
                             ("Smaller", Msg::Smaller),
                             ("Larger", Msg::Larger),

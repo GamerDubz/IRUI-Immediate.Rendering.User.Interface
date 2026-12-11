@@ -101,7 +101,7 @@ impl Program for EffectsDemo {
                     Some(n) => format!("answer: {n}"),
                     None => "answer: ?".to_owned(),
                 });
-                ui.label(&format!("stopwatch: {}.{}s", m.tenths / 10, m.tenths % 10));
+                ui.label(format!("stopwatch: {}.{}s", m.tenths / 10, m.tenths % 10));
                 if let Some(t) = m.toast {
                     ui.label(t);
                 }

@@ -611,3 +611,220 @@ fn mcp_stdio_negotiation_errors_batches_and_replay() {
         .unwrap();
     assert!(out.status.success() && serde_json::from_slice::<Value>(&out.stdout).unwrap() == *snap);
 }
+
+#[test]
+fn cli_new_scaffolds_templates_validates_names_and_rewrites_local_patches() {
+    let dir = tempdir();
+    let checkout = dir.path().join("local irui");
+    fs::create_dir_all(checkout.join("vendor/test-dep")).unwrap();
+    fs::write(
+        checkout.join("Cargo.toml"),
+        "[patch.crates-io]\ntest-dep = { path = \"vendor/test-dep\" }\n",
+    )
+    .unwrap();
+
+    for template in ["immediate", "elm", "dashboard", "tui"] {
+        let proj_name = format!("demo-{template}");
+        let target = dir.path().join(&proj_name);
+        let out = ok_out(
+            Some(dir.path()),
+            &[
+                "new",
+                &proj_name,
+                "--template",
+                template,
+                "--irui-path",
+                checkout.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["name"], proj_name);
+        assert_eq!(v["template"], template);
+
+        let cargo_toml = fs::read_to_string(target.join("Cargo.toml")).unwrap();
+        let main_rs = fs::read_to_string(target.join("src/main.rs")).unwrap();
+        assert!(cargo_toml.contains(&format!("name = \"{proj_name}\"")));
+        assert!(cargo_toml.contains("irui = { path = "));
+        if template == "tui" {
+            assert!(!cargo_toml.contains("[patch.crates-io]"));
+        } else {
+            assert!(cargo_toml.contains("[patch.crates-io]"));
+            assert!(cargo_toml.contains("/local irui/vendor/test-dep\""));
+        }
+        assert!(main_rs.contains("into_harness"));
+        if template == "tui" {
+            assert!(cargo_toml.contains("features = [\"tui\"]"));
+            assert!(main_rs.contains(".run_tui()"));
+        } else {
+            assert!(main_rs.contains(".run()"));
+        }
+    }
+
+    // Without --irui-path, Cargo.toml stays clean without local [patch.crates-io].
+    let clean = dir.path().join("clean-app");
+    ok_out(Some(dir.path()), &["new", "clean-app"]);
+    let clean_toml = fs::read_to_string(clean.join("Cargo.toml")).unwrap();
+    assert!(clean_toml.contains(&format!("irui = \"{}\"", irui::VERSION)));
+    assert!(!clean_toml.contains("[patch.crates-io]"));
+
+    // Existing non-empty directory is refused.
+    let dup = run_in(Some(dir.path()), &["new", "clean-app"]);
+    assert!(!dup.status.success());
+
+    // Invalid package names are rejected.
+    for bad in ["../evil", "foo/bar", "123bad", "bad name"] {
+        let res = run_in(Some(dir.path()), &["new", bad]);
+        assert!(!res.status.success(), "expected {bad:?} to be rejected");
+    }
+}
+
+#[test]
+fn cli_doctor_reports_toolchain_and_features() {
+    let text = String::from_utf8(ok_out(None, &["doctor"])).unwrap();
+    assert!(text.contains("rustc:"));
+    assert!(text.contains("cargo:"));
+    assert!(text.contains("features:"));
+
+    let report = stdout_json(&["doctor", "--json"]);
+    assert_eq!(report["version"], irui::VERSION);
+    assert_eq!(report["healthy"], true);
+    assert_eq!(report["msrvOk"], true);
+    assert!(report["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f == "mcp"));
+}
+
+#[test]
+fn cli_attach_inspect_tree_and_screenshot_drive_live_app() {
+    use irui::prelude::*;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use std::thread;
+    use std::time::Duration;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let auto = irui::automation::Automation::bind("127.0.0.1:0", || {}).unwrap();
+    let addr = auto.local_addr().to_string();
+
+    let server = thread::spawn(move || {
+        let mut live_app = irui::app(42_i32, |count, ui| {
+            ui.column(Style::default().padding_all(12.0).gap(6.0), |ui| {
+                ui.label(format!("Live Count: {count}"));
+                if ui.add(Button::new("Bump").focusable(true)).clicked() {
+                    *count += 1;
+                }
+            });
+        })
+        .title("Live Attach Test")
+        .window_size((320.0, 200.0))
+        .into_app();
+        live_app.frame(&FrameInput::default());
+        while !stop_bg.load(Ordering::Relaxed) {
+            auto.poll(&mut live_app);
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    // Built-in demo tree without --attach works too.
+    let demo_tree = String::from_utf8(ok_out(None, &["tree"])).unwrap();
+    assert!(demo_tree.contains("count: 0"));
+
+    // Live inspect --attach --json reports texts and stats without repainting.
+    let insp = stdout_json(&["inspect", "--attach", &addr, "--json"]);
+    assert!(insp["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t == "Live Count: 42"));
+    assert_eq!(insp["stats"]["frames"], 1);
+
+    let insp_text = String::from_utf8(ok_out(None, &["inspect", "--attach", &addr])).unwrap();
+    assert!(insp_text.contains("Live Count: 42"));
+    assert!(
+        insp_text.contains("(320x200)"),
+        "expected viewport dimensions in inspect output: {insp_text}"
+    );
+    assert!(
+        !insp_text.contains("nodes=0"),
+        "expected non-zero node count in inspect output: {insp_text}"
+    );
+
+    // Live tree --attach prints indented accessibility nodes with non-zero rects.
+    let live_tree = String::from_utf8(ok_out(None, &["tree", "--attach", &addr])).unwrap();
+    assert!(live_tree.contains("Live Count: 42"));
+    assert!(live_tree.contains("Bump"));
+    let bump_line = live_tree
+        .lines()
+        .find(|l| l.contains("Bump"))
+        .expect("Bump line");
+    assert!(
+        !bump_line.contains("[0,0 0x0]"),
+        "expected non-zero rect for Bump button: {bump_line}"
+    );
+
+    // Live screenshot --attach writes PPM (and PNG when png-output is enabled).
+    let dir = tempdir();
+    let ppm_path = dir.path().join("live.ppm");
+    let shot_json: Value = serde_json::from_slice(&ok_out(
+        None,
+        &[
+            "screenshot",
+            "--attach",
+            &addr,
+            ppm_path.to_str().unwrap(),
+            "--json",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(
+        (&shot_json["width"], &shot_json["height"]),
+        (&json!(320), &json!(200))
+    );
+    let ppm_bytes = fs::read(&ppm_path).unwrap();
+    assert!(ppm_bytes.starts_with(b"P6\n320 200\n255\n"));
+    fs::write(&ppm_path, "existing file").unwrap();
+    let overwrite = run_in(
+        None,
+        &["screenshot", "--attach", &addr, ppm_path.to_str().unwrap()],
+    );
+    assert!(!overwrite.status.success());
+    assert_eq!(fs::read_to_string(&ppm_path).unwrap(), "existing file");
+
+    let invalid_path = dir.path().join("live.jpg");
+    let invalid_format = run_in(
+        None,
+        &[
+            "screenshot",
+            "--attach",
+            &addr,
+            invalid_path.to_str().unwrap(),
+        ],
+    );
+    assert!(!invalid_format.status.success());
+    assert!(!invalid_path.exists());
+
+    let png_path = dir.path().join("live.png");
+    if cfg!(feature = "png-output") {
+        ok_out(
+            None,
+            &["screenshot", "--attach", &addr, png_path.to_str().unwrap()],
+        );
+        let png_bytes = fs::read(&png_path).unwrap();
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    } else {
+        let res = run_in(
+            None,
+            &["screenshot", "--attach", &addr, png_path.to_str().unwrap()],
+        );
+        assert!(!res.status.success());
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+}

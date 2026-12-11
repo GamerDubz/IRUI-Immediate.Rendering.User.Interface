@@ -64,8 +64,7 @@ struct MyApp { name: String, age: u32 }
 
 impl ImmediateApp for MyApp {
     fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
-
-        ui.column(Style::default().padding_all(8.0).gap(8.0), |ui| {
+        CentralPanel::default().show(ui, |ui| {
             ui.heading("My egui Application");
             ui.horizontal(|ui| {
                 ui.label("Your name: ");
@@ -76,15 +75,17 @@ impl ImmediateApp for MyApp {
             if ui.button("Increment") {
                 self.age += 1;
             }
-            ui.label(&format!("Hello '{}', age {}",
+            ui.label(format!("Hello '{}', age {}",
                 self.name, self.age));
         });
     }
 }
 
 fn main() {
-    irui::run::<Immediate<MyApp>>(MyApp::default(),
-        "My egui App", Size::new(320.0, 240.0))
+    irui::immediate(MyApp::default())
+        .title("My egui App")
+        .window_size((320.0, 240.0))
+        .run()
         .unwrap();
 }
 ```
@@ -99,20 +100,20 @@ fn main() {
 | egui | IRUI | Notes |
 | --- | --- | --- |
 | `impl eframe::App { fn ui(&mut self, ui, frame) }` (`fn update(&mut self, ctx, frame)` before 0.37) | `impl ImmediateApp { fn ui(&mut self, ui) }` | Wrap it as `Immediate<MyApp>` wherever a `Program` is expected. |
-| `eframe::run_native(title, options, ..)` | `irui::run::<Immediate<MyApp>>(app, title, size)` | |
-| `CentralPanel::default().show(ui, \|ui\| ..)` | `ui.column(Style::default().grow(1.0), \|ui\| ..)` | Layout is flexbox-like: `grow`, `gap`, `align`, `justify`, `padding`. |
-| `ui.horizontal(..)` / `ui.vertical(..)` | the same | Or `ui.row(style, ..)` / `ui.column(style, ..)` to set spacing and padding. |
-| `ui.label(text)` / `ui.heading(text)` | the same (`&str`) | `ui.label_fmt(format_args!(..))` avoids an allocation. |
+| `eframe::run_native(title, options, ..)` | `irui::immediate(app).title(..).window_size(..).run()` or `irui::app(state, \|s, ui\| ..).run()` | Also supports `.theme(..)`, `.run_tui()`, `.run_native()`, `.into_harness()`. |
+| `TopBottomPanel`, `SidePanel`, `CentralPanel` | `TopBottomPanel::top/bottom`, `SidePanel::left/right` (`.resizable(true)`), `CentralPanel::default()`, `SplitPane` | Compose side/central panels inside `ui.fill_row(\|ui\| ..)`. |
+| `ui.horizontal(..)` / `ui.vertical(..)` | the same | Or `ui.row(style, ..)` / `ui.column(style, ..)` / `ui.fill_row(..)` / `ui.fill_column(..)`. |
+| `ui.label(text)` / `ui.heading(text)` | the same (`impl AsRef<str>`) | Accepts `&str` or owned `String` (`format!(..)`). `ui.label_fmt(format_args!(..))` avoids allocating. |
 | `ui.button("x").clicked()` | `ui.button("x")` returns `bool`, or `ui.add(Button::new("x")).clicked()` | |
 | `ui.add_enabled(false, Button::new("x"))` | `ui.add(Button::new("x").enabled(false))` | |
 | `ui.add(Slider::new(&mut v, 0..=120).text("age"))` | the same | Any integer or float type. `.step(5.0)` snaps. |
 | `ui.checkbox(&mut b, "text")` | the same, or `ui.add(Checkbox::new(&mut b, "text"))` | IRUI 0.1 took `("text", &mut b)`. 0.2 switched to egui's order. |
 | `ui.text_edit_singleline(&mut s)` / `_multiline` | the same | `ui.add(TextEdit::singleline(&mut s).hint_text("Name"))` for a placeholder. |
 | `ui.add_space(8.0)` | the same | |
-| `Response` (`clicked()`, `changed()`) | `Response` from `ui.add(..)`, with `clicked()` and `changed()` | No hover or rect queries on it yet. Use `App::rect_of(id)` after the frame. |
-| `ui.separator()`, `ui.radio_value(..)`, `ui.collapsing(..)`, `ComboBox`, `ui.toggle_value(..)`, `.on_hover_text(..)` | `ui.separator()`, `ui.radio_value(..)`, `ui.collapsing(..)`, `ui.combo_box(..)`, `ui.toggle(..)`, `ui.tooltip(..)` | See [docs/WIDGETS.md](../WIDGETS.md). |
+| `Response` (`clicked()`, `changed()`, `hovered()`, `has_focus()`, `.on_hover_text(..)`, `.context_menu(..)`) | `Response` from `ui.add(..)` has `clicked()`, `changed()`, `submitted()`, `hovered()`, `has_focus()`, `gained_focus()`, `lost_focus()`, `rect(ui)`, `on_hover_text(ui, ..)`, `context_menu(ui, ..)` | Plain `Copy` data; pass `ui` to attach tooltips/context menus or query `rect(ui)`. |
+| `ui.separator()`, `ui.radio_value(..)`, `ui.collapsing(..)`, `ComboBox`, `ui.toggle_value(..)`, `.on_hover_text(..)` | `ui.separator()`, `ui.radio_value(..)`, `ui.collapsing(..)`, `ui.combo_box(..)`, `ui.toggle(..)`, `ui.tooltip(..)` / `resp.on_hover_text(ui, ..)`, `ui.context_menu(..)` | See [docs/WIDGETS.md](../WIDGETS.md). |
 | `egui::Window::new(title).show(ctx, ..)` | `ui.window(title, style, \|ui\| ..)` | |
-| `ScrollArea::vertical().show_rows(..)` | `ui.virtual_list(..)` / `ui.virtual_scroll(..)` | Only visible rows are built. See the [guide](../../GUIDE.md#5-widgets--virtual-lists--examplesdashboardrs). |
+| `ScrollArea::vertical().show(ui, ..)` / `egui_extras::TableBuilder` | `ScrollArea::vertical/horizontal/both().show(ui, ..)` / `Table::new(id).columns(..).show(ui, &mut state, n, ..)` | `ScrollArea` auto-persists state with 2D scrollbars; `Table` virtualizes 100k+ rows with sorting, resizing & row context menus. |
 | `ui.push_id(id, ..)` / `Id` | `ui.key(u64)` before a widget, or `ui.scope("name", \|ui\| ..)` | Identity otherwise comes from the call site and order. See [guide §9](../../GUIDE.md#9-identity-in-dynamic-layouts). |
 | `ui.painter()` / custom `Widget` | `impl Widget<M>` for builders, or `CustomWidget` for custom painting | See [guide §6](../../GUIDE.md#6-custom-widgets). |
 | `ctx.request_repaint()` / `request_repaint_after` | Usually not needed. Use `Signal::set`, `App::wake_in(dur)` or `App::request_repaint(id)`. | IRUI redraws on input, signal writes and timers, and only the changed rectangles. |

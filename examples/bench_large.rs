@@ -12,9 +12,9 @@ impl Program for LargeApp {
     fn view(tick: &mut Signal<u64>, ui: &mut Ui<'_, ()>) {
         let t = tick.get();
         ui.column(Style::default().grow(1.0), |ui| {
-            ui.label(&format!("tick {t}"));
+            ui.label(format!("tick {t}"));
             for i in 0..10_000 {
-                ui.label(&format!("row {i}"));
+                ui.label(format!("row {i}"));
             }
         });
     }

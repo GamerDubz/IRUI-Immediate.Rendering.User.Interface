@@ -59,8 +59,8 @@ impl Program for CounterApp {
                 .gap(8.0)
                 .grow(1.0),
             |ui| {
-                ui.label(&format!("count: {}", m.count));
-                ui.label(&format!("tick: {t}"));
+                ui.label(format!("count: {}", m.count));
+                ui.label(format!("tick: {t}"));
                 ui.row(Style::default().gap(8.0), |ui| {
                     ui.add(Button::new("-").on_press(Msg::Dec));
                     ui.add(Button::new("+").on_press(Msg::Inc));
@@ -179,9 +179,9 @@ fn widgets_harness_snapshot_and_button_accessibility() {
                 if ch {
                     m.volume = v;
                 }
-                ui.label(&format!("volume: {:.2}", m.volume));
+                ui.label(format!("volume: {:.2}", m.volume));
                 ui.text_input(&mut m.name, "your name", Style::default());
-                ui.label(&format!(
+                ui.label(format!(
                     "hello {}",
                     if m.name.is_empty() { "?" } else { &m.name }
                 ));
@@ -622,7 +622,7 @@ fn motion_context_derived_wrap_and_executor() {
     view_app!(CtxApp, Signal<i32>, |count, ui| {
         let (accent, c) = (ui.context::<Theme>().map_or(0, |t| t.0), count.clone());
         ui.column(Style::default().grow(1.0), |ui| {
-            ui.label(&format!("accent={accent}"));
+            ui.label(format!("accent={accent}"));
             ui.label_derived(move || format!("derived {}", c.peek()));
         });
     });
@@ -656,7 +656,7 @@ fn motion_context_derived_wrap_and_executor() {
     );
 
     view_app!(ExecApp, Signal<i32>, |n, ui| {
-        ui.label(&format!("n={}", n.get()));
+        ui.label(format!("n={}", n.get()));
     });
     let mut app = App::<ExecApp>::new(Signal::new(0), Size::new(200.0, 100.0));
     app.frame(&inp);
@@ -911,7 +911,7 @@ fn harness_window_custom_widget_and_virtual_list() {
         }
         fn view(m: &mut Self::Model, ui: &mut Ui<'_, M7>) {
             ui.window("Harness Window", Style::default(), |ui| {
-                ui.label(&format!("n={}", m.0));
+                ui.label(format!("n={}", m.0));
                 ui.add(Button::new("inc").on_press(M7::Inc));
                 ui.text_input(&mut m.1, "name", Style::default());
             });
@@ -1057,7 +1057,7 @@ fn harness_window_custom_widget_and_virtual_list() {
     view_app!(VListApp, f32, |scroll, ui| {
         ui.column(Style::default().grow(1.0), |ui| {
             ui.virtual_list(100_000, 20.0, *scroll, 200.0, |ui, i| {
-                ui.label_styled(&format!("row {i}"), Style::default().height(20.0));
+                ui.label_styled(format!("row {i}"), Style::default().height(20.0));
             });
         });
     });
@@ -1252,13 +1252,13 @@ fn identity_damage_ordering_seams_progress_and_incremental() {
                 .gap(4.0)
                 .grow(1.0),
             |ui| {
-                ui.label(&format!("tick {}", m.0));
+                ui.label(format!("tick {}", m.0));
                 if m.1 {
                     ui.label("banner");
                 }
                 for i in 0..4 {
                     ui.row(Style::default().gap(6.0), |ui| {
-                        ui.label(&format!("row {i}"));
+                        ui.label(format!("row {i}"));
                         ui.button("go");
                     });
                 }
@@ -1296,11 +1296,8 @@ fn identity_damage_ordering_seams_progress_and_incremental() {
     });
     view_app!(StrApp, u64, |m, ui| {
         ui.column(Style::default().gap(4.0).grow(1.0), |ui| {
-            ui.label(&format!("tick {}", *m));
-            ui.label_styled(
-                &format!("val {}", *m * 2),
-                Style::default().fg(Color::WHITE),
-            );
+            ui.label(format!("tick {}", *m));
+            ui.label_styled(format!("val {}", *m * 2), Style::default().fg(Color::WHITE));
         });
     });
     let (mut a, mut b) = (

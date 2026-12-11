@@ -29,9 +29,9 @@ struct Model {
 fn row(ui: &mut Ui<'_, ()>, i: usize, cell: &Signal<u32>) {
     let v = cell.get();
     ui.row(Style::default().gap(6.0), |ui| {
-        ui.label(&format!("row {i}: value {v}"));
+        ui.label(format!("row {i}: value {v}"));
         ui.progress(f64::from(v % 100) / 100.0, Style::default().width(80.0));
-        ui.button(&format!("bump {i}"));
+        ui.button(format!("bump {i}"));
     });
 }
 

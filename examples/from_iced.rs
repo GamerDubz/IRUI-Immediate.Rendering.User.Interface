@@ -45,7 +45,8 @@ fn main() {
     // Iced: `iced::application(i64::default, update, view).window_size((300.0, 300.0))`
     let app = irui::application(i64::default, update, view)
         .title("Counter")
-        .window_size((300.0, 300.0));
+        .window_size((300.0, 300.0))
+        .theme(Theme::dark());
 
     #[cfg(feature = "window")]
     if std::env::args().any(|a| a == "--window") {

@@ -14,7 +14,7 @@ struct Form {
 impl ImmediateApp for Form {
     fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
-            ui.label(&format!("Clicked {} times", self.count));
+            ui.label(format!("Clicked {} times", self.count));
             if ui.button("Click me") {
                 self.count += 1;
             }

@@ -34,7 +34,7 @@
 //!     }
 //!     fn view(m: &mut Counter, ui: &mut Ui<'_, Msg>) {
 //!         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
-//!             ui.label(&format!("count: {}", m.count));
+//!             ui.label(format!("count: {}", m.count));
 //!             ui.add(Button::new("+").on_press(Msg::Inc));
 //!         });
 //!     }
@@ -122,10 +122,10 @@ pub mod prelude;
 pub use irui_core::{anim, core, executor, fuzzy, geom, history, i18n, text_doc, text_edit, theme};
 #[cfg(feature = "automation")]
 pub use irui_frontends::automation;
-pub use irui_frontends::{effect, extend, kit, snapshot, ui, widget};
+pub use irui_frontends::{effect, extend, kit, panels, snapshot, table, ui, widget};
 
 pub mod application;
-pub use application::application;
+pub use application::{app, application, immediate, Application, ImmediateApplication};
 
 /// Scene types and devices from `irui-core`, plus the terminal device.
 pub mod render {
@@ -208,12 +208,16 @@ pub use irui_frontends::extend::{
 pub use irui_frontends::extend::{Immediate, ImmediateApp, NoMsg, ViewProgram, ViewProgramApp};
 #[cfg(feature = "ui-events")]
 pub use irui_frontends::input::UiEventsInput;
+pub use irui_frontends::panels::{CentralPanel, SidePanel, SplitPane, TopBottomPanel};
+pub use irui_frontends::table::{Column, RowUi, SortOrder, Table, TableResponse, TableState};
 pub use irui_frontends::ui::{
     AccessValue, App, BoundValue, FlightRecord, FrameInput, FrameStats, MemoCache, Program,
     ScrollAreaState, ScrollController, Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES,
     ROOT_ID,
 };
-pub use irui_frontends::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
+pub use irui_frontends::widget::{
+    Button, Checkbox, Label, Response, ScrollArea, ScrollAreaOutput, Slider, TextEdit, Widget,
+};
 #[cfg(feature = "rope")]
 pub use irui_layout::rope_editor::RopeEditor;
 #[cfg(feature = "shaped-text")]

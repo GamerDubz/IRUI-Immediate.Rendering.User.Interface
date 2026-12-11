@@ -31,7 +31,7 @@ impl Program for CounterApp {
                     "IRUI Counter",
                     Style::default().font_size(20.0).fg(Color::WHITE),
                 );
-                ui.label(&format!("count: {m}"));
+                ui.label(format!("count: {m}"));
                 ui.row(Style::default().gap(8.0), |ui| {
                     ui.add(Button::new("-").on_press(Msg::Dec));
                     ui.add(Button::new("+").on_press(Msg::Inc));

@@ -53,7 +53,7 @@ impl ImmediateApp for Explorer {
                     .edit(&mut self.opened, |o| o.push(name.clone()));
                 self.toasts.success(format!("Opened {name}"));
             }
-            ui.label(&format!("open: {}", self.opened.join(", ")));
+            ui.label(format!("open: {}", self.opened.join(", ")));
             show_toasts(ui, &mut self.toasts);
         });
     }

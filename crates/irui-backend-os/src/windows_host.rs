@@ -17,7 +17,7 @@
 //! struct Counter(i32);
 //! impl ImmediateApp for Counter {
 //!     fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
-//!         ui.label(&format!("Clicked {} times", self.0));
+//!         ui.label(format!("Clicked {} times", self.0));
 //!         if ui.button("Click me") {
 //!             self.0 += 1;
 //!         }
@@ -1101,7 +1101,7 @@ mod tests {
                 Task::none()
             }
             fn view(m: &mut M, ui: &mut Ui<'_, ()>) {
-                ui.label(&format!("Count {}", m.count));
+                ui.label(format!("Count {}", m.count));
                 if ui.button("Add") {
                     m.count += 1;
                 }
@@ -1213,7 +1213,7 @@ mod tests {
                 Task::none()
             }
             fn view(n: &mut i32, ui: &mut Ui<'_, ()>) {
-                ui.label(&format!("Count {n}"));
+                ui.label(format!("Count {n}"));
                 if ui.button("Add") {
                     *n += 1;
                 }
