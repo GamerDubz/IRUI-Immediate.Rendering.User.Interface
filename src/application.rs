@@ -37,7 +37,7 @@ use crate::core::Size;
 use crate::effect::{Subscription, Task};
 use crate::extend::{ImmediateApp, NoMsg};
 use crate::theme::Theme;
-use crate::ui::{App, Program, TestHarness, Ui};
+use crate::ui::{App, FrameInput, Program, TestHarness, Ui};
 
 enum ThemeSource<S> {
     Default,
@@ -171,15 +171,9 @@ where
 
     /// A headless [`TestHarness`] at the configured size, title, and initial theme.
     pub fn into_harness(self) -> TestHarness<Self> {
-        let size = self.size;
-        let title = self.title.clone();
-        let initial_theme = self.theme.preview(&self.state);
-        let mut harness = TestHarness::new(self, size);
-        harness.app.set_title(title);
-        if let Some(theme) = initial_theme {
-            harness.app.set_theme(theme);
-        }
-        harness
+        let mut app = self.into_app();
+        app.frame(&FrameInput::default());
+        TestHarness { app }
     }
 
     /// Opens a window and runs the app until it is closed.
@@ -324,15 +318,9 @@ where
 
     /// A headless [`TestHarness`] at the configured size, title, and initial theme.
     pub fn into_harness(self) -> TestHarness<Self> {
-        let size = self.size;
-        let title = self.title.clone();
-        let initial_theme = self.theme.preview(&self.state);
-        let mut harness = TestHarness::new(self, size);
-        harness.app.set_title(title);
-        if let Some(theme) = initial_theme {
-            harness.app.set_theme(theme);
-        }
-        harness
+        let mut app = self.into_app();
+        app.frame(&FrameInput::default());
+        TestHarness { app }
     }
 
     /// Opens a window and runs the app until it is closed.

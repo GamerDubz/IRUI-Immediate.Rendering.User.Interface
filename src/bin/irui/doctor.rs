@@ -26,7 +26,7 @@ fn parse_rustc_minor(version_line: &str) -> Option<(u32, u32)> {
 fn probe_gpu() -> Option<bool> {
     #[cfg(feature = "window")]
     {
-        Some(irui::WgpuRenderer::has_adapter())
+        Some(irui::WgpuRenderer::probe_offscreen_device().is_ok())
     }
     #[cfg(not(feature = "window"))]
     {

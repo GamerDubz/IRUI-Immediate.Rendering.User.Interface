@@ -640,11 +640,15 @@ fn cli_new_scaffolds_templates_validates_names_and_rewrites_local_patches() {
         let main_rs = fs::read_to_string(target.join("src/main.rs")).unwrap();
         assert!(cargo_toml.contains(&format!("name = \"{proj_name}\"")));
         assert!(cargo_toml.contains("irui = { path = "));
-        assert!(cargo_toml.contains("[patch.crates-io]"));
-        assert!(
-            !cargo_toml.contains("\"vendor/"),
-            "relative patch paths must be resolved against --irui-path: {cargo_toml}"
-        );
+        if template == "tui" {
+            assert!(!cargo_toml.contains("[patch.crates-io]"));
+        } else {
+            assert!(cargo_toml.contains("[patch.crates-io]"));
+            assert!(
+                !cargo_toml.contains("\"vendor/"),
+                "relative patch paths must be resolved against --irui-path: {cargo_toml}"
+            );
+        }
         assert!(main_rs.contains("into_harness"));
         if template == "tui" {
             assert!(cargo_toml.contains("features = [\"tui\"]"));
@@ -735,11 +739,27 @@ fn cli_attach_inspect_tree_and_screenshot_drive_live_app() {
 
     let insp_text = String::from_utf8(ok_out(None, &["inspect", "--attach", &addr])).unwrap();
     assert!(insp_text.contains("Live Count: 42"));
+    assert!(
+        insp_text.contains("(320x200)"),
+        "expected viewport dimensions in inspect output: {insp_text}"
+    );
+    assert!(
+        !insp_text.contains("nodes=0"),
+        "expected non-zero node count in inspect output: {insp_text}"
+    );
 
-    // Live tree --attach prints indented accessibility nodes.
+    // Live tree --attach prints indented accessibility nodes with non-zero rects.
     let live_tree = String::from_utf8(ok_out(None, &["tree", "--attach", &addr])).unwrap();
     assert!(live_tree.contains("Live Count: 42"));
     assert!(live_tree.contains("Bump"));
+    let bump_line = live_tree
+        .lines()
+        .find(|l| l.contains("Bump"))
+        .expect("Bump line");
+    assert!(
+        !bump_line.contains("[0,0 0x0]"),
+        "expected non-zero rect for Bump button: {bump_line}"
+    );
 
     // Live screenshot --attach writes PPM (and PNG when png-output is enabled).
     let dir = tempdir();

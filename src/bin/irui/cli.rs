@@ -2,7 +2,7 @@ use super::{doctor, mcp, remote, replay, scaffold};
 use irui::{automation, App, Button, FrameInput, Program, Size, Style, Task, Ui};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fs::File,
     io::{self, BufWriter, Write},
@@ -206,26 +206,46 @@ fn format_tree_text(nodes: &[Value]) -> String {
         let parent = node["parent"].as_str();
         children.entry(parent).or_default().push(node);
     }
-    fn walk(
-        parent: Option<&str>,
+    fn walk<'a>(
+        parent: Option<&'a str>,
         depth: usize,
-        children: &HashMap<Option<&str>, Vec<&Value>>,
+        children: &HashMap<Option<&'a str>, Vec<&'a Value>>,
+        visited: &mut HashSet<&'a str>,
         out: &mut String,
     ) {
+        if depth > 128 {
+            return;
+        }
         let Some(list) = children.get(&parent) else {
             return;
         };
         for node in list {
+            if let Some(id) = node["id"].as_str() {
+                if !visited.insert(id) {
+                    continue;
+                }
+            }
             for _ in 0..depth {
                 out.push_str("  ");
             }
             let role = node["role"].as_str().unwrap_or("Generic");
             let label = node["label"].as_str().unwrap_or("");
             let r = &node["rect"];
-            let x = r["x"].as_f64().unwrap_or(0.0);
-            let y = r["y"].as_f64().unwrap_or(0.0);
-            let w = r["w"].as_f64().unwrap_or(0.0);
-            let h = r["h"].as_f64().unwrap_or(0.0);
+            let (x, y, w, h) = if let Some(arr) = r.as_array() {
+                (
+                    arr.first().and_then(Value::as_f64).unwrap_or(0.0),
+                    arr.get(1).and_then(Value::as_f64).unwrap_or(0.0),
+                    arr.get(2).and_then(Value::as_f64).unwrap_or(0.0),
+                    arr.get(3).and_then(Value::as_f64).unwrap_or(0.0),
+                )
+            } else {
+                (
+                    r["x"].as_f64().unwrap_or(0.0),
+                    r["y"].as_f64().unwrap_or(0.0),
+                    r["w"].as_f64().unwrap_or(0.0),
+                    r["h"].as_f64().unwrap_or(0.0),
+                )
+            };
             let mut flags = Vec::new();
             if node["focused"].as_bool() == Some(true) {
                 flags.push("focused");
@@ -246,12 +266,13 @@ fn format_tree_text(nodes: &[Value]) -> String {
                 ));
             }
             if let Some(id) = node["id"].as_str() {
-                walk(Some(id), depth + 1, children, out);
+                walk(Some(id), depth + 1, children, visited, out);
             }
         }
     }
     let mut out = String::new();
-    walk(None, 0, &children, &mut out);
+    let mut visited = HashSet::new();
+    walk(None, 0, &children, &mut visited, &mut out);
     out.trim_end().to_owned()
 }
 
@@ -269,21 +290,39 @@ fn inspect_attached(addr: &str, as_json: bool) -> Result<(), (u8, String)> {
         }))
     } else {
         let vp = &info["viewport"];
+        let (vw, vh) = if let Some(arr) = vp.as_array() {
+            (
+                arr.first().and_then(Value::as_f64).unwrap_or(0.0) as u32,
+                arr.get(1).and_then(Value::as_f64).unwrap_or(0.0) as u32,
+            )
+        } else {
+            (
+                vp["w"].as_f64().unwrap_or(0.0) as u32,
+                vp["h"].as_f64().unwrap_or(0.0) as u32,
+            )
+        };
         let text_lines: Vec<&str> = texts["texts"]
             .as_array()
             .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
             .unwrap_or_default();
+        let nodes = stats["nodesTotal"]
+            .as_u64()
+            .or_else(|| stats["nodes"].as_u64())
+            .unwrap_or(0);
+        let items = stats["itemsTotal"]
+            .as_u64()
+            .or_else(|| stats["items"].as_u64())
+            .unwrap_or(0);
+        let batches = stats["batchesTotal"]
+            .as_u64()
+            .or_else(|| stats["batches"].as_u64())
+            .unwrap_or(0);
         output(format!(
-            "attached: {} ({}x{})\n{}\n---\nframes={} skipped_frames={} nodes={} items={} batches={}",
+            "attached: {} ({vw}x{vh})\n{}\n---\nframes={} skipped_frames={} nodes={nodes} items={items} batches={batches}",
             conn.addr,
-            vp["w"].as_f64().unwrap_or(0.0) as u32,
-            vp["h"].as_f64().unwrap_or(0.0) as u32,
             text_lines.join("\n"),
             stats["frames"].as_u64().unwrap_or(0),
             stats["skippedFrames"].as_u64().unwrap_or(0),
-            stats["nodes"].as_u64().unwrap_or(0),
-            stats["items"].as_u64().unwrap_or(0),
-            stats["batches"].as_u64().unwrap_or(0),
         ))
     }
 }
@@ -363,10 +402,14 @@ fn run_screenshot(args: &[OsString]) -> Result<(), (u8, String)> {
         .map_err(|e| (1, e))?;
     let w = shot["width"]
         .as_u64()
-        .ok_or_else(|| (1, "screenshot reply missing width".into()))? as u32;
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0)
+        .ok_or_else(|| (1, "screenshot reply missing valid width".into()))?;
     let h = shot["height"]
         .as_u64()
-        .ok_or_else(|| (1, "screenshot reply missing height".into()))? as u32;
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0)
+        .ok_or_else(|| (1, "screenshot reply missing valid height".into()))?;
     let b64 = shot["rgb"]
         .as_str()
         .ok_or_else(|| (1, "screenshot reply missing rgb".into()))?;

@@ -205,7 +205,9 @@ impl SidePanel {
 
     /// Initial width in logical pixels before any user resize.
     pub fn default_width(mut self, width: f32) -> Self {
-        self.default_width = width.max(1.0);
+        if width.is_finite() {
+            self.default_width = width.max(1.0);
+        }
         self
     }
 
@@ -246,22 +248,39 @@ impl SidePanel {
         self
     }
 
+    fn sanitized_range(&self) -> (f32, f32) {
+        let raw_lo = *self.width_range.start();
+        let raw_hi = *self.width_range.end();
+        let lo = if raw_lo.is_finite() {
+            raw_lo.max(1.0)
+        } else {
+            120.0
+        };
+        let hi = if raw_hi.is_finite() {
+            raw_hi.max(lo)
+        } else {
+            500.0_f32.max(lo)
+        };
+        (lo, hi)
+    }
+
     /// Renders the panel, persisting its width automatically in IRUI's widget
-    /// memory keyed by `id`.
+    /// memory keyed by the panel's scoped node identity.
     #[track_caller]
     pub fn show<M, R>(self, ui: &mut Ui<'_, M>, f: impl FnOnce(&mut Ui<'_, M>) -> R) -> R {
-        let key = self.id_key;
-        let lo = *self.width_range.start();
-        let hi = self.width_range.end().max(lo);
+        let (lo, hi) = self.sanitized_range();
+        ui.key(self.id_key);
+        let outer_id = ui.node_id_peek(Kind::Container);
         let mut width = ui
             .ext
             .panel_sizes
-            .get(&key)
+            .get(&outer_id)
             .copied()
+            .filter(|w| w.is_finite())
             .unwrap_or(self.default_width)
             .clamp(lo, hi);
         let out = self.show_with_width(ui, &mut width, f);
-        ui.ext.panel_sizes.insert(key, width);
+        ui.ext.panel_sizes.insert(outer_id, width);
         out
     }
 
@@ -274,9 +293,13 @@ impl SidePanel {
         f: impl FnOnce(&mut Ui<'_, M>) -> R,
     ) -> R {
         let t = *ui.theme();
-        let lo = *self.width_range.start();
-        let hi = self.width_range.end().max(lo);
-        *width = (*width).clamp(lo, hi);
+        let (lo, hi) = self.sanitized_range();
+        let current = if width.is_finite() {
+            *width
+        } else {
+            self.default_width
+        };
+        *width = current.clamp(lo, hi);
 
         ui.key(self.id_key);
         let outer_id = ui.node_id_peek(Kind::Container);
@@ -291,9 +314,13 @@ impl SidePanel {
                     SideEdge::Left => m.x - or.x,
                     SideEdge::Right => or.right() - m.x,
                 };
-                *width = raw.clamp(lo, hi);
+                if raw.is_finite() {
+                    *width = raw.clamp(lo, hi);
+                }
             }
             ui.release_capture(handle_id);
+        } else if *ui.capture == Some(handle_id) {
+            *ui.capture = None;
         }
 
         let mut body_style = self.style.unwrap_or_else(|| {
@@ -441,7 +468,9 @@ impl SplitPane {
 
     /// Initial fraction (`0.0..=1.0`) given to the first pane before any drag.
     pub fn default_ratio(mut self, ratio: f32) -> Self {
-        self.default_ratio = ratio;
+        if ratio.is_finite() {
+            self.default_ratio = ratio;
+        }
         self
     }
 
@@ -453,8 +482,26 @@ impl SplitPane {
 
     /// Hit-target thickness of the draggable divider in logical pixels.
     pub fn divider_width(mut self, width: f32) -> Self {
-        self.divider_width = width.max(2.0);
+        if width.is_finite() {
+            self.divider_width = width.max(2.0);
+        }
         self
+    }
+
+    fn sanitized_range(&self) -> (f32, f32) {
+        let raw_lo = *self.ratio_range.start();
+        let raw_hi = *self.ratio_range.end();
+        let lo = if raw_lo.is_finite() {
+            raw_lo.clamp(0.05, 0.95)
+        } else {
+            0.15
+        };
+        let hi = if raw_hi.is_finite() {
+            raw_hi.clamp(lo, 0.95)
+        } else {
+            0.85_f32.max(lo)
+        };
+        (lo, hi)
     }
 
     /// Overrides the outer container's base [`Style`].
@@ -472,18 +519,33 @@ impl SplitPane {
         first: impl FnOnce(&mut Ui<'_, M>),
         second: impl FnOnce(&mut Ui<'_, M>),
     ) -> f32 {
-        let key = self.id_key;
-        let lo = (*self.ratio_range.start()).clamp(0.05, 0.95);
-        let hi = (*self.ratio_range.end()).clamp(lo, 0.95);
+        self.show_mut(ui, &mut (), |(), ui| first(ui), |(), ui| second(ui))
+    }
+
+    /// Renders both panes while threading a shared `&mut S` through the first
+    /// pane and then the second pane, avoiding simultaneous mutable-borrow
+    /// conflicts across the two closures.
+    #[track_caller]
+    pub fn show_mut<M, S>(
+        self,
+        ui: &mut Ui<'_, M>,
+        state: &mut S,
+        first: impl FnOnce(&mut S, &mut Ui<'_, M>),
+        second: impl FnOnce(&mut S, &mut Ui<'_, M>),
+    ) -> f32 {
+        let (lo, hi) = self.sanitized_range();
+        ui.key(self.id_key);
+        let outer_id = ui.node_id_peek(Kind::Container);
         let mut ratio = ui
             .ext
             .panel_sizes
-            .get(&key)
+            .get(&outer_id)
             .copied()
+            .filter(|r| r.is_finite())
             .unwrap_or(self.default_ratio)
             .clamp(lo, hi);
-        self.show_with_ratio(ui, &mut ratio, first, second);
-        ui.ext.panel_sizes.insert(key, ratio);
+        self.show_with_ratio_mut(ui, &mut ratio, state, first, second);
+        ui.ext.panel_sizes.insert(outer_id, ratio);
         ratio
     }
 
@@ -497,10 +559,28 @@ impl SplitPane {
         first: impl FnOnce(&mut Ui<'_, M>),
         second: impl FnOnce(&mut Ui<'_, M>),
     ) -> bool {
+        self.show_with_ratio_mut(ui, ratio, &mut (), |(), ui| first(ui), |(), ui| second(ui))
+    }
+
+    /// Like [`show_with_ratio`](Self::show_with_ratio), threading `&mut S`
+    /// sequentially through both pane closures.
+    #[track_caller]
+    pub fn show_with_ratio_mut<M, S>(
+        self,
+        ui: &mut Ui<'_, M>,
+        ratio: &mut f32,
+        state: &mut S,
+        first: impl FnOnce(&mut S, &mut Ui<'_, M>),
+        second: impl FnOnce(&mut S, &mut Ui<'_, M>),
+    ) -> bool {
         let t = *ui.theme();
-        let lo = (*self.ratio_range.start()).clamp(0.05, 0.95);
-        let hi = (*self.ratio_range.end()).clamp(lo, 0.95);
-        *ratio = (*ratio).clamp(lo, hi);
+        let (lo, hi) = self.sanitized_range();
+        let current = if ratio.is_finite() {
+            *ratio
+        } else {
+            self.default_ratio
+        };
+        *ratio = current.clamp(lo, hi);
 
         ui.key(self.id_key);
         let outer_id = ui.node_id_peek(Kind::Container);
@@ -552,7 +632,7 @@ impl SplitPane {
 
         ui.container(outer_style, |ui| {
             ui.key(first_key);
-            ui.container(first_style, first);
+            ui.container(first_style, |ui| first(state, ui));
 
             ui.key(handle_key);
             match self.direction {
@@ -583,7 +663,7 @@ impl SplitPane {
             }
 
             ui.key(second_key);
-            ui.container(second_style, second);
+            ui.container(second_style, |ui| second(state, ui));
         });
 
         dragged

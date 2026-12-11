@@ -61,8 +61,14 @@ fn validate_package_name(name: &str) -> Result<(), String> {
 fn toml_path(path: &Path) -> String {
     let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let s = resolved.to_string_lossy();
-    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    stripped.replace('\\', "/")
+    let normalized = if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        format!("//{unc}")
+    } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        stripped.to_owned()
+    } else {
+        s.into_owned()
+    };
+    normalized.replace('\\', "/").replace('"', "\\\"")
 }
 
 /// Copies `[patch.crates-io]` from a local IRUI checkout's Cargo.toml,
@@ -131,9 +137,13 @@ fn cargo_toml(name: &str, template: Template, irui_path: Option<&Path>) -> Strin
         (_, Some(p)) => format!("irui = {{ path = \"{}\" }}", toml_path(p)),
         (_, None) => format!("irui = \"{}\"", irui::VERSION),
     };
-    let patch_block = irui_path
-        .and_then(extract_local_patches)
-        .unwrap_or_default();
+    let patch_block = if template == Template::Tui {
+        String::new()
+    } else {
+        irui_path
+            .and_then(extract_local_patches)
+            .unwrap_or_default()
+    };
     format!(
         "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{dep}\n{patch_block}"
     )
@@ -237,6 +247,7 @@ fn build_app() -> Application<State, Message, fn(&mut State, Message), fn(&State
         .title("{name}")
         .window_size((420.0, 260.0))
         .theme_fn(|s| if s.light {{ Theme::light() }} else {{ Theme::dark() }})
+        .subscription(|_| Subscription::none())
 }}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {{
@@ -330,9 +341,10 @@ fn view(state: &mut State, ui: &mut Ui<'_, NoMsg>) {{
 
             SplitPane::horizontal("main-split")
                 .default_ratio(0.68)
-                .show(
+                .show_mut(
                     ui,
-                    |ui| {{
+                    state,
+                    |state, ui| {{
                         let resp = Table::new("services")
                             .columns([
                                 Column::initial(72.0).header("ID").sortable(true),
@@ -363,7 +375,7 @@ fn view(state: &mut State, ui: &mut Ui<'_, NoMsg>) {{
                             }}
                         }});
                     }},
-                    |ui| {{
+                    |state, ui| {{
                         ScrollArea::vertical().show(ui, |ui| {{
                             ui.heading("Inspector");
                             if let Some(sel) = state.table.selected().and_then(|r| indices.get(r)) {{

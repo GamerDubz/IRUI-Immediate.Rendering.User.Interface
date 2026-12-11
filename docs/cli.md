@@ -1,9 +1,11 @@
 # CLI and MCP server
 
 The optional `mcp` feature builds the `irui` command-line tool, which
-renders, inspects and replays input against a built-in counter app, and
-serves an MCP server that can drive any running IRUI app built with the
-`automation` feature (see [Drive a running app](#drive-a-running-app)).
+scaffolds new projects (`irui new`), checks your local Rust/GPU setup
+(`irui doctor`), inspects and screenshots running apps (`--attach`), renders
+and replays input against a built-in counter demo, and serves an MCP server
+that can drive any running IRUI app built with the `automation` feature
+(see [Drive a running app](#drive-a-running-app)).
 
 Install the CLI and MCP server from crates.io.
 
@@ -11,6 +13,24 @@ Install the CLI and MCP server from crates.io.
 cargo install irui --features mcp
 irui --help
 ```
+
+## Scaffold and diagnose projects
+
+Create a new project with a ready-to-run app and headless `TestHarness` test:
+
+```sh
+irui new my-app                           # immediate-mode app (default)
+irui new my-elm --template elm            # Elm/Iced-style application
+irui new my-dash --template dashboard     # panels, SplitPane, virtualized Table
+irui new my-tui --template tui            # terminal runner over the same scene
+irui doctor                               # verify rustc MSRV, features, and GPU adapter
+```
+
+Pass `--irui-path /path/to/IRUI` during local development to point the
+generated `Cargo.toml` at a local checkout (resolving any `[patch.crates-io]`
+entries automatically).
+
+## Inspect, screenshot, and replay
 
 `irui inspect --json` returns the built-in counter's viewport, text, and
 frame counters without writing a file. Use `irui render preview.ppm` to
@@ -64,9 +84,12 @@ IRUI_AUTOMATION=1 cargo run --example windowed_cpu --features window,softbuffer,
 # irui automation: listening on 127.0.0.1:41873
 ```
 
-Then point the MCP server at it, either at start-up or from the client:
+Then inspect or screenshot it directly from the CLI—or point the MCP server at it:
 
 ```sh
+irui inspect --attach 127.0.0.1:41873 --json
+irui tree --attach 127.0.0.1:41873
+irui screenshot --attach 127.0.0.1:41873 live.ppm   # or live.png with --features png-output
 irui mcp --attach 127.0.0.1:41873
 ```
 

@@ -1,8 +1,7 @@
 //! Virtualized, sortable, resizable data table widget.
 //!
-//! Built on [`Ui::virtual_scroll`], so a 100,000-row table builds only the
-//! visible viewport rows each frame and keeps IRUI's zero-idle skip gate
-//! intact.
+//! Renders only the visible viewport rows each frame, so a 100,000-row table
+//! stays instant and keeps IRUI's zero-idle skip gate intact.
 //!
 //! ```
 //! # use irui_frontends::{table::*, ui::Ui};
@@ -77,9 +76,13 @@ pub struct Column {
 }
 
 impl Column {
-    /// A fixed-width column in logical pixels.
+    /// A fixed-width column in logical pixels (non-resizable by default).
     pub fn fixed(width: f32) -> Self {
-        let w = width.max(16.0);
+        let w = if width.is_finite() {
+            width.max(16.0)
+        } else {
+            80.0
+        };
         Self {
             header: String::new(),
             sizing: ColumnSizing::Fixed(w),
@@ -90,10 +93,14 @@ impl Column {
         }
     }
 
-    /// A column starting at `width` logical pixels (typically paired with
-    /// [`.resizable(true)`](Self::resizable)).
+    /// A column starting at `width` logical pixels, resizable by default
+    /// (call [`.resizable(false)`](Self::resizable) to lock its width).
     pub fn initial(width: f32) -> Self {
-        let w = width.max(16.0);
+        let w = if width.is_finite() {
+            width.max(16.0)
+        } else {
+            100.0
+        };
         Self {
             header: String::new(),
             sizing: ColumnSizing::Initial(w),
@@ -122,15 +129,21 @@ impl Column {
         self
     }
 
-    /// Sets the minimum width when resizing.
+    /// Sets the minimum width when resizing (raising `max_width` if needed so
+    /// `min_width <= max_width` always holds).
     pub fn min_width(mut self, width: f32) -> Self {
-        self.min_width = width.max(16.0);
+        if width.is_finite() {
+            self.min_width = width.max(16.0);
+            self.max_width = self.max_width.max(self.min_width);
+        }
         self
     }
 
     /// Sets the maximum width when resizing.
     pub fn max_width(mut self, width: f32) -> Self {
-        self.max_width = width.max(self.min_width);
+        if width.is_finite() {
+            self.max_width = width.max(self.min_width);
+        }
         self
     }
 
@@ -140,11 +153,26 @@ impl Column {
         self
     }
 
-    /// Enables dragging the column header's right edge to resize (ignored on
-    /// [`Column::remainder`] columns).
+    /// Enables or disables dragging the column header's right edge to resize
+    /// (ignored on [`Column::remainder`] columns).
     pub fn resizable(mut self, resizable: bool) -> Self {
         self.resizable = resizable && !matches!(self.sizing, ColumnSizing::Remainder);
         self
+    }
+
+    fn clamp_width(&self, w: f32) -> f32 {
+        let lo = if self.min_width.is_finite() {
+            self.min_width.max(16.0)
+        } else {
+            16.0
+        };
+        let hi = if self.max_width.is_finite() {
+            self.max_width.max(lo)
+        } else {
+            f32::INFINITY
+        };
+        let v = if w.is_finite() { w } else { lo };
+        v.clamp(lo, hi)
     }
 }
 
@@ -220,18 +248,16 @@ impl TableState {
             self.column_widths = columns
                 .iter()
                 .map(|c| match c.sizing {
-                    ColumnSizing::Fixed(w) | ColumnSizing::Initial(w) => {
-                        w.clamp(c.min_width, c.max_width)
-                    }
+                    ColumnSizing::Fixed(w) | ColumnSizing::Initial(w) => c.clamp_width(w),
                     ColumnSizing::Remainder => 0.0,
                 })
                 .collect();
         } else {
             for (w, c) in self.column_widths.iter_mut().zip(columns) {
                 match c.sizing {
-                    ColumnSizing::Fixed(fw) if !c.resizable => *w = fw,
+                    ColumnSizing::Fixed(fw) if !c.resizable => *w = c.clamp_width(fw),
                     ColumnSizing::Fixed(_) | ColumnSizing::Initial(_) => {
-                        *w = w.clamp(c.min_width, c.max_width);
+                        *w = c.clamp_width(*w);
                     }
                     ColumnSizing::Remainder => *w = 0.0,
                 }
@@ -255,7 +281,7 @@ pub struct TableResponse {
     pub right_clicked_row: Option<usize>,
     /// True when the selected row changed this frame (click or keyboard).
     pub selection_changed: bool,
-    opened_context_this_frame: bool,
+    right_click_anchor: Option<(u32, u32)>,
 }
 
 impl TableResponse {
@@ -269,7 +295,16 @@ impl TableResponse {
         ui: &mut Ui<'_, M>,
         f: impl FnOnce(usize, &mut Ui<'_, M>),
     ) -> Self {
-        ui.show_context_menu_for(self.table_id, self.opened_context_this_frame, |row, ui| {
+        let mut just_opened = false;
+        if let (Some(row), Some((ax, ay))) = (self.right_clicked_row, self.right_click_anchor) {
+            ui.open_context_menu(
+                self.table_id,
+                Point::new(f32::from_bits(ax), f32::from_bits(ay)),
+                Some(row),
+            );
+            just_opened = true;
+        }
+        ui.show_context_menu_for(self.table_id, just_opened, |row, ui| {
             if let Some(idx) = row {
                 f(idx, ui);
             }
@@ -383,7 +418,7 @@ impl Table {
     }
 
     /// Renders the table using auto-persisted internal [`TableState`] keyed by
-    /// the table's `id` (convenient for read-only tables).
+    /// the table's scoped node identity (convenient for read-only tables).
     #[track_caller]
     pub fn show_auto<M>(
         self,
@@ -391,10 +426,11 @@ impl Table {
         total_rows: usize,
         render_row: impl FnMut(usize, &mut RowUi<'_, '_, M>),
     ) -> TableResponse {
-        let key = self.id_key;
-        let mut state = ui.ext.table_states.remove(&key).unwrap_or_default();
+        ui.key(self.id_key);
+        let table_id = ui.node_id_peek(Kind::Container);
+        let mut state = ui.ext.table_states.remove(&table_id).unwrap_or_default();
         let resp = self.show(ui, &mut state, total_rows, render_row);
-        ui.ext.table_states.insert(key, state);
+        ui.ext.table_states.insert(table_id, state);
         resp
     }
 
@@ -432,6 +468,13 @@ impl Table {
         let body_vp_id = child_keyed_id(body_row_id, body_vp_key);
         let vtrack_id = child_keyed_id(body_row_id, vtrack_key);
 
+        // Clear stale row context menu if `total_rows` shrank past the open row.
+        if let Some(cm) = ui.ext.context_menu {
+            if cm.target == table_id && cm.row.is_some_and(|r| r >= total_rows) {
+                ui.ext.context_menu = None;
+            }
+        }
+
         let mut resp = TableResponse {
             table_id,
             sort_changed: None,
@@ -439,10 +482,28 @@ impl Table {
             double_clicked_row: None,
             right_clicked_row: None,
             selection_changed: false,
-            opened_context_this_frame: false,
+            right_click_anchor: None,
         };
 
-        // Keyboard focus & Up/Down/Page navigation when focused.
+        // Compute bounded body height and scrollbar geometry.
+        let prev_body_h = ui.prev_rect(body_vp_id).map(|r| r.h);
+        let fallback_h = self
+            .explicit_height
+            .map(|h| (h - self.header_height - 1.0).max(0.0))
+            .unwrap_or_else(|| {
+                let vp_h = ui.viewport().map_or(320.0, |v| v.h);
+                (vp_h - self.header_height).clamp(0.0, self.row_height * 16.0)
+            });
+        let eff_body_h = prev_body_h.unwrap_or(fallback_h).max(0.0);
+        let visible_rows = if self.row_height > 0.0 {
+            ((eff_body_h / self.row_height).floor() as usize).min(total_rows)
+        } else {
+            0
+        };
+        let page = visible_rows.max(1);
+        let show_vbar = total_rows > visible_rows && visible_rows > 0 && eff_body_h > 8.0;
+
+        // Keyboard focus & Up/Down/PageUp/PageDown/Home/End navigation when focused.
         let focused = ui.focus_register_passive(table_id);
         if focused && total_rows > 0 {
             let prev_sel = state.selected;
@@ -456,6 +517,24 @@ impl Table {
                     let next = state.selected.map_or(0, |s| s.saturating_sub(1));
                     state.selected = Some(next);
                     state.scroll.scroll_to_row(next);
+                }
+                Some(KeyAction::PageDown) => {
+                    if let Some(sel) = state.selected {
+                        let next = (sel + page).min(total_rows - 1);
+                        state.selected = Some(next);
+                        state.scroll.scroll_to_row(next);
+                    } else {
+                        state.scroll.scroll_by(page as f32 * self.row_height);
+                    }
+                }
+                Some(KeyAction::PageUp) => {
+                    if let Some(sel) = state.selected {
+                        let next = sel.saturating_sub(page);
+                        state.selected = Some(next);
+                        state.scroll.scroll_to_row(next);
+                    } else {
+                        state.scroll.scroll_by(-(page as f32 * self.row_height));
+                    }
                 }
                 Some(KeyAction::Home) => {
                     state.selected = Some(0);
@@ -473,40 +552,36 @@ impl Table {
             }
         }
 
-        // Resolve column header resize drags before laying out header & cells.
+        // Resolve column header resize drags & sortable header clicks BEFORE
+        // building headers so sort indicators update on the exact click frame.
         for (i, col) in self.columns.iter().enumerate() {
-            if !col.resizable {
-                continue;
-            }
             let cell_key = mix_u64(HEADER_CELL_SALT, i as u64);
             let cell_id = child_keyed_id(header_id, cell_key);
             let handle_key = mix_u64(RESIZE_SALT, i as u64);
-            let handle_id = child_keyed_id(header_id, handle_key);
-            let prev_handle = ui.prev_rect(handle_id);
-            let prev_cell = ui.prev_rect(cell_id);
-            if let (Some((m, _)), Some(cr)) = (ui.pointer_drag(handle_id, prev_handle), prev_cell) {
-                let new_w = (m.x - cr.x).clamp(col.min_width, col.max_width);
-                state.column_widths[i] = new_w;
+            let handle_id = child_keyed_id(cell_id, handle_key);
+            if col.resizable {
+                let prev_handle = ui.prev_rect(handle_id);
+                let prev_cell = ui.prev_rect(cell_id);
+                if let (Some((m, _)), Some(cr)) =
+                    (ui.pointer_drag(handle_id, prev_handle), prev_cell)
+                {
+                    let new_w = col.clamp_width(m.x - cr.x);
+                    state.column_widths[i] = new_w;
+                }
+                ui.release_capture(handle_id);
+            } else if *ui.capture == Some(handle_id) {
+                *ui.capture = None;
             }
-            ui.release_capture(handle_id);
-        }
 
-        // Compute bounded body height and scrollbar geometry.
-        let prev_body_h = ui.prev_rect(body_vp_id).map(|r| r.h);
-        let fallback_h = self
-            .explicit_height
-            .map(|h| (h - self.header_height - 1.0).max(0.0))
-            .unwrap_or_else(|| {
-                let vp_h = ui.viewport().map_or(320.0, |v| v.h);
-                (vp_h - self.header_height).clamp(0.0, self.row_height * 16.0)
-            });
-        let eff_body_h = prev_body_h.unwrap_or(fallback_h).max(0.0);
-        let visible_rows = if self.row_height > 0.0 {
-            ((eff_body_h / self.row_height).floor() as usize).min(total_rows)
-        } else {
-            0
-        };
-        let show_vbar = total_rows > visible_rows && visible_rows > 0 && eff_body_h > 8.0;
+            if col.sortable && ui.activated(cell_id) && *ui.capture != Some(handle_id) {
+                let next_order = match state.sort {
+                    Some((c, ord)) if c == i => ord.toggle(),
+                    _ => SortOrder::Ascending,
+                };
+                state.sort = Some((i, next_order));
+                resp.sort_changed = Some((i, next_order));
+            }
+        }
 
         // Vertical scrollbar drag.
         let prev_vtrack = ui.prev_rect(vtrack_id);
@@ -544,7 +619,9 @@ impl Table {
         let striped = self.striped;
 
         ui.column(outer_style, |ui| {
-            // Header row.
+            // Header row: resizable handles are embedded INSIDE each column's
+            // width, and an 8px right spacer mirrors the vertical scrollbar
+            // when visible so every header aligns pixel-for-pixel with body cells.
             ui.key(header_key);
             ui.row(
                 Style::default()
@@ -557,21 +634,11 @@ impl Table {
                         let cell_key = mix_u64(HEADER_CELL_SALT, i as u64);
                         ui.key(cell_key);
                         let cell_id = ui.node_id_peek(Kind::Container);
-                        let clicked = col.sortable && ui.activated(cell_id);
-                        if clicked {
-                            let next_order = match state.sort {
-                                Some((c, ord)) if c == i => ord.toggle(),
-                                _ => SortOrder::Ascending,
-                            };
-                            state.sort = Some((i, next_order));
-                            resp.sort_changed = Some((i, next_order));
-                        }
 
                         let mut cell_style = Style::default()
                             .row()
                             .height(header_height)
                             .align(Align::Center)
-                            .padding(Edges::symmetric(8.0, 0.0))
                             .clip();
                         cell_style = match col.sizing {
                             ColumnSizing::Remainder => cell_style.width(0.0).grow(1.0),
@@ -593,28 +660,42 @@ impl Table {
                         } else {
                             format!("{}{indicator}", col.header)
                         };
-                        ui.container(cell_style, |ui| {
-                            ui.label_styled(&label_text, Style::default().fg(t.text));
-                        });
 
-                        if col.resizable {
-                            let handle_key = mix_u64(RESIZE_SALT, i as u64);
-                            let handle_id = child_keyed_id(header_id, handle_key);
-                            let dragging = *ui.capture == Some(handle_id);
-                            let line_color = if dragging { t.accent } else { t.border };
-                            ui.key(handle_key);
+                        ui.container(cell_style, |ui| {
                             ui.row(
                                 Style::default()
-                                    .width(6.0)
+                                    .width(0.0)
+                                    .grow(1.0)
                                     .height(header_height)
-                                    .justify(Justify::Center)
-                                    .align(Align::Stretch)
-                                    .cursor(CursorIcon::EwResize),
+                                    .align(Align::Center)
+                                    .padding(Edges::symmetric(8.0, 0.0))
+                                    .clip(),
                                 |ui| {
-                                    ui.spacer(Style::default().width(1.0).bg(line_color));
+                                    ui.label_styled(&label_text, Style::default().fg(t.text));
                                 },
                             );
-                        }
+                            if col.resizable {
+                                let handle_key = mix_u64(RESIZE_SALT, i as u64);
+                                let handle_id = child_keyed_id(cell_id, handle_key);
+                                let dragging = *ui.capture == Some(handle_id);
+                                let line_color = if dragging { t.accent } else { t.border };
+                                ui.key(handle_key);
+                                ui.row(
+                                    Style::default()
+                                        .width(6.0)
+                                        .height(header_height)
+                                        .justify(Justify::Center)
+                                        .align(Align::Stretch)
+                                        .cursor(CursorIcon::EwResize),
+                                    |ui| {
+                                        ui.spacer(Style::default().width(1.0).bg(line_color));
+                                    },
+                                );
+                            }
+                        });
+                    }
+                    if show_vbar {
+                        ui.spacer(Style::default().size(8.0, header_height));
                     }
                 },
             );
@@ -634,91 +715,88 @@ impl Table {
                     ui.column(
                         Style::default().width(0.0).grow(1.0).clip(),
                         |ui| {
-                            if eff_body_h > 0.0 && total_rows > 0 {
-                                let scroll_ref = &mut state.scroll;
-                                let selected_ref = &mut state.selected;
-                                ui.virtual_scroll(
-                                    scroll_ref,
-                                    total_rows,
-                                    eff_body_h,
-                                    |idx| mix_u64(ROW_SALT, idx as u64),
-                                    |key| {
-                                        // Identity is index-based unless caller reorders external data.
-                                        let _ = key;
-                                        None
-                                    },
-                                    |ui, row_idx, row_key| {
-                                        ui.key(row_key);
-                                        let row_id = ui.node_id_peek(Kind::Container);
-                                        let row_prev = ui.prev_rect(row_id);
-                                        let hovered = !ui.blocked_by_modal()
-                                            && row_prev.is_some_and(|r| ui.hovered_rect(r));
-                                        let clicked = ui.activated(row_id);
-                                        let double_clicked =
-                                            clicked && ui.input().click_count >= 2;
-                                        let right_clicked = !ui.blocked_by_modal()
-                                            && ui.input().right_click
-                                            && hovered;
+                            let wheel = ui.scroll_y();
+                            let range = state.scroll.resolve_visible_range(
+                                total_rows,
+                                visible_rows,
+                                wheel,
+                            );
+                            let selected_ref = &mut state.selected;
+                            for row_idx in range {
+                                let row_key = mix_u64(ROW_SALT, row_idx as u64);
+                                ui.key(row_key);
+                                let row_id = ui.node_id_peek(Kind::Container);
+                                let row_prev = ui.prev_rect(row_id);
+                                let hovered = !ui.blocked_by_modal()
+                                    && row_prev.is_some_and(|r| ui.hovered_rect(r));
+                                let clicked = ui.activated(row_id);
+                                let double_clicked = clicked && ui.input().click_count >= 2;
+                                let right_clicked =
+                                    !ui.blocked_by_modal() && ui.input().right_click && hovered;
 
-                                        if clicked {
-                                            resp.clicked_row = Some(row_idx);
-                                            if *selected_ref != Some(row_idx) {
-                                                *selected_ref = Some(row_idx);
-                                                resp.selection_changed = true;
-                                            }
-                                            *ui.focus = Some(table_id);
-                                            ui.focus_target = Some(table_id);
-                                        }
-                                        if double_clicked {
-                                            resp.double_clicked_row = Some(row_idx);
-                                        }
-                                        if right_clicked {
-                                            resp.right_clicked_row = Some(row_idx);
-                                            if *selected_ref != Some(row_idx) {
-                                                *selected_ref = Some(row_idx);
-                                                resp.selection_changed = true;
-                                            }
-                                            let anchor = ui
-                                                .input()
-                                                .mouse
-                                                .or_else(|| {
-                                                    row_prev.map(|r| Point::new(r.x, r.bottom()))
-                                                })
-                                                .unwrap_or(Point::ZERO);
-                                            ui.open_context_menu(table_id, anchor, Some(row_idx));
-                                            resp.opened_context_this_frame = true;
-                                        }
+                                if clicked {
+                                    resp.clicked_row = Some(row_idx);
+                                    if *selected_ref != Some(row_idx) {
+                                        *selected_ref = Some(row_idx);
+                                        resp.selection_changed = true;
+                                    }
+                                }
+                                if double_clicked {
+                                    resp.double_clicked_row = Some(row_idx);
+                                }
+                                if right_clicked {
+                                    resp.right_clicked_row = Some(row_idx);
+                                    if *selected_ref != Some(row_idx) {
+                                        *selected_ref = Some(row_idx);
+                                        resp.selection_changed = true;
+                                    }
+                                    let anchor = ui
+                                        .input()
+                                        .mouse
+                                        .or_else(|| row_prev.map(|r| Point::new(r.x, r.bottom())))
+                                        .unwrap_or(Point::ZERO);
+                                    resp.right_click_anchor =
+                                        Some((anchor.x.to_bits(), anchor.y.to_bits()));
+                                }
 
-                                        let is_selected = *selected_ref == Some(row_idx);
-                                        let bg = if is_selected {
-                                            t.accent.with_alpha(55)
-                                        } else if hovered {
-                                            t.surface_raised
-                                        } else if striped && row_idx % 2 == 1 {
-                                            t.background.lerp(t.surface, 0.5)
-                                        } else {
-                                            Color::TRANSPARENT
+                                let is_selected = *selected_ref == Some(row_idx);
+                                let bg = if is_selected {
+                                    t.accent.with_alpha(55)
+                                } else if hovered {
+                                    t.surface_raised
+                                } else if striped && row_idx % 2 == 1 {
+                                    t.background.lerp(t.surface, 0.5)
+                                } else {
+                                    Color::TRANSPARENT
+                                };
+
+                                let focusables_start = ui.focusables.len();
+                                ui.row(
+                                    Style::default()
+                                        .height(row_height)
+                                        .bg(bg)
+                                        .align(Align::Center)
+                                        .clip(),
+                                    |ui| {
+                                        let mut row_ui = RowUi {
+                                            ui,
+                                            columns,
+                                            widths,
+                                            col_idx: 0,
+                                            row_height,
                                         };
-
-                                        ui.row(
-                                            Style::default()
-                                                .height(row_height)
-                                                .bg(bg)
-                                                .align(Align::Center)
-                                                .clip(),
-                                            |ui| {
-                                                let mut row_ui = RowUi {
-                                                    ui,
-                                                    columns,
-                                                    widths,
-                                                    col_idx: 0,
-                                                    row_height,
-                                                };
-                                                render_row(row_idx, &mut row_ui);
-                                            },
-                                        );
+                                        render_row(row_idx, &mut row_ui);
                                     },
                                 );
+                                // Only focus the table container if clicking the
+                                // row did not target a focusable child inside a cell.
+                                let child_focused = ui.focus_target.is_some_and(|t| {
+                                    ui.focusables[focusables_start..].contains(&t)
+                                });
+                                if clicked && !child_focused {
+                                    *ui.focus = Some(table_id);
+                                    ui.focus_target = Some(table_id);
+                                }
                             }
                         },
                     );
@@ -776,6 +854,7 @@ mod tests {
     use crate::effect::Task;
     use crate::panels::TopBottomPanel;
     use crate::ui::{FrameInput, Program, TestHarness};
+    use crate::widget::TextEdit;
     use irui_core::core::Size;
 
     #[test]
@@ -785,6 +864,7 @@ mod tests {
             rows_built: usize,
             last_sort: Option<(usize, SortOrder)>,
             context_action_row: Option<usize>,
+            total_rows: usize,
         }
         impl Default for State {
             fn default() -> Self {
@@ -793,6 +873,7 @@ mod tests {
                     rows_built: 0,
                     last_sort: None,
                     context_action_row: None,
+                    total_rows: 100_000,
                 }
             }
         }
@@ -816,7 +897,7 @@ mod tests {
                         Column::remainder().header("Item").sortable(true),
                     ])
                     .row_height(28.0)
-                    .show(ui, &mut m.table, 100_000, |idx, row| {
+                    .show(ui, &mut m.table, m.total_rows, |idx, row| {
                         m.rows_built += 1;
                         row.cell(|ui| ui.label(format!("ID-{idx}")));
                         row.cell(|ui| ui.label(format!("Item {idx}")));
@@ -849,7 +930,15 @@ mod tests {
             h.app.model.rows_built
         );
 
-        // Sort header click toggles Ascending -> Descending.
+        // Header and body columns align pixel-for-pixel even with resizable col + scrollbar.
+        let item_hdr = h.app.find_rect("Item").expect("Item header");
+        let item_cell = h.app.find_rect("Item 0").expect("Item 0 cell");
+        assert!(
+            (item_hdr.x - item_cell.x).abs() < 1.0,
+            "header/body misaligned: hdr={item_hdr:?}, cell={item_cell:?}"
+        );
+
+        // Sort header click toggles Ascending -> Descending on the exact click frame.
         assert!(h.click_text("ID"));
         assert_eq!(h.app.model.last_sort, Some((0, SortOrder::Ascending)));
         assert!(h.texts().iter().any(|t| t == "ID ^"));
@@ -857,11 +946,11 @@ mod tests {
         assert_eq!(h.app.model.last_sort, Some((0, SortOrder::Descending)));
         assert!(h.texts().iter().any(|t| t == "ID v"));
 
-        // Column drag resize widens column 0.
+        // Column drag resize widens column 0 (handle sits on inner right edge of col 0).
         let w_before = h.app.model.table.column_widths()[0];
         let id_hdr = h.app.find_rect("ID v").expect("header");
         h.drag(
-            Point::new(93.0, id_hdr.y + id_hdr.h * 0.5),
+            Point::new(88.0, id_hdr.y + id_hdr.h * 0.5),
             Point::new(150.0, id_hdr.y + id_hdr.h * 0.5),
         );
         let w_after = h.app.model.table.column_widths()[0];
@@ -870,7 +959,7 @@ mod tests {
             "column width should grow after drag: before={w_before}, after={w_after}"
         );
 
-        // Row click selects and keyboard Down advances selection.
+        // Row click selects; Down and PageDown advance selection.
         assert!(h.click_text("Item 2"));
         assert_eq!(h.app.model.table.selected(), Some(2));
         h.frame(&FrameInput {
@@ -878,6 +967,20 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(h.app.model.table.selected(), Some(3));
+        h.frame(&FrameInput {
+            key: Some(KeyAction::PageDown),
+            ..Default::default()
+        });
+        assert!(
+            h.app.model.table.selected().unwrap() > 6,
+            "PageDown should advance selection by one page, got {:?}",
+            h.app.model.table.selected()
+        );
+        h.frame(&FrameInput {
+            key: Some(KeyAction::Home),
+            ..Default::default()
+        });
+        assert_eq!(h.app.model.table.selected(), Some(0));
 
         // Right-clicking row 1 selects it and opens row-scoped context menu across frames.
         assert!(h.right_click_text("Item 1"));
@@ -900,6 +1003,18 @@ mod tests {
             h.app.model.table.first_visible_row()
         );
 
+        // Shrinking total_rows clears any stale open row context menu cleanly.
+        h.frame(&FrameInput {
+            key: Some(KeyAction::Home),
+            ..Default::default()
+        });
+        h.frame(&FrameInput::default());
+        assert!(h.right_click_text("Item 2"));
+        assert!(h.texts().iter().any(|t| t == "Delete Row"));
+        h.app.model.total_rows = 1;
+        h.frame(&FrameInput::default());
+        assert!(!h.texts().iter().any(|t| t == "Delete Row"));
+
         // Steady idle frame hits the skip gate.
         h.frame(&FrameInput::default());
         let idle = h.frame(&FrameInput::default());
@@ -907,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn table_handles_zero_rows_one_row_and_tiny_viewport_without_panicking() {
+    fn table_handles_zero_rows_one_row_tiny_viewport_and_inverted_min_max() {
         struct EdgeProg;
         impl Program for EdgeProg {
             type Model = usize;
@@ -917,7 +1032,13 @@ mod tests {
             }
             fn view(count: &mut usize, ui: &mut Ui<'_, ()>) {
                 Table::new("edge")
-                    .columns([Column::fixed(80.0).header("A"), Column::remainder().header("B")])
+                    .columns([
+                        Column::fixed(80.0)
+                            .header("A")
+                            .max_width(100.0)
+                            .min_width(200.0),
+                        Column::remainder().header("B"),
+                    ])
                     .show_auto(ui, *count, |i, row| {
                         row.cell(|ui| ui.label(i.to_string()));
                         row.cell(|ui| ui.label("ok"));
@@ -935,5 +1056,39 @@ mod tests {
             let idle = h.frame(&FrameInput::default());
             assert!(idle.skipped);
         }
+    }
+
+    #[test]
+    fn table_row_click_preserves_focus_on_cell_text_edit() {
+        #[derive(Default)]
+        struct State {
+            table: TableState,
+            cell_text: String,
+        }
+        struct CellProg;
+        impl Program for CellProg {
+            type Model = State;
+            type Msg = ();
+            fn update(_: &mut State, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view(m: &mut State, ui: &mut Ui<'_, ()>) {
+                Table::new("editable")
+                    .columns([Column::remainder().header("Edit")])
+                    .row_height(36.0)
+                    .show(ui, &mut m.table, 1, |_, row| {
+                        row.cell(|ui| {
+                            ui.add(TextEdit::singleline(&mut m.cell_text).hint_text("Cell"));
+                        });
+                    });
+            }
+        }
+
+        let mut h = TestHarness::<CellProg>::new(State::default(), Size::new(300.0, 140.0));
+        h.frame(&FrameInput::default());
+        let input = h.find_all_access(irui_core::tree::AccessRole::TextInput)[0].id;
+        assert!(h.click_access(input));
+        h.type_text("hi");
+        assert_eq!(h.app.model.cell_text, "hi");
     }
 }

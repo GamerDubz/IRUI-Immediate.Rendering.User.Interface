@@ -97,6 +97,34 @@ impl ScrollController {
     pub fn first_visible_row(&self) -> usize {
         self.offset as usize
     }
+    /// Advances `offset` by wheel/pending deltas and reveals any pending row,
+    /// returning the clamped visible row range for `page` rows.
+    pub(crate) fn resolve_visible_range(
+        &mut self,
+        total: usize,
+        page: usize,
+        wheel_px: f32,
+    ) -> std::ops::Range<usize> {
+        if total == 0 || page == 0 {
+            self.offset = 0.0;
+            self.pending_delta = 0.0;
+            self.pending_row = None;
+            return 0..0;
+        }
+        let page = page.min(total);
+        if wheel_px != 0.0 && wheel_px.is_finite() {
+            self.pending_delta += f64::from(wheel_px) / f64::from(self.row_height);
+        }
+        let delta = std::mem::take(&mut self.pending_delta);
+        let max_off = (total - page) as f64;
+        self.offset = (self.offset + delta).clamp(0.0, max_off);
+        if let Some(row) = self.pending_row.take() {
+            self.reveal(row.min(total - 1), page);
+            self.offset = self.offset.clamp(0.0, max_off);
+        }
+        let first = self.first_visible_row().min(total - page);
+        first..(first + page)
+    }
     fn reveal(&mut self, index: usize, page: usize) {
         let first = self.first_visible_row();
         if index < first {
@@ -537,7 +565,7 @@ pub struct Ui<'a, M> {
     pub(crate) focus: &'a mut Option<NodeId>,
     prev_focus: Option<NodeId>,
     pub(crate) focus_target: Option<NodeId>,
-    focusables: &'a mut Vec<NodeId>,
+    pub(crate) focusables: &'a mut Vec<NodeId>,
     focused_button: Option<usize>,
     memo: &'a mut MemoCache,
     lazy_pairs: Vec<(usize, u32)>,
@@ -930,7 +958,7 @@ impl<'a, M> Ui<'a, M> {
         self.prev_rect(id)
     }
     pub(crate) fn focus_state_for(&self, id: NodeId) -> (bool, bool, bool) {
-        let has_focus = self.focus_target == Some(id);
+        let has_focus = !self.blocked_by_modal() && self.focus_target == Some(id);
         let had_focus = self.prev_focus == Some(id);
         (has_focus, has_focus && !had_focus, !has_focus && had_focus)
     }

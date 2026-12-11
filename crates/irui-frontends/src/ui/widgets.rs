@@ -376,7 +376,9 @@ impl<M> Ui<'_, M> {
         outer_style.justify = Justify::Start;
         outer_style.clip = true;
 
-        let bounded_y = outer_style.height.is_some() || outer_style.grow > 0.0;
+        let bounded_y = outer_style.height.is_some()
+            || outer_style.grow > 0.0
+            || (enable_y && self.parent_direction() == Direction::Row);
         let offset = Point::new(state.offset_x, state.offset_y);
         let scroll_hash = mix_u64(offset.x.to_bits() as u64, offset.y.to_bits() as u64);
         let show_vbar = enable_y && max_y > 0.5 && state.viewport_size.h > 8.0;

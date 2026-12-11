@@ -110,7 +110,7 @@ impl Program for Counter {
 
 | Iced | IRUI | Notes |
 | --- | --- | --- |
-| `iced::application(boot, update, view).run()` | `irui::application(boot, update, view).run()` | `.title(..)` and `.window_size(..)` work as in Iced. `.into_harness()` gives you a headless test app. |
+| `iced::application(boot, update, view).run()` | `irui::application(boot, update, view).run()` | `.title(..)`, `.window_size(..)`, `.theme(..)`, `.theme_fn(..)`, `.subscription(..)`, `.run_tui()`, `.run_native()`, and `.into_harness()` all work on the builder. |
 | `fn view(&State) -> Element<Message>` | `fn view(&State, ui: &mut Ui<'_, Message>)` | Add widgets to `ui` in order. You can use `if`, `for` and `match` around them directly. |
 | `column![a, b]` / `row![a, b]` | `ui.column(style, \|ui\| { ..; .. })` / `ui.row(..)` | |
 | `.padding(20)` / `.spacing(10)` | `Style::default().padding_all(20.0).gap(10.0)` | `.padding([8.0, 4.0].into())` works too. |
@@ -121,11 +121,11 @@ impl Program for Counter {
 | `text(value).size(50)` | `ui.add(text(value).size(50.0))`, or `ui.label(&value.to_string())` | |
 | `checkbox(v).label("x").on_toggle(Msg::T)` | the same, inside `ui.add(..)` | |
 | `slider(0.0..=100.0, v, Msg::V).step(1.0)` | the same, inside `ui.add(..)` | |
-| `text_input("placeholder", &v).on_input(Msg::Changed)` | the same, inside `ui.add(..)` | `on_submit` isn't supported yet. |
-| `scrollable(..)` | `ui.virtual_scroll(..)` / `ui.virtual_list(..)` | Only visible rows are built. |
+| `text_input("placeholder", &v).on_input(Msg::Changed)` | the same, inside `ui.add(..)` | `.on_submit(Msg::Submit)` is also supported. |
+| `scrollable(..)` | `ScrollArea::vertical/horizontal/both().show(ui, ..)` or `Table::new(..)` / `ui.virtual_scroll(..)` | Auto-persisted smooth 2D scrolling; `Table` and `virtual_scroll` only build visible rows. |
 | `Task<Message>` returned from `update` | `Task<Message>` (`none`, `done`, `perform`, `batch`, `map`, `abortable`...) | With `irui::application`, `update` may return `()` or a `Task`, as in Iced. See `examples/effects.rs`. |
-| `Subscription` (`time::every`) | `Program::subscription` returning `Subscription::every(period, msg)` | |
-| `Theme::Dark` / `.theme(..)` | `ui.set_theme(Theme::dark())` or `App::set_theme(..)`; `Style` per widget | |
+| `Subscription` (`time::every`) | `application(...).subscription(\|s\| ..)` or `Program::subscription` returning `Subscription::every(period, msg)` | |
+| `Theme::Dark` / `.theme(..)` | `application(...).theme(Theme::dark())`, `.theme_fn(\|s\| ..)`, or `ui.set_theme(..)` | |
 | `iced_test::simulator` | `TestHarness` (`click_text`, `type_text`, `find_access`, `a11y_snapshot`) | Built in. See [Testing](../../TESTING.md). |
 | `widget::Id` / `keyed_column` | `ui.key(u64)` before a widget, or `ui.scope("name", \|ui\| ..)` | Identity otherwise comes from the call site and order. |
 
