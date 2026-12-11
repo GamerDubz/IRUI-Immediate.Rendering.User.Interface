@@ -4212,7 +4212,13 @@ impl<P: Program> App<P> {
         }
 
         marks[1] = ts();
-        let dmg_bounds = damage.bounds();
+        let dmg_bounds = if track_ink {
+            // Ink damage is clipped to the CPU surface below. Limit scene
+            // construction first so offscreen changes do not trigger shaping.
+            damage.bounds().intersect(vp_rect)
+        } else {
+            damage.bounds()
+        };
         let previous_clips: Vec<_> = if d.cpu_render && !identical {
             clip_commands(&d.scene).collect()
         } else {

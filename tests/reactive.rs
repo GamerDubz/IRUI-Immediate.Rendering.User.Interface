@@ -388,3 +388,27 @@ fn reactive_tracks_multiple_signals_and_shape_changes() {
     let s = app.frame(&idle());
     assert!(s.skipped && app.model.builds.get() == 3);
 }
+
+#[cfg(feature = "shaped-text")]
+#[test]
+fn changing_all_shaped_rows_keeps_offscreen_text_out_of_the_cpu_scene() {
+    let viewport = Size::new(350.0, 140.0);
+    let text = Rc::new(CosmicTextSystem::new());
+    let mut incremental = App::<RowsApp>::new(Rows::new(150), viewport);
+    let mut reference = App::<RowsApp>::new(Rows::new(150), viewport);
+    incremental.set_text_system(text.clone());
+    reference.set_text_system(text);
+    incremental.frame(&idle());
+
+    for cell in incremental.model.cells.iter().chain(&reference.model.cells) {
+        cell.set(7);
+    }
+    incremental.frame(&idle());
+    reference.frame(&idle());
+
+    let text = incremental.scene_texts();
+    assert!(text.iter().any(|row| row == "row 0 = 7"));
+    assert!(!text.iter().any(|row| row == "row 149 = 7"));
+    assert_eq!(incremental.renderer.fb, reference.renderer.fb);
+    assert!(incremental.frame(&idle()).skipped);
+}

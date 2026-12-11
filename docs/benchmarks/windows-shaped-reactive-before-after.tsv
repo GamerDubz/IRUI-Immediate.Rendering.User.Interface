@@ -1,0 +1,73 @@
+trial	build	workload	samples	mean_us	p50_us	p95_us	p99_us	max_us
+1	before	plain: idle	200	990.446	932.7	1375.6	1413.3	1454.7
+1	before	plain: one row changes	200	1604.079	1486.9	2135.5	2850.1	3990.2
+1	before	plain: all rows change	120	98601.352	98076.2	103972.6	107790.1	109017.4
+1	before	reactive: idle	200	126.308	120.6	132.6	208.9	352.7
+1	before	reactive: one row changes	200	500.157	468.2	721.3	764.7	1187.7
+1	before	reactive: all rows change	120	96650.265	95792.0	103423.9	104654.4	106323.8
+1	after	plain: idle	200	952.929	918.2	1150.5	1389.6	1714.2
+1	after	plain: one row changes	200	1249.391	1202.9	1564.5	1878.8	1900.3
+1	after	plain: all rows change	120	49940.394	49247.3	55250.9	61790.9	64745.9
+1	after	reactive: idle	200	125.733	123.3	133.1	182.3	197.3
+1	after	reactive: one row changes	200	302.13	280.3	444.4	557.6	778.5
+1	after	reactive: all rows change	120	47285.401	46842.3	51069.9	51985.8	53779.2
+2	after	plain: idle	200	1431.682	1093.6	2521.3	2783.3	3462.3
+2	after	plain: one row changes	200	1242.521	1207.3	1465.4	1791.5	1923.1
+2	after	plain: all rows change	120	47308.582	46615.2	51951.6	53259.8	55412.4
+2	after	reactive: idle	200	132.788	120.7	213.2	228.5	242.0
+2	after	reactive: one row changes	200	334.538	291.9	536.5	698.0	876.6
+2	after	reactive: all rows change	120	49595.398	49252.7	53133.9	54848.3	56581.4
+2	before	plain: idle	200	987.449	933.2	1211.8	1390.0	1475.4
+2	before	plain: one row changes	200	1486.589	1424.4	1693.2	2151.1	3499.2
+2	before	plain: all rows change	120	98256.18	97499.5	103543.1	106632.4	108403.3
+2	before	reactive: idle	200	130.244	120.4	207.2	223.3	514.8
+2	before	reactive: one row changes	200	487.925	466.4	569.4	782.3	1111.1
+2	before	reactive: all rows change	120	96990.096	96410.3	103934.3	108069.6	108507.4
+3	before	plain: idle	200	948.428	924.3	1084.0	1222.2	1351.4
+3	before	plain: one row changes	200	1494.558	1421.9	1856.3	2145.6	3505.7
+3	before	plain: all rows change	120	100016.023	99144.3	106111.4	109379.7	111180.2
+3	before	reactive: idle	200	183.403	181.2	192.5	218.1	224.2
+3	before	reactive: one row changes	200	515.169	468.9	811.3	1444.0	1658.7
+3	before	reactive: all rows change	120	98242.283	95898.3	104994.0	116493.9	213978.0
+3	after	plain: idle	200	948.249	920.7	1175.7	1350.7	1393.7
+3	after	plain: one row changes	200	1284.758	1200.0	1639.1	2268.9	2349.8
+3	after	plain: all rows change	120	49217.063	48736.7	53273.0	56041.5	57459.3
+3	after	reactive: idle	200	191.898	186.6	218.4	248.7	285.9
+3	after	reactive: one row changes	200	329.945	300.2	465.9	554.1	1012.3
+3	after	reactive: all rows change	120	48017.024	47207.4	53123.6	54745.8	56522.3
+4	after	plain: idle	200	953.538	925.2	1066.1	1402.4	1718.3
+4	after	plain: one row changes	200	1202.885	1186.4	1266.2	1528.2	1665.3
+4	after	plain: all rows change	120	48711.452	48120.0	52279.7	54438.5	55068.7
+4	after	reactive: idle	200	125.091	121.2	133.7	210.4	213.0
+4	after	reactive: one row changes	200	292.103	280.2	366.7	436.5	645.0
+4	after	reactive: all rows change	120	48007.023	47486.2	51757.9	53479.5	53988.9
+4	before	plain: idle	200	952.735	932.1	1053.9	1328.1	1599.3
+4	before	plain: one row changes	200	1483.118	1426.7	1707.9	2064.6	4231.3
+4	before	plain: all rows change	120	100021.999	99467.0	105835.7	111748.6	116746.6
+4	before	reactive: idle	200	127.526	120.5	156.6	218.5	427.4
+4	before	reactive: one row changes	200	479.632	464.9	532.1	736.6	1126.5
+4	before	reactive: all rows change	120	96410.882	95566.5	102793.3	105933.4	106790.8
+5	before	plain: idle	200	1003.39	934.0	1320.6	1515.9	1554.9
+5	before	plain: one row changes	200	1503.632	1420.9	1903.0	2492.8	3898.3
+5	before	plain: all rows change	120	97337.153	95703.7	104053.8	110929.6	183947.5
+5	before	reactive: idle	200	173.047	198.2	207.6	220.6	245.1
+5	before	reactive: one row changes	200	529.562	489.2	759.9	912.0	1203.5
+5	before	reactive: all rows change	120	96946.487	95966.6	102712.2	108023.7	120258.9
+5	after	plain: idle	200	922.736	914.0	976.1	1194.6	1259.4
+5	after	plain: one row changes	200	1292.299	1204.6	1556.6	1820.3	2830.6
+5	after	plain: all rows change	120	50079.009	49401.7	55006.1	57393.2	59137.4
+5	after	reactive: idle	200	124.781	120.3	132.5	222.5	224.9
+5	after	reactive: one row changes	200	284.749	279.0	309.3	358.1	425.3
+5	after	reactive: all rows change	120	48630.111	47277.7	52715.5	73221.5	100923.5
+6	after	plain: idle	200	942.792	922.1	1011.7	1409.5	1453.2
+6	after	plain: one row changes	200	1285.565	1205.3	1713.0	2047.0	2342.1
+6	after	plain: all rows change	120	50024.104	49324.6	56297.8	58109.0	58588.2
+6	after	reactive: idle	200	126.532	120.5	158.2	180.8	216.5
+6	after	reactive: one row changes	200	292.044	283.4	339.7	381.8	386.1
+6	after	reactive: all rows change	120	47592.112	46998.3	52521.1	54954.7	55107.9
+6	before	plain: idle	200	955.458	932.7	1019.3	1200.3	1339.5
+6	before	plain: one row changes	200	1452.031	1411.7	1534.5	2143.4	3474.0
+6	before	plain: all rows change	120	99379.188	98320.4	105311.9	114804.6	115716.6
+6	before	reactive: idle	200	122.63	116.9	132.7	220.9	303.9
+6	before	reactive: one row changes	200	494.831	467.8	718.2	915.4	1126.2
+6	before	reactive: all rows change	120	98164.904	96621.1	107074.7	132716.5	145913.1
