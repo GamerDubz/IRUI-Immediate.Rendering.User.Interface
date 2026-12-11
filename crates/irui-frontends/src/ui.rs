@@ -467,9 +467,9 @@ impl MemoCache {
         let old_len = self.entries.len();
         let mut remap = vec![u32::MAX; old_len];
         let mut write = 0usize;
-        for read in 0..old_len {
+        for (read, slot) in remap.iter_mut().enumerate() {
             if self.entries[read].last_frame == frame {
-                remap[read] = write as u32;
+                *slot = write as u32;
                 if write != read {
                     self.entries.swap(write, read);
                 }
@@ -492,41 +492,35 @@ impl MemoCache {
 }
 
 #[derive(Default)]
-struct RegionDeps {
-    dep0: (u64, u64),
-    len: u8,
-    extra: Option<Box<Vec<(u64, u64)>>>,
+enum RegionDeps {
+    #[default]
+    Empty,
+    One((u64, u64)),
+    Many(Box<[(u64, u64)]>),
 }
 
 impl RegionDeps {
     #[inline(always)]
     fn is_empty(&self) -> bool {
-        self.len == 0
+        matches!(self, Self::Empty)
     }
     #[inline(always)]
     fn as_slice(&self) -> &[(u64, u64)] {
-        match self.len {
-            0 => &[],
-            1 => std::slice::from_ref(&self.dep0),
-            _ => self.extra.as_deref().map_or(&[], Vec::as_slice),
+        match self {
+            Self::Empty => &[],
+            Self::One(dep) => std::slice::from_ref(dep),
+            Self::Many(deps) => deps,
         }
     }
     #[inline]
     fn set_from(&mut self, src: &[(u64, u64)]) {
-        match src.len() {
-            0 => {
-                self.len = 0;
-            }
-            1 => {
-                self.len = 1;
-                self.dep0 = src[0];
-            }
-            _ => {
-                self.len = 2;
-                let v = self.extra.get_or_insert_with(|| Box::new(Vec::new()));
-                v.clear();
-                v.extend_from_slice(src);
-            }
+        match src {
+            [] => *self = Self::Empty,
+            [dep] => *self = Self::One(*dep),
+            _ => match self {
+                Self::Many(deps) if deps.len() == src.len() => deps.copy_from_slice(src),
+                _ => *self = Self::Many(src.into()),
+            },
         }
     }
 }

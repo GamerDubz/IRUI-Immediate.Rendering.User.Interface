@@ -1326,19 +1326,31 @@ impl SignalState {
 const FAST_TRACK_TOKEN: usize = usize::MAX;
 
 #[cfg(feature = "std")]
-thread_local! {
-    // Non-Drop `const` cells compile to direct `#[thread_local]` loads/stores
-    // with zero lazy-init guard or destructor registration overhead.
-    static SIGNAL_EPOCH: Cell<u64> = const { Cell::new(1) };
-    static LAST_CHANGED_SIGNAL: Cell<u64> = const { Cell::new(0) };
-    static TRACK_DEPTH: Cell<u32> = const { Cell::new(0) };
-    static FAST_ACTIVE: Cell<bool> = const { Cell::new(false) };
-    static FAST_ID: Cell<u64> = const { Cell::new(0) };
-    static FAST_VER: Cell<u64> = const { Cell::new(0) };
-    static SIGNAL_STATE: RefCell<SignalState> = const { RefCell::new(SignalState::new()) };
-    static WAKERS: RefCell<Vec<alloc::sync::Arc<dyn Fn() + Send + Sync>>> = const { RefCell::new(Vec::new()) };
-    static WAKER_COUNT: Cell<usize> = const { Cell::new(0) };
+// Clippy 1.99 reports this lint on already-const Windows GNU thread locals.
+#[cfg_attr(
+    all(windows, target_env = "gnu"),
+    allow(clippy::missing_const_for_thread_local)
+)]
+mod signal_tls {
+    use super::{Cell, RefCell, SignalState};
+    use alloc::vec::Vec;
+
+    thread_local! {
+        // Non-Drop cells can use direct TLS loads without a lazy-init guard.
+        pub(super) static SIGNAL_EPOCH: Cell<u64> = const { Cell::new(1) };
+        pub(super) static LAST_CHANGED_SIGNAL: Cell<u64> = const { Cell::new(0) };
+        pub(super) static TRACK_DEPTH: Cell<u32> = const { Cell::new(0) };
+        pub(super) static FAST_ACTIVE: Cell<bool> = const { Cell::new(false) };
+        pub(super) static FAST_ID: Cell<u64> = const { Cell::new(0) };
+        pub(super) static FAST_VER: Cell<u64> = const { Cell::new(0) };
+        pub(super) static SIGNAL_STATE: RefCell<SignalState> = const { RefCell::new(SignalState::new()) };
+        pub(super) static WAKERS: RefCell<Vec<alloc::sync::Arc<dyn Fn() + Send + Sync>>> = const { RefCell::new(Vec::new()) };
+        pub(super) static WAKER_COUNT: Cell<usize> = const { Cell::new(0) };
+    }
 }
+
+#[cfg(feature = "std")]
+use signal_tls::*;
 
 #[cfg(feature = "std")]
 #[cold]
