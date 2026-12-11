@@ -174,6 +174,7 @@ cargo-semver-checks.
 ## Documentation
 
 - [Guide](GUIDE.md): state, signals, virtual lists and custom widgets
+- [Roadmap](ROADMAP.md)
 - [Examples](examples/README.md): Studio, to-do, layouts and workbench walkthroughs
 - [App kit](docs/APP_KIT.md): undo/redo, toasts, command palettes and saved state
 - [Switching to IRUI](docs/migrating/README.md): guides for egui, Iced and other frameworks' users
