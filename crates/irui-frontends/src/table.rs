@@ -23,7 +23,7 @@
 //! ```
 
 use irui_core::core::{
-    fnv1a, mix_u64, Align, Color, CursorIcon, Edges, Justify, KeyAction, NodeId, Point, Style,
+    fnv1a, mix_u64, Align, CursorIcon, Edges, Justify, KeyAction, NodeId, Point, Style,
 };
 use irui_core::tree::Kind;
 
@@ -584,8 +584,8 @@ impl Table {
         }
 
         // Vertical scrollbar drag.
-        let prev_vtrack = ui.prev_rect(vtrack_id);
-        if show_vbar {
+        if show_vbar && (ui.input().click_edge || ui.input().mouse_down) {
+            let prev_vtrack = ui.prev_rect(vtrack_id);
             if let (Some((m, _)), Some(tr)) = (ui.pointer_drag(vtrack_id, prev_vtrack), prev_vtrack)
             {
                 let ratio = (visible_rows as f32 / total_rows.max(1) as f32).clamp(0.0, 1.0);
@@ -656,9 +656,9 @@ impl Table {
                             _ => "",
                         };
                         let label_text = if indicator.is_empty() {
-                            col.header.clone()
+                            std::borrow::Cow::Borrowed(col.header.as_str())
                         } else {
-                            format!("{}{indicator}", col.header)
+                            std::borrow::Cow::Owned(format!("{}{indicator}", col.header))
                         };
 
                         ui.container(cell_style, |ui| {
@@ -671,7 +671,10 @@ impl Table {
                                     .padding(Edges::symmetric(8.0, 0.0))
                                     .clip(),
                                 |ui| {
-                                    ui.label_styled(&label_text, Style::default().fg(t.text));
+                                    ui.label_styled(
+                                        label_text.as_ref(),
+                                        Style::default().fg(t.text),
+                                    );
                                 },
                             );
                             if col.resizable {
@@ -719,17 +722,31 @@ impl Table {
                                 .scroll
                                 .resolve_visible_range(total_rows, visible_rows, wheel);
                         let selected_ref = &mut state.selected;
+                        let has_mouse = ui.input().mouse.is_some();
+                        let has_access_click = ui.input().access_click.is_some();
+                        let stripe_bg = t.background.lerp(t.surface, 0.5);
+                        let selected_bg = t.accent.with_alpha(55);
                         for row_idx in range {
                             let row_key = mix_u64(ROW_SALT, row_idx as u64);
                             ui.key(row_key);
-                            let row_id = ui.node_id_peek(Kind::Container);
-                            let row_prev = ui.prev_rect(row_id);
-                            let hovered = !ui.blocked_by_modal()
-                                && row_prev.is_some_and(|r| ui.hovered_rect(r));
-                            let clicked = ui.activated(row_id);
-                            let double_clicked = clicked && ui.input().click_count >= 2;
-                            let right_clicked =
-                                !ui.blocked_by_modal() && ui.input().right_click && hovered;
+                            let (hovered, clicked, double_clicked, right_clicked, row_prev) =
+                                if has_mouse || has_access_click {
+                                    let row_id = ui.node_id_peek(Kind::Container);
+                                    let row_prev =
+                                        has_mouse.then(|| ui.prev_rect(row_id)).flatten();
+                                    let blocked = ui.blocked_by_modal();
+                                    let hovered =
+                                        !blocked && row_prev.is_some_and(|r| ui.hovered_rect(r));
+                                    let clicked = !blocked
+                                        && (ui.input().access_click == Some(row_id)
+                                            || (ui.input().click_edge && hovered));
+                                    let double_clicked = clicked && ui.input().click_count >= 2;
+                                    let right_clicked =
+                                        !blocked && ui.input().right_click && hovered;
+                                    (hovered, clicked, double_clicked, right_clicked, row_prev)
+                                } else {
+                                    (false, false, false, false, None)
+                                };
 
                             if clicked {
                                 resp.clicked_row = Some(row_idx);
@@ -757,42 +774,39 @@ impl Table {
                             }
 
                             let is_selected = *selected_ref == Some(row_idx);
-                            let bg = if is_selected {
-                                t.accent.with_alpha(55)
+                            let mut row_style = Style::default()
+                                .height(row_height)
+                                .align(Align::Center)
+                                .clip();
+                            if is_selected {
+                                row_style = row_style.bg(selected_bg);
                             } else if hovered {
-                                t.surface_raised
+                                row_style = row_style.bg(t.surface_raised);
                             } else if striped && row_idx % 2 == 1 {
-                                t.background.lerp(t.surface, 0.5)
-                            } else {
-                                Color::TRANSPARENT
-                            };
+                                row_style = row_style.bg(stripe_bg);
+                            }
 
                             let focusables_start = ui.focusables.len();
-                            ui.row(
-                                Style::default()
-                                    .height(row_height)
-                                    .bg(bg)
-                                    .align(Align::Center)
-                                    .clip(),
-                                |ui| {
-                                    let mut row_ui = RowUi {
-                                        ui,
-                                        columns,
-                                        widths,
-                                        col_idx: 0,
-                                        row_height,
-                                    };
-                                    render_row(row_idx, &mut row_ui);
-                                },
-                            );
+                            ui.row(row_style, |ui| {
+                                let mut row_ui = RowUi {
+                                    ui,
+                                    columns,
+                                    widths,
+                                    col_idx: 0,
+                                    row_height,
+                                };
+                                render_row(row_idx, &mut row_ui);
+                            });
                             // Only focus the table container if clicking the
                             // row did not target a focusable child inside a cell.
-                            let child_focused = ui
-                                .focus_target
-                                .is_some_and(|t| ui.focusables[focusables_start..].contains(&t));
-                            if clicked && !child_focused {
-                                *ui.focus = Some(table_id);
-                                ui.focus_target = Some(table_id);
+                            if clicked {
+                                let child_focused = ui.focus_target.is_some_and(|t| {
+                                    ui.focusables[focusables_start..].contains(&t)
+                                });
+                                if !child_focused {
+                                    *ui.focus = Some(table_id);
+                                    ui.focus_target = Some(table_id);
+                                }
                             }
                         }
                     });

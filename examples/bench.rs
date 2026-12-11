@@ -1,6 +1,8 @@
 //! Headless frame-cost benchmark (~250-node tree). Run: cargo run --release --example bench
 use irui::*;
 use std::time::Instant;
+mod bench_support;
+use bench_support::{configure_text, measure, report};
 
 struct Model {
     tick: Signal<u64>,
@@ -36,23 +38,11 @@ impl ImmediateApp for Model {
     }
 }
 
-fn timeit(name: &str, iters: u32, mut f: impl FnMut()) {
-    for _ in 0..20 {
-        f();
-    }
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        f();
-    }
-    let el = t0.elapsed();
-    println!(
-        "{name:<38} {:>10.1} us/frame  ({iters} frames in {:.2}s)",
-        el.as_secs_f64() * 1e6 / iters as f64,
-        el.as_secs_f64()
-    );
-}
+const WARMUP_FRAMES: usize = 20;
+const IDLE_FRAMES: usize = 2_000;
 
 fn main() {
+    let start = Instant::now();
     let mut app = App::<BenchApp>::new(
         Model {
             tick: Signal::new(0),
@@ -60,25 +50,45 @@ fn main() {
         },
         Size::new(900.0, 700.0),
     );
+    configure_text(&mut app);
     let s = app.frame(&FrameInput::default());
+    assert!(s.damage_area > 0.0);
+    report(
+        "first CPU paint including app setup",
+        vec![start.elapsed().as_secs_f64() * 1e6],
+    );
     println!(
         "tree: {} nodes, {} items, {} batches",
         s.nodes, s.items, s.batches
     );
-    let (mut skipped, mut tick) = (0u32, 0u64);
-    timeit("idle frame (skipped)", 2000, || {
+    let (mut skipped, mut tick) = (0usize, 0u64);
+    measure("idle frame (skipped)", WARMUP_FRAMES, IDLE_FRAMES, || {
         if app.frame(&FrameInput::default()).skipped {
             skipped += 1;
         }
     });
-    println!("  -> skipped {skipped} / 2000");
-    timeit("signal tick (local damage)", 2000, || {
+    let idle_attempts = IDLE_FRAMES + WARMUP_FRAMES;
+    assert_eq!(skipped, idle_attempts);
+    println!("  -> skipped {skipped} / {idle_attempts} (including warm-up)");
+    measure("signal tick (local damage)", WARMUP_FRAMES, 2000, || {
         tick += 1;
         app.model.tick.set(tick);
         app.frame(&FrameInput::default());
     });
+    measure(
+        "signal tick (forced full repaint)",
+        WARMUP_FRAMES,
+        500,
+        || {
+            tick += 1;
+            app.model.tick.set(tick);
+            app.request_repaint(ROOT_ID);
+            let frame = app.frame(&FrameInput::default());
+            assert!(frame.damage_area >= 900.0 * 700.0);
+        },
+    );
     app.model.churn = true;
-    timeit("structural churn (worst case)", 500, || {
+    measure("structural churn", WARMUP_FRAMES, 500, || {
         tick += 1;
         app.model.tick.set(tick);
         app.frame(&FrameInput::default());

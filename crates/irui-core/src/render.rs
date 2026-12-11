@@ -1025,16 +1025,51 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
         let src_g = color.g as u32;
         let base_a = color.a as f32;
         let mut written = 0u64;
-        // Skip interior rows where only left/right vertical strokes can exist.
+        // Skip interior rows where only left/right vertical strokes can exist,
+        // and fast-path straight horizontal/vertical spans so only the 4 corner
+        // boxes execute SDF `sqrtf`.
         let inner_l = (rect.x + width + 1.0) as i32;
         let inner_r = (ceilf(rect.right() - width - 1.0) as i32).max(inner_l);
         let band_t = (rect.y + rad.max(width) + 1.0) as i32;
         let band_b = (ceilf(rect.bottom() - rad.max(width) - 1.0) as i32).max(band_t);
+        let mut mid_l = (ceilf(rect.x + rad - 0.5) as i32).max(x0);
+        while mid_l < x1 && ((mid_l as f32 + 0.5) - cx).abs() > bx {
+            mid_l += 1;
+        }
+        let mut mid_r = (floorf(rect.right() - rad - 0.5) as i32 + 1).min(x1);
+        while mid_r > mid_l && (((mid_r - 1) as f32 + 0.5) - cx).abs() > bx {
+            mid_r -= 1;
+        }
+        let argb_full = color.to_argb();
         for y in y0..y1 {
             let py = y as f32 + 0.5;
             let dy = (py - cy).abs() - by;
             let row = strip_row::<STRIP>(y as usize, first) * stride;
             let middle_y = y >= band_t && y < band_b && inner_l < inner_r;
+            if middle_y && dy <= 0.0 {
+                // Straight left/right vertical segments: `oy == 0` so no `sqrtf`.
+                for x in (x0..inner_l.min(x1)).chain(inner_r.max(x0)..x1) {
+                    let px = x as f32 + 0.5;
+                    let dx = (px - cx).abs() - bx;
+                    let dist = dx.max(0.0) + dx.max(dy).min(0.0) - rad;
+                    let outer = (0.5 - dist).clamp(0.0, 1.0);
+                    let inner = (0.5 - (dist + width)).clamp(0.0, 1.0);
+                    let cov = (outer - inner).clamp(0.0, 1.0);
+                    if cov > 0.002 {
+                        let a = (cov * base_a + 0.5) as u32;
+                        if a > 0 {
+                            let p = &mut fb[row + x as usize];
+                            *p = if a >= 255 {
+                                argb_full
+                            } else {
+                                Self::blend_swar(*p, src_rb, src_g, a)
+                            };
+                            written += 1;
+                        }
+                    }
+                }
+                continue;
+            }
             let mut paint_px = |x: i32| {
                 let px = x as f32 + 0.5;
                 let dx = (px - cx).abs() - bx;
@@ -1049,7 +1084,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                     if a > 0 {
                         let p = &mut fb[row + x as usize];
                         *p = if a >= 255 {
-                            color.to_argb()
+                            argb_full
                         } else {
                             Self::blend_swar(*p, src_rb, src_g, a)
                         };
@@ -1063,6 +1098,31 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                 }
                 for x in inner_r.max(x0)..x1 {
                     paint_px(x);
+                }
+            } else if dy >= 0.0 && mid_l < mid_r {
+                // Top/bottom corner bands: exact SDF on left/right corners,
+                // constant-coverage span fill across the straight horizontal middle.
+                for x in (x0..mid_l).chain(mid_r..x1) {
+                    paint_px(x);
+                }
+                let dist = dy - rad;
+                let outer = (0.5 - dist).clamp(0.0, 1.0);
+                let inner = (0.5 - (dist + width)).clamp(0.0, 1.0);
+                let cov = (outer - inner).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    let a = (cov * base_a + 0.5) as u32;
+                    if a > 0 {
+                        let dst = &mut fb[row + mid_l as usize..row + mid_r as usize];
+                        if a >= 255 {
+                            dst.fill(argb_full);
+                        } else {
+                            let inv = 255 - a;
+                            let sa_rb = src_rb * a + 0x0080_0080;
+                            let sa_g = src_g * a + 128;
+                            Self::blend_span_pre(dst, sa_rb, sa_g, inv);
+                        }
+                        written += (mid_r - mid_l) as u64;
+                    }
                 }
             } else {
                 for x in x0..x1 {
@@ -1784,9 +1844,9 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
             {
                 let fb = self.fb.as_mut();
                 let mut pos = start;
-                let mut chunk_bx = [0usize; 128];
-                let mut chunk_cm = [[0u16; 5]; 128];
-                let mut chunk_gi = [0u8; 128];
+                let mut chunk_bx = [0u32; 32];
+                let mut chunk_cm = [[0u16; 5]; 32];
+                let mut chunk_gi = [0u8; 32];
                 while pos < bytes.len() {
                     if x >= clip_r {
                         break;
@@ -1797,7 +1857,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                         && (x as usize) + 16 <= stride
                     {
                         let mut k = 0usize;
-                        while pos < bytes.len() && k < 128 {
+                        while pos < bytes.len() && k < 32 {
                             if x >= clip_r {
                                 break;
                             }
@@ -1831,7 +1891,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                                 }
                                 cx += cw;
                             }
-                            chunk_bx[k] = bx;
+                            chunk_bx[k] = bx as u32;
                             chunk_cm[k] = cm;
                             chunk_gi[k] = b - b' ';
                             k += 1;
@@ -1867,7 +1927,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                                             | if bits & 2 != 0 { cm[3] } else { 0 }
                                             | if bits & 1 != 0 { cm[4] } else { 0 };
                                         row_written += mask.count_ones() as u64;
-                                        let bx = chunk_bx[i];
+                                        let bx = chunk_bx[i] as usize;
                                         let r0: &mut [u32; 16] =
                                             (&mut s0[bx..bx + 16]).try_into().unwrap();
                                         let r1: &mut [u32; 16] =
@@ -1894,7 +1954,7 @@ impl<B: AsRef<[u32]> + AsMut<[u32]>> CpuRenderer<B> {
                                             | if bits & 2 != 0 { cm[3] } else { 0 }
                                             | if bits & 1 != 0 { cm[4] } else { 0 };
                                         row_written += mask0.count_ones() as u64;
-                                        let bx = chunk_bx[i];
+                                        let bx = chunk_bx[i] as usize;
                                         for y in y0..y1 {
                                             let base = strip_row::<STRIP>(y, first) * stride + bx;
                                             let r: &mut [u32; 16] =
@@ -2290,6 +2350,82 @@ mod tests {
                     let p = &mut ref_fb[y as usize * 32 + x as usize];
                     *p = CpuRenderer::<Vec<u32>>::blend(*p, if is_b { bdr.unwrap() } else { col });
                     ref_written += 1;
+                }
+            }
+            assert_eq!(fast.fb, ref_fb);
+            assert_eq!(fast.pixels_written, ref_written);
+        }
+    }
+
+    #[test]
+    fn fast_rounded_border_matches_reference() {
+        for (rect, rad, width, col) in [
+            (
+                Rect::new(2.0, 3.0, 26.0, 22.0),
+                6.0,
+                1.0,
+                Color::rgb(60, 60, 72),
+            ),
+            (
+                Rect::new(1.25, 2.75, 25.5, 21.5),
+                5.0,
+                2.5,
+                Color::rgba(220, 140, 40, 180),
+            ),
+            (
+                Rect::new(0.0, 0.0, 14.0, 12.0),
+                2.0,
+                4.0,
+                Color::rgb(100, 200, 255),
+            ),
+            (
+                Rect::new(0.5, 0.5, 30.0, 30.0),
+                0.0,
+                1.0,
+                Color::rgba(255, 255, 255, 128),
+            ),
+        ] {
+            let clip = Rect::new(0.0, 0.0, 32.0, 32.0);
+            let mut fast = CpuRenderer::new(32, 32, Color::BLACK);
+            fast.draw_border_at::<false>(rect, col, rad, width, clip, 0);
+
+            let mut ref_fb = vec![Color::BLACK.to_argb(); 32 * 32];
+            let mut ref_written = 0u64;
+            let r = rect.intersect(clip);
+            let (x0, y0) = (r.x.max(0.0) as i32, r.y.max(0.0) as i32);
+            let (x1, y1) = (
+                (ceilf(r.right()) as i32).min(32),
+                (ceilf(r.bottom()) as i32).min(32),
+            );
+            let rr = rad.max(0.0).min(rect.w * 0.5).min(rect.h * 0.5);
+            let (hx, hy) = (rect.w * 0.5, rect.h * 0.5);
+            let (cx, cy) = (rect.x + hx, rect.y + hy);
+            let (bx, by) = (hx - rr, hy - rr);
+            let src_rb = ((col.r as u32) << 16) | (col.b as u32);
+            let src_g = col.g as u32;
+            let base_a = col.a as f32;
+            for y in y0..y1 {
+                let dy = (y as f32 + 0.5 - cy).abs() - by;
+                for x in x0..x1 {
+                    let dx = (x as f32 + 0.5 - cx).abs() - bx;
+                    let ox = dx.max(0.0);
+                    let oy = dy.max(0.0);
+                    let dist = sqrtf(ox * ox + oy * oy) + dx.max(dy).min(0.0) - rr;
+                    let outer = (0.5 - dist).clamp(0.0, 1.0);
+                    let inner = (0.5 - (dist + width)).clamp(0.0, 1.0);
+                    let cov = (outer - inner).clamp(0.0, 1.0);
+                    if cov > 0.002 {
+                        let a = (cov * base_a + 0.5) as u32;
+                        if a > 0 {
+                            let p = &mut ref_fb[y as usize * 32 + x as usize];
+                            *p = if a >= 255 {
+                                col.to_argb()
+                            } else {
+                                CpuRenderer::<Vec<u32>>::blend_swar(*p, src_rb, src_g, a)
+                            };
+                            ref_written += 1;
+                        }
+                    }
                 }
             }
             assert_eq!(fast.fb, ref_fb);

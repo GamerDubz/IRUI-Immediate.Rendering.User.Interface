@@ -40,6 +40,29 @@ rotates base and candidate over both redraw workloads on a software X11
 display. Physical display latency and cross-framework GPU comparisons require
 separate runs with the same hardware and renderer configuration.
 
+### Windows optimization preflight
+
+The bitmap base was `de68615`. The candidate included the reactive, table,
+software presentation and clip changes. This was an exploratory Windows run
+with three rotated trials per case on a Ryzen 5 2600. Other builds were active
+during collection. Units are µs per sample. [Raw matrix](windows-optimization-matrix.csv)
+
+| Bitmap workload | Base p50 | Candidate p50 | Base p95 | Candidate p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 60-row local damage | 51.2 | 41.6 | 74.7 | 62.1 |
+| 60-row full CPU repaint | 197.2 | 182.8 | 305.3 | 284.7 |
+| Scroll through 100,000 logical table rows | 244.0 | 175.3 | 320.9 | 239.8 |
+| Local update in a clipped dashboard | 3,132.0 | 2,428.2 | 3,654.4 | 2,954.6 |
+| All 2,000 reactive rows change | 6,643.0 | 5,161.6 | 8,520.1 | 7,703.6 |
+
+The shaped runs exposed remaining costs. Updating all reactive rows took
+158.8 ms p50 with reactive tracking and 131.9 ms with plain rebuilds.
+In the same shaped profile, the mixed-script dashboard took 4.05 ms p50,
+pointer input over buttons took 0.73 ms, and wheel scrolling in the rope
+editor took 1.96 ms. With Taffy enabled, the 60-row local update rose from
+0.10 ms to 1.12 ms p50 and virtual table scrolling rose from 0.16 ms to
+0.37 ms. These timings include the whole CPU frame around the solver.
+
 ## Windows 60-row framework comparison
 
 The 900 × 700 fixture builds 60 rows and changes one label each frame. The
