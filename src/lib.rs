@@ -213,7 +213,9 @@ pub use irui_frontends::ui::{
     ScrollAreaState, ScrollController, Stats, TestHarness, TextView, Ui, INTERNER_COMPACT_BYTES,
     ROOT_ID,
 };
-pub use irui_frontends::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
+pub use irui_frontends::widget::{
+    Button, Checkbox, Label, Response, ScrollArea, ScrollAreaOutput, Slider, TextEdit, Widget,
+};
 #[cfg(feature = "rope")]
 pub use irui_layout::rope_editor::RopeEditor;
 #[cfg(feature = "shaped-text")]

@@ -533,7 +533,7 @@ pub struct Ui<'a, M> {
     /// Node ids whose paint must be damaged this frame even if their
     /// structural hash is unchanged (custom-widget internal state changes).
     pub force_damage: Vec<NodeId>,
-    ext: widgets::WidgetState,
+    pub(crate) ext: widgets::WidgetState,
     edit_states: FastMap<NodeId, EditState>,
     clipboard_out: Option<String>,
     ime_area: Option<Rect>,
@@ -818,7 +818,7 @@ impl<'a, M> Ui<'a, M> {
         self.context.as_deref().and_then(|b| b.downcast_ref())
     }
     #[inline]
-    fn prev_rect(&self, id: NodeId) -> Option<Rect> {
+    pub(crate) fn prev_rect(&self, id: NodeId) -> Option<Rect> {
         self.prev_rects.get(id)
     }
     #[inline]
@@ -989,6 +989,43 @@ impl<'a, M> Ui<'a, M> {
     #[track_caller]
     pub fn row(&mut self, s: Style, f: impl FnOnce(&mut Self)) {
         self.container(s.direction(Direction::Row), f)
+    }
+    pub(crate) fn parent_direction(&self) -> Direction {
+        let parent = self.stack.last().expect("ui has a root").arena_idx;
+        self.styles.get(self.arena.get(parent).style).direction
+    }
+    pub(crate) fn fill_style(&self, mut s: Style) -> Style {
+        if s.grow <= 0.0 {
+            s.grow = 1.0;
+        }
+        match self.parent_direction() {
+            Direction::Row => {
+                if s.width.is_none() {
+                    s.width = Some(0.0);
+                }
+            }
+            Direction::Column => {
+                if s.height.is_none() {
+                    s.height = Some(0.0);
+                }
+            }
+        }
+        s.clip = true;
+        s
+    }
+    /// A row that fills remaining space along its parent's main axis and clips
+    /// overflow, without pushing sibling bars or panels off-screen.
+    #[track_caller]
+    pub fn fill_row(&mut self, f: impl FnOnce(&mut Self)) {
+        let s = self.fill_style(Style::default());
+        self.row(s, f);
+    }
+    /// A column that fills remaining space along its parent's main axis and
+    /// clips overflow, without pushing sibling bars or panels off-screen.
+    #[track_caller]
+    pub fn fill_column(&mut self, f: impl FnOnce(&mut Self)) {
+        let s = self.fill_style(Style::default());
+        self.column(s, f);
     }
     /// A container laying out its children in `cols` equal columns, row by row.
     #[track_caller]
@@ -1917,7 +1954,7 @@ impl<'a, M> Ui<'a, M> {
 
     #[track_caller]
     #[inline]
-    fn node_id_peek(&mut self, kind: Kind) -> NodeId {
+    pub(crate) fn node_id_peek(&mut self, kind: Kind) -> NodeId {
         self.resolve_id(kind, std::panic::Location::caller(), false)
             .1
     }
@@ -2624,7 +2661,7 @@ struct AppInner {
     last_hover: Option<NodeId>,
     last_mouse: Option<Point>,
     batches: Vec<Batch>,
-    ext: widgets::WidgetState,
+    pub(crate) ext: widgets::WidgetState,
     /// Physical pixels per logical pixel (HiDPI). 1.0 draws the scene as laid out.
     scale: f32,
     scaled_scene: Vec<DisplayItem>,

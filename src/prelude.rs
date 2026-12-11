@@ -28,7 +28,9 @@ pub use crate::tree::{AccessInfo, AccessRole, CustomWidget, WidgetEvent};
 pub use crate::ui::{
     App, FrameInput, Program, ScrollAreaState, ScrollController, TestHarness, TextView, Ui,
 };
-pub use crate::widget::{Button, Checkbox, Label, Response, Slider, TextEdit, Widget};
+pub use crate::widget::{
+    Button, Checkbox, Label, Response, ScrollArea, ScrollAreaOutput, Slider, TextEdit, Widget,
+};
 
 #[cfg(feature = "window")]
 pub use crate::run;

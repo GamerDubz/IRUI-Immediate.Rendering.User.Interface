@@ -54,6 +54,10 @@ pub(crate) struct WidgetState {
     pub(crate) theme: Theme,
     /// Small per-widget memory (open/closed and similar), keyed by id.
     mem: FastMap<NodeId, u64>,
+    /// Auto-persisted scroll area state keyed by widget id.
+    pub(crate) scroll_areas: FastMap<NodeId, ScrollAreaState>,
+    /// Auto-persisted panel widths and split ratios keyed by widget id.
+    pub(crate) panel_sizes: FastMap<NodeId, f32>,
     /// Floating subtrees built this frame: arena index and requested origin.
     pub(crate) floating: Vec<(usize, Point)>,
     /// Where last frame's floating subtrees ended up; clicks inside them
@@ -218,8 +222,8 @@ impl<M> Ui<'_, M> {
     ///
     /// Handles mouse wheel / trackpad scrolling (vertical and horizontal),
     /// clips children to the viewport bounds, prevents clipped-out children
-    /// from intercepting clicks, and shows a draggable vertical scrollbar
-    /// whenever the content exceeds the viewport height.
+    /// from intercepting clicks, and shows draggable vertical and horizontal
+    /// scrollbars whenever the content exceeds the viewport.
     #[track_caller]
     pub fn scroll_area(
         &mut self,
@@ -227,16 +231,35 @@ impl<M> Ui<'_, M> {
         style: Style,
         f: impl FnOnce(&mut Self),
     ) {
+        self.scroll_area_impl(state, style, true, true, f);
+    }
+
+    #[track_caller]
+    pub(crate) fn scroll_area_impl<R>(
+        &mut self,
+        state: &mut ScrollAreaState,
+        style: Style,
+        enable_x: bool,
+        enable_y: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let t = self.ext.theme;
         let outer_id = self.node_id_peek(Kind::Container);
+        let top_row_key = mix_u64(outer_id, 0x5343_524f_4c4c_5450);
         let vp_key = mix_u64(outer_id, 0x5343_524f_4c4c_5650);
         let content_key = mix_u64(outer_id, 0x5343_524f_4c4c_4354);
         let track_key = mix_u64(outer_id, 0x5343_524f_4c4c_5452);
+        let hrow_key = mix_u64(outer_id, 0x5343_524f_4c4c_4852);
+        let htrack_key = mix_u64(outer_id, 0x5343_524f_4c4c_4854);
 
         // Compute deterministic child ids so we can read previous-frame rects
         // and apply wheel/scrollbar updates before building children.
-        let vp_id = mix_u64(
+        let top_row_id = mix_u64(
             mix_u64(outer_id, Kind::Container as u64 + 1),
+            top_row_key ^ 0x4b45_795f,
+        );
+        let vp_id = mix_u64(
+            mix_u64(top_row_id, Kind::Container as u64 + 1),
             vp_key ^ 0x4b45_795f,
         );
         let content_id = mix_u64(
@@ -244,8 +267,16 @@ impl<M> Ui<'_, M> {
             content_key ^ 0x4b45_795f,
         );
         let track_id = mix_u64(
-            mix_u64(outer_id, Kind::Container as u64 + 1),
+            mix_u64(top_row_id, Kind::Container as u64 + 1),
             track_key ^ 0x4b45_795f,
+        );
+        let hrow_id = mix_u64(
+            mix_u64(outer_id, Kind::Container as u64 + 1),
+            hrow_key ^ 0x4b45_795f,
+        );
+        let htrack_id = mix_u64(
+            mix_u64(hrow_id, Kind::Container as u64 + 1),
+            htrack_key ^ 0x4b45_795f,
         );
 
         let prev_vp = self.prev_rect(vp_id);
@@ -257,19 +288,28 @@ impl<M> Ui<'_, M> {
             state.content_size = Size::new(r.w, r.h);
         }
 
-        let wy = self.scroll_y_over(outer_id);
-        let wx = self.scroll_x_over(outer_id);
-        if wy != 0.0 {
-            state.offset_y += wy;
+        if enable_y {
+            let wy = self.scroll_y_over(outer_id);
+            if wy != 0.0 {
+                state.offset_y += wy;
+            }
+        } else {
+            state.offset_y = 0.0;
         }
-        if wx != 0.0 {
-            state.offset_x += wx;
+        if enable_x {
+            let wx = self.scroll_x_over(outer_id);
+            if wx != 0.0 {
+                state.offset_x += wx;
+            }
+        } else {
+            state.offset_x = 0.0;
         }
 
-        let max_y = state.max_offset_y();
-        let max_x = state.max_offset_x();
+        let max_y = if enable_y { state.max_offset_y() } else { 0.0 };
+        let max_x = if enable_x { state.max_offset_x() } else { 0.0 };
+
         let prev_track = self.prev_rect(track_id);
-        if max_y > 0.5 {
+        if enable_y && max_y > 0.5 {
             if let (Some((m, _)), Some(tr)) = (self.pointer_drag(track_id, prev_track), prev_track)
             {
                 let vp_h = state.viewport_size.h.max(1.0);
@@ -282,12 +322,35 @@ impl<M> Ui<'_, M> {
         }
         self.release_capture(track_id);
 
+        let prev_htrack = self.prev_rect(htrack_id);
+        if enable_x && max_x > 0.5 {
+            if let (Some((m, _)), Some(tr)) =
+                (self.pointer_drag(htrack_id, prev_htrack), prev_htrack)
+            {
+                let vp_w = state.viewport_size.w.max(1.0);
+                let content_w = state.content_size.w.max(vp_w);
+                let thumb_w = (vp_w * (vp_w / content_w)).clamp(24.0_f32.min(vp_w * 0.5), vp_w);
+                let travel = (tr.w - thumb_w).max(1.0);
+                let frac = ((m.x - tr.x - thumb_w * 0.5) / travel).clamp(0.0, 1.0);
+                state.offset_x = frac * max_x;
+            }
+        }
+        self.release_capture(htrack_id);
+
         if prev_vp.is_some() && prev_content.is_some() {
-            state.offset_y = state.offset_y.clamp(0.0, max_y);
-            state.offset_x = state.offset_x.clamp(0.0, max_x);
+            state.offset_y = if enable_y {
+                state.offset_y.clamp(0.0, max_y)
+            } else {
+                0.0
+            };
+            state.offset_x = if enable_x {
+                state.offset_x.clamp(0.0, max_x)
+            } else {
+                0.0
+            };
         } else {
-            state.offset_y = state.offset_y.max(0.0);
-            state.offset_x = state.offset_x.max(0.0);
+            state.offset_y = if enable_y { state.offset_y.max(0.0) } else { 0.0 };
+            state.offset_x = if enable_x { state.offset_x.max(0.0) } else { 0.0 };
         }
 
         let content_style = Style::default()
@@ -303,7 +366,7 @@ impl<M> Ui<'_, M> {
         };
 
         let mut outer_style = style;
-        outer_style.direction = Direction::Row;
+        outer_style.direction = Direction::Column;
         outer_style.padding = Edges::ZERO;
         outer_style.gap = 0.0;
         outer_style.grid_cols = None;
@@ -311,11 +374,27 @@ impl<M> Ui<'_, M> {
         outer_style.justify = Justify::Start;
         outer_style.clip = true;
 
+        let bounded_y = outer_style.height.is_some() || outer_style.grow > 0.0;
         let offset = Point::new(state.offset_x, state.offset_y);
         let scroll_hash = mix_u64(offset.x.to_bits() as u64, offset.y.to_bits() as u64);
-        let show_vbar = max_y > 0.5 && state.viewport_size.h > 8.0;
+        let show_vbar = enable_y && max_y > 0.5 && state.viewport_size.h > 8.0;
+        let show_hbar = enable_x && max_x > 0.5 && state.viewport_size.w > 8.0;
 
+        let mut out = None;
         self.container(outer_style, |ui| {
+            ui.next_key = Some(top_row_key);
+            let mut top_style = Style::default()
+                .row()
+                .grow(1.0)
+                .align(Align::Stretch)
+                .clip();
+            if bounded_y {
+                top_style = top_style.height(0.0);
+            }
+            let top_idx = ui.push_node(Kind::Container, "", top_style, 0.0, false);
+            debug_assert_eq!(ui.arena.get(top_idx).id, top_row_id);
+            ui.push_frame(top_idx);
+
             ui.next_key = Some(vp_key);
             let vp_idx = ui.push_node(
                 Kind::Container,
@@ -345,7 +424,7 @@ impl<M> Ui<'_, M> {
             let ct_idx = ui.push_node(Kind::Container, "", content_style, 0.0, false);
             debug_assert_eq!(ui.arena.get(ct_idx).id, content_id);
             ui.push_frame(ct_idx);
-            f(ui);
+            out = Some(f(ui));
             ui.stack.pop();
 
             if pushed_clip {
@@ -390,7 +469,66 @@ impl<M> Ui<'_, M> {
                 );
                 ui.stack.pop();
             }
+            ui.stack.pop();
+
+            if show_hbar {
+                let vp_w = state.viewport_size.w;
+                let content_w = state.content_size.w.max(vp_w);
+                let thumb_w = (vp_w * (vp_w / content_w)).clamp(24.0_f32.min(vp_w * 0.5), vp_w);
+                let travel = (vp_w - thumb_w).max(0.0);
+                let thumb_left = if max_x > 0.0 {
+                    (state.offset_x / max_x).clamp(0.0, 1.0) * travel
+                } else {
+                    0.0
+                };
+                ui.next_key = Some(hrow_key);
+                let hrow_idx = ui.push_node(
+                    Kind::Container,
+                    "",
+                    Style::default().row().height(8.0).align(Align::Stretch),
+                    0.0,
+                    false,
+                );
+                debug_assert_eq!(ui.arena.get(hrow_idx).id, hrow_id);
+                ui.push_frame(hrow_idx);
+
+                ui.next_key = Some(htrack_key);
+                let htrack_style = Style::default()
+                    .row()
+                    .width(0.0)
+                    .grow(1.0)
+                    .height(8.0)
+                    .padding(Edges {
+                        left: thumb_left,
+                        right: 0.0,
+                        top: 1.0,
+                        bottom: 1.0,
+                    })
+                    .bg(t.track.with_alpha(90))
+                    .cursor(CursorIcon::Pointer);
+                let htrack_idx = ui.push_node(Kind::Container, "", htrack_style, 0.0, false);
+                debug_assert_eq!(ui.arena.get(htrack_idx).id, htrack_id);
+                ui.push_frame(htrack_idx);
+                let thumb_color = if *ui.capture == Some(htrack_id) {
+                    t.accent
+                } else {
+                    t.border_strong
+                };
+                ui.spacer(
+                    Style::default()
+                        .size(thumb_w, 6.0)
+                        .radius(3.0)
+                        .bg(thumb_color),
+                );
+                ui.stack.pop();
+
+                if show_vbar {
+                    ui.spacer(Style::default().size(8.0, 8.0).bg(t.track.with_alpha(90)));
+                }
+                ui.stack.pop();
+            }
         });
+        out.expect("scroll_area container runs its closure")
     }
 
     /// Build `f` on the floating layer with its top-left corner at `pos`

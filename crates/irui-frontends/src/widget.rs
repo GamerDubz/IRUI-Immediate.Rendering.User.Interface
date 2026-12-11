@@ -45,11 +45,13 @@
 //!   send a message with the new one. Nothing changes until `update` stores it.
 
 use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 
-use irui_core::core::{NodeId, Rect, Style};
+use irui_core::core::{Direction, FastHasher, NodeId, Rect, Style};
+use irui_core::tree::Kind;
 
-use crate::ui::Ui;
+use crate::ui::{ScrollAreaState, Ui};
 
 /// What happened to a widget this frame, returned by [`Ui::add`].
 ///
@@ -752,6 +754,163 @@ pub fn text_input<'a, M>(placeholder: &'a str, value: &str) -> TextEdit<'a, M> {
     TextEdit::with(Bound::Value(value.to_owned()), false).hint_text(placeholder)
 }
 
+/// Output returned by [`ScrollArea::show`], combining your closure's return
+/// value with the scroll area's current [`ScrollAreaState`].
+#[derive(Debug, Clone, Copy)]
+pub struct ScrollAreaOutput<R> {
+    /// Value returned by the inner closure.
+    pub inner: R,
+    /// Current scroll offset and measured viewport/content sizes.
+    pub state: ScrollAreaState,
+}
+
+/// An auto-persisted smooth scrollable container, modeled after
+/// `egui::ScrollArea`.
+///
+/// By default it fills the remaining space along its parent's main axis
+/// without pushing sibling bars or panels off-screen. Inside a content-sized
+/// container (such as a `window` or `collapsing` section), call
+/// [`max_height`](Self::max_height) or [`max_width`](Self::max_width).
+///
+/// ```
+/// # use irui_frontends::{ui::Ui, widget::ScrollArea};
+/// # fn view(ui: &mut Ui<'_, ()>) {
+/// ScrollArea::vertical().show(ui, |ui| {
+///     for i in 0..50 {
+///         ui.label(format!("Row {i}"));
+///     }
+/// });
+/// # }
+/// ```
+#[must_use = "call `.show(ui, |ui| ...)` to render the scroll area"]
+pub struct ScrollArea {
+    enable_x: bool,
+    enable_y: bool,
+    id_salt: Option<u64>,
+    max_width: Option<f32>,
+    max_height: Option<f32>,
+    style: Style,
+}
+
+impl ScrollArea {
+    /// A vertically scrollable container (column layout by default).
+    pub fn vertical() -> Self {
+        Self {
+            enable_x: false,
+            enable_y: true,
+            id_salt: None,
+            max_width: None,
+            max_height: None,
+            style: Style::default(),
+        }
+    }
+
+    /// A horizontally scrollable container (row layout by default).
+    pub fn horizontal() -> Self {
+        Self {
+            enable_x: true,
+            enable_y: false,
+            id_salt: None,
+            max_width: None,
+            max_height: None,
+            style: Style::default().row(),
+        }
+    }
+
+    /// A container scrollable along both axes.
+    pub fn both() -> Self {
+        Self {
+            enable_x: true,
+            enable_y: true,
+            id_salt: None,
+            max_width: None,
+            max_height: None,
+            style: Style::default(),
+        }
+    }
+
+    /// Disambiguates this scroll area's persisted state when built in a loop
+    /// or conditional branch.
+    pub fn id_salt(mut self, salt: impl Hash) -> Self {
+        let mut h = FastHasher::default();
+        salt.hash(&mut h);
+        self.id_salt = Some(h.finish());
+        self
+    }
+
+    /// Bounds the scroll area's height in logical pixels.
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.max_height = Some(height.max(0.0));
+        self
+    }
+
+    /// Bounds the scroll area's width in logical pixels.
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = Some(width.max(0.0));
+        self
+    }
+
+    /// Sets inner layout and surface styling (padding, gap, direction, bg).
+    pub fn style(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+
+    fn resolve_style<M>(&self, ui: &Ui<'_, M>) -> Style {
+        let mut s = self.style.clone();
+        if let Some(h) = self.max_height {
+            s = s.height(h);
+        }
+        if let Some(w) = self.max_width {
+            s = s.width(w);
+        }
+        let parent_dir = ui.parent_direction();
+        let needs_fill = match parent_dir {
+            Direction::Column => self.enable_y && s.height.is_none(),
+            Direction::Row => (self.enable_x || self.enable_y) && s.width.is_none(),
+        };
+        if needs_fill {
+            s = ui.fill_style(s);
+        }
+        s
+    }
+
+    /// Renders the scroll area, automatically persisting its scroll position
+    /// between frames keyed by widget identity.
+    #[track_caller]
+    pub fn show<M, R>(
+        self,
+        ui: &mut Ui<'_, M>,
+        f: impl FnOnce(&mut Ui<'_, M>) -> R,
+    ) -> ScrollAreaOutput<R> {
+        if let Some(salt) = self.id_salt {
+            ui.key(salt);
+        }
+        let id = ui.node_id_peek(Kind::Container);
+        let mut state = ui.ext.scroll_areas.get(&id).copied().unwrap_or_default();
+        let style = self.resolve_style(ui);
+        let inner = ui.scroll_area_impl(&mut state, style, self.enable_x, self.enable_y, f);
+        ui.ext.scroll_areas.insert(id, state);
+        ScrollAreaOutput { inner, state }
+    }
+
+    /// Renders the scroll area using caller-owned [`ScrollAreaState`] (for
+    /// programmatic scrolling such as `state.scroll_to_top()`).
+    #[track_caller]
+    pub fn show_with_state<M, R>(
+        self,
+        ui: &mut Ui<'_, M>,
+        state: &mut ScrollAreaState,
+        f: impl FnOnce(&mut Ui<'_, M>) -> R,
+    ) -> R {
+        if let Some(salt) = self.id_salt {
+            ui.key(salt);
+        }
+        let style = self.resolve_style(ui);
+        ui.scroll_area_impl(state, style, self.enable_x, self.enable_y, f)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1013,5 +1172,88 @@ mod tests {
         assert!(h.texts().iter().any(|t| t == "Run Action"));
         h.click_at(Point::new(390.0, 310.0));
         assert!(!h.texts().iter().any(|t| t == "Run Action"));
+    }
+
+    #[test]
+    fn scroll_area_builder_auto_persists_stays_bounded_and_scrolls_2d() {
+        #[derive(Default)]
+        struct State {
+            v_state: ScrollAreaState,
+            h_state: ScrollAreaState,
+        }
+        struct ScrollProg;
+        impl Program for ScrollProg {
+            type Model = State;
+            type Msg = ();
+            fn update(_: &mut State, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view(m: &mut State, ui: &mut Ui<'_, ()>) {
+                ui.fill_column(|ui| {
+                    ui.label("Top Bar");
+                    let out = ScrollArea::vertical().show(ui, |ui| {
+                        for i in 0..30 {
+                            ui.label(format!("Item {i}"));
+                        }
+                    });
+                    m.v_state = out.state;
+                    let hout = ScrollArea::horizontal()
+                        .max_height(48.0)
+                        .show(ui, |ui| {
+                            for i in 0..12 {
+                                ui.spacer(Style::default().size(60.0, 20.0));
+                                ui.label(format!("Col {i}"));
+                            }
+                        });
+                    m.h_state = hout.state;
+                    ui.label("Bottom Bar");
+                });
+            }
+        }
+
+        let mut h = TestHarness::<ScrollProg>::new(State::default(), Size::new(300.0, 260.0));
+        // Settle frame so measured viewport/content sizes are reported back.
+        h.frame(&FrameInput::default());
+        let footer = h.app.find_rect("Bottom Bar").expect("footer present");
+        assert!(
+            footer.bottom() <= 260.5,
+            "footer must stay inside viewport, got {footer:?}"
+        );
+        assert!(
+            h.app.model.v_state.content_size.h > h.app.model.v_state.viewport_size.h,
+            "vertical scroll area should overflow its bounded viewport: {:?}",
+            h.app.model.v_state
+        );
+        assert!(
+            h.app.model.h_state.content_size.w > h.app.model.h_state.viewport_size.w,
+            "horizontal scroll area should overflow horizontally: {:?}",
+            h.app.model.h_state
+        );
+
+        // Wheel scroll vertically and verify auto-persisted offset survives next idle frame.
+        h.frame(&FrameInput {
+            mouse: Some(Point::new(100.0, 80.0)),
+            scroll_y: 80.0,
+            ..Default::default()
+        });
+        assert!(h.app.model.v_state.offset_y > 0.0);
+        let saved_y = h.app.model.v_state.offset_y;
+        h.frame(&FrameInput::default());
+        assert_eq!(h.app.model.v_state.offset_y, saved_y);
+
+        // Drag the horizontal scrollbar track (near the bottom of the horizontal scroll area).
+        let h_area_top = footer.y - 48.0;
+        let hbar_y = footer.y - 4.0;
+        assert!(hbar_y > h_area_top);
+        h.drag(Point::new(20.0, hbar_y), Point::new(220.0, hbar_y));
+        assert!(
+            h.app.model.h_state.offset_x > 0.0,
+            "dragging horizontal scrollbar should scroll horizontally"
+        );
+
+        // Steady idle frame hits the skip gate.
+        h.frame(&FrameInput::default());
+        let idle = h.frame(&FrameInput::default());
+        assert!(idle.skipped);
     }
 }
