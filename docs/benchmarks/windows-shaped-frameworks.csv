@@ -1,0 +1,36 @@
+trial,workload,median_us
+1,irui  tick frame (full pipeline + CPU paint),81.8
+1,"irui  tick frame, whole window repainted",248.2
+1,irui  idle frame (identical -> skipped),21.1
+1,egui    tick frame (layout + shapes + tessellate),304.3
+1,iced    view-tree build only (lower bound),37.7
+1,iced    whole frame (diff+layout+draw+paint),3007.3
+1,slint tick frame (software render to buffer),350.1
+2,irui  tick frame (full pipeline + CPU paint),107.5
+2,"irui  tick frame, whole window repainted",315.9
+2,irui  idle frame (identical -> skipped),31.5
+2,egui    tick frame (layout + shapes + tessellate),416.2
+2,iced    view-tree build only (lower bound),52.3
+2,iced    whole frame (diff+layout+draw+paint),2440.9
+2,slint tick frame (software render to buffer),262.2
+3,irui  tick frame (full pipeline + CPU paint),80.2
+3,"irui  tick frame, whole window repainted",224.2
+3,irui  idle frame (identical -> skipped),21.8
+3,egui    tick frame (layout + shapes + tessellate),303.8
+3,iced    view-tree build only (lower bound),38.5
+3,iced    whole frame (diff+layout+draw+paint),2458.3
+3,slint tick frame (software render to buffer),254.7
+4,irui  tick frame (full pipeline + CPU paint),79.6
+4,"irui  tick frame, whole window repainted",229.6
+4,irui  idle frame (identical -> skipped),20.8
+4,egui    tick frame (layout + shapes + tessellate),293.9
+4,iced    view-tree build only (lower bound),38.5
+4,iced    whole frame (diff+layout+draw+paint),2458.7
+4,slint tick frame (software render to buffer),273.2
+5,irui  tick frame (full pipeline + CPU paint),81.7
+5,"irui  tick frame, whole window repainted",237.6
+5,irui  idle frame (identical -> skipped),20.6
+5,egui    tick frame (layout + shapes + tessellate),308.7
+5,iced    view-tree build only (lower bound),44.3
+5,iced    whole frame (diff+layout+draw+paint),2447.4
+5,slint tick frame (software render to buffer),255.9

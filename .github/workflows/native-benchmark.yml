@@ -22,7 +22,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth libfontconfig1-dev libwayland-dev
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth libfontconfig1-dev libwayland-dev libxkbcommon-x11-0
       - name: Build identical native fixtures on the base and candidate
         shell: bash
         run: |

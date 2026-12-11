@@ -299,3 +299,4 @@ optimization-preflight,3,bitmap,bench,signal tick (forced full repaint),500,179.
 optimization-preflight,3,bitmap,bench,structural churn,500,221.417,202.0,293.0,425.4,2307.6,12062720,642560
 optimization-preflight,3,bitmap,bench_large,idle (skipped view+hash),200,1284.22,1234.3,1722.6,1914.5,2099.7,18575360,635392
 optimization-preflight,3,bitmap,bench_large,tick (full layout+paint),50,2269.464,2078.0,2991.9,3269.8,3269.8,18575360,635392
+candidate-d75c290,1,bitmap,bench_workloads,changing text and styles (long tail),10000,632.622,589.9,836.5,1200.0,2751.0,21327872,657920

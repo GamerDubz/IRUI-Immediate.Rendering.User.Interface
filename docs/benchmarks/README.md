@@ -63,6 +63,36 @@ editor took 1.96 ms. With Taffy enabled, the 60-row local update rose from
 0.10 ms to 1.12 ms p50 and virtual table scrolling rose from 0.16 ms to
 0.37 ms. These timings include the whole CPU frame around the solver.
 
+A separate 10,000-frame bitmap churn run on `d75c290` measured 0.590 ms p50,
+0.837 ms p95, 1.200 ms p99, and a 2.751 ms maximum. It recorded 24 interner
+compactions, 20.34 MiB peak process RSS and a 642.5 KiB stripped executable.
+
+### Windows shaped-text framework rerun
+
+The 900 × 700 fixture changes a tick label above 60 static rows. These are
+medians of five release processes with thin LTO on Windows 11, a Ryzen 5
+2600 and Rust 1.99.0 GNU. Each process warms up for 50 frames and measures
+five 500-frame batches. The local IRUI build used `default-features = false`
+with `shaped-text` and installed `CosmicTextSystem` on the app before its
+first frame. The rerun kept the Iced draw-list reset and verifies nonempty
+Slint damage on every tick. [Raw trials](windows-shaped-frameworks.csv)
+
+| Framework and timed work | Median (µs) | Process range (µs) |
+| --- | ---: | ---: |
+| IRUI with shaped text, CPU damage paint | 81.7 | 79.6–107.5 |
+| IRUI with shaped text, forced full CPU repaint | 237.6 | 224.2–315.9 |
+| IRUI with shaped text, unchanged wakeup | 21.1 | 20.6–31.5 |
+| egui 0.38.0, layout through tessellation | 304.3 | 293.9–416.2 |
+| Iced 0.14, widget tree construction | 38.5 | 37.7–52.3 |
+| Iced 0.14 with tiny-skia 0.14.1, forced full CPU repaint | 2,458.3 | 2,440.9–3,007.3 |
+| Slint 1.19.1, software paint to a reused buffer | 262.2 | 254.7–350.1 |
+
+The Iced and IRUI full-repaint rows both cover the viewport with shaped text.
+The libraries use different font and glyph rasterization paths. The egui and
+Slint rows record their own output paths, and these headless results exclude
+window presentation. The fixture uses the view and timing code from
+[comparison PR #1](https://github.com/QromaDigital/IRUI-compare-bench/pull/1).
+
 ## Windows 60-row framework comparison
 
 The 900 × 700 fixture builds 60 rows and changes one label each frame. The

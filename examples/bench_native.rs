@@ -54,7 +54,7 @@ impl Program for Benchmark {
             model.last_view = now;
             model.last_tick = model.tick;
         }
-        let bg = if model.large && !model.tick.is_multiple_of(2) {
+        let bg = if model.large && !model.frames.is_multiple_of(2) {
             Color::rgb(58, 42, 42)
         } else {
             Color::rgb(26, 34, 48)
