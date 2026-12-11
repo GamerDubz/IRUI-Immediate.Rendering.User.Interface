@@ -1681,17 +1681,14 @@ pub fn build_scene_flat<F>(
         #[inline]
         fn visible_in(&self, node: &Node, rect: Rect, vp: Rect) -> bool {
             let style = self.styles.get(node.style);
+            if matches!(node.kind, Kind::Container | Kind::Button | Kind::TextInput)
+                && shadow_item(rect, style)
+                    .is_some_and(|item| !item.bounds().intersect(vp).is_empty())
+            {
+                return true;
+            }
             match node.kind {
-                Kind::Container => {
-                    if style.shadow.is_some()
-                        && shadow_item(rect, style)
-                            .is_some_and(|item| !item.bounds().intersect(vp).is_empty())
-                    {
-                        return true;
-                    }
-                    !rect.intersect(vp).is_empty()
-                }
-                Kind::Progress | Kind::Image => !rect.intersect(vp).is_empty(),
+                Kind::Container | Kind::Progress | Kind::Image => !rect.intersect(vp).is_empty(),
                 Kind::Custom => true,
                 Kind::Label | Kind::Button | Kind::TextInput | Kind::Checkbox | Kind::Slider => {
                     let fs = style.font_size;
@@ -1774,17 +1771,12 @@ pub fn build_scene_flat<F>(
             if pushed_clip {
                 self.items.push(DisplayItem::PushClip { rect });
             }
-            let has_lazy = !self.lazy_slots.is_empty();
             let mut cur = node.first_child();
             while let Some(c) = cur {
                 let cn = self.arena.get(c);
                 cur = cn.next_sibling();
                 if cn.first_child().is_none() {
-                    let cslot = if has_lazy {
-                        self.lazy_slots[c]
-                    } else {
-                        u32::MAX
-                    };
+                    let cslot = self.lazy_slots.get(c).copied().unwrap_or(u32::MAX);
                     if cslot != u32::MAX {
                         let cflags = self.styles.flags_of(cn.style);
                         if (cflags & style_flags::HAS_OPACITY) != 0
