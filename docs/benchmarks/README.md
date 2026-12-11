@@ -35,7 +35,8 @@ cargo run --locked --release --example bench_native --features softbuffer,shaped
 The offscreen wgpu cases report application-frame and device-draw timings
 when the adapter exposes timestamps. Native runs measure the interval between
 successive views in the event loop, including timer scheduling and the previous
-frame's submit and present calls. They use a 1 ms tick source. The Xvfb PR job
+frame's submit and present calls. Each completed frame requests the next wake
+immediately. The Xvfb PR job
 rotates base and candidate over both redraw workloads on a software X11
 display. Physical display latency and cross-framework GPU comparisons require
 separate runs with the same hardware and renderer configuration.
@@ -92,6 +93,20 @@ The libraries use different font and glyph rasterization paths. The egui and
 Slint rows record their own output paths, and these headless results exclude
 window presentation. The fixture uses the view and timing code from
 [comparison PR #1](https://github.com/QromaDigital/IRUI-compare-bench/pull/1).
+
+### Windows offscreen wgpu on a GTX 1070
+
+One shaped-text release process collected 240 frames per 900 × 700 case after
+24 warm-up frames. GPU timestamps were available. The application column
+includes view, layout, preparation, submission and any timestamp readback
+wait in the timed call. The device column covers the render pass.
+[Raw timings](windows-wgpu-offscreen.tsv)
+
+| Workload | Application p50 | Device draw p50 | Application p95 |
+| --- | ---: | ---: | ---: |
+| Dashboard update | 2,215.1 µs | 25.6 µs | 2,823.8 µs |
+| Full redraw | 2,189.8 µs | 45.0 µs | 2,811.3 µs |
+| Virtual table scroll | 1,513.8 µs | 76.8 µs | 2,059.9 µs |
 
 ## Windows 60-row framework comparison
 

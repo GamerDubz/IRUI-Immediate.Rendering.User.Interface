@@ -1,4 +1,4 @@
-//! Timer-driven start-to-start frame cadence through the native winit runner.
+//! Unpaced start-to-start frame cadence through the native winit runner.
 //! Use `-- --cpu --large` with the `softbuffer` feature for large CPU redraws.
 #[allow(dead_code)]
 mod bench_support;
@@ -11,8 +11,6 @@ const SAMPLES: usize = 600;
 
 struct Model {
     large: bool,
-    tick: u64,
-    last_tick: u64,
     last_view: Instant,
     frames: usize,
     intervals: Vec<f64>,
@@ -24,43 +22,39 @@ impl Program for Benchmark {
     type Model = Model;
     type Msg = ();
 
-    fn update(model: &mut Model, _: ()) -> Task<()> {
-        model.tick += 1;
+    fn update(_: &mut Model, _: ()) -> Task<()> {
         Task::none()
     }
 
-    fn subscription(_: &Model) -> Subscription<()> {
-        Subscription::every(Duration::from_millis(1), ())
+    fn after_frame(app: &mut App<Self>, _: &FrameInput) {
+        app.wake_in(Duration::ZERO);
     }
 
     fn view(model: &mut Model, ui: &mut Ui<'_, ()>) {
-        if model.tick != model.last_tick {
-            let now = Instant::now();
-            if model.frames >= WARMUP {
-                model
-                    .intervals
-                    .push((now - model.last_view).as_secs_f64() * 1e6);
-                if model.intervals.len() == SAMPLES {
-                    let name = if model.large {
-                        "native large redraw cadence"
-                    } else {
-                        "native small update cadence"
-                    };
-                    bench_support::report(name, std::mem::take(&mut model.intervals));
-                    std::process::exit(0);
-                }
+        let now = Instant::now();
+        if model.frames >= WARMUP {
+            model
+                .intervals
+                .push((now - model.last_view).as_secs_f64() * 1e6);
+            if model.intervals.len() == SAMPLES {
+                let name = if model.large {
+                    "native large redraw cadence"
+                } else {
+                    "native small update cadence"
+                };
+                bench_support::report(name, std::mem::take(&mut model.intervals));
+                std::process::exit(0);
             }
-            model.frames += 1;
-            model.last_view = now;
-            model.last_tick = model.tick;
         }
+        model.frames += 1;
+        model.last_view = now;
         let bg = if model.large && !model.frames.is_multiple_of(2) {
             Color::rgb(58, 42, 42)
         } else {
             Color::rgb(26, 34, 48)
         };
         ui.root_style(Style::default().bg(bg));
-        ui.label(format!("Frame {}", model.tick));
+        ui.label(format!("Frame {}", model.frames));
         ui.grid(4, Style::default().gap(6.0), |ui| {
             for row in 0..60 {
                 ui.row(Style::default().gap(5.0), |ui| {
@@ -75,8 +69,6 @@ impl Program for Benchmark {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model = Model {
         large: std::env::args().any(|arg| arg == "--large"),
-        tick: 0,
-        last_tick: 0,
         last_view: Instant::now(),
         frames: 0,
         intervals: Vec::with_capacity(SAMPLES),
