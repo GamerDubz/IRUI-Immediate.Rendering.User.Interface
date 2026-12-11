@@ -1,0 +1,45 @@
+name: Published crates.io consumer
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published IRUI version to verify
+        required: true
+        default: '0.2.0'
+
+permissions:
+  contents: read
+
+jobs:
+  consumer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      IRUI_VERSION: ${{ inputs.version }}
+    steps:
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig1-dev libwayland-dev
+      - name: Install the released CLI and scaffold a fresh desktop app
+        working-directory: ${{ runner.temp }}
+        run: |
+          cargo +stable install irui --version "=$IRUI_VERSION" --locked --no-default-features --features mcp --root irui-cli
+          ./irui-cli/bin/irui new demo
+          cd demo
+          grep -Fx "irui = \"$IRUI_VERSION\"" Cargo.toml
+          if grep -q '^\[patch\.' Cargo.toml; then
+            echo 'The consumer manifest must have no patches.'
+            exit 1
+          fi
+          cargo +stable generate-lockfile
+          cargo +stable update -p irui --precise "$IRUI_VERSION"
+          cargo +stable tree --locked -p "irui@$IRUI_VERSION" --depth 0
+          cargo +stable build --locked
+          cargo +stable test --locked

@@ -1,0 +1,63 @@
+diff --git a/README.md b/README.md
+index 0e2dbad..d5dfba2 100644
+--- a/README.md
++++ b/README.md
+@@ -29,15 +29,9 @@ Xeon @ 2.30 GHz, Linux, no GPU, Rust 1.97), IRUI at `bc1256a`, median of
+ | IRUI: woken with nothing changed (view + hash, then skipped) | 13 |
+ | egui: layout, shapes, tessellation (no rasterization) | 175 |
+ | Iced: view-tree build only (lower bound) | 12 |
+-| Iced: diff, layout, draw and tiny-skia paint of the whole window | 38,120 |
+ | Slint: software render to a buffer | 142 |
+
+-These rows do different amounts of work, so compare them with care. The
+-like-for-like pairs are IRUI's whole-window repaint against Iced's whole
+-frame (both paint every pixel on the CPU), and IRUI's damage-tracked frame
+-against egui's (neither rasterizes the full window). Iced's whole-frame
+-number is far above the others and we have not profiled why; treat it as
+-this harness's measurement, not a verdict on Iced.
++The table reports the timed stages for each framework. The previous Iced whole-frame measurement accumulated drawing commands across frames and has been withdrawn. The corrected harness resets the renderer before each draw. The real-window idle and pointer measurements use a separate runner.
+
+ ## Patched dependencies
+
+diff --git a/src/main.rs b/src/main.rs
+index c6a299e..3567f16 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -228,6 +228,8 @@ impl IcedBench {
+             iced_core::Point::new(0.0, 0.0),
+             iced_core::Size::new(900.0, 700.0),
+         );
++        // Draw commands belong to this frame, unlike the persistent widget tree.
++        iced_core::Renderer::reset(&mut self.renderer, viewport_rect);
+         el.as_widget().draw(
+             &self.tree,
+             &mut self.renderer,
+@@ -255,6 +257,20 @@ impl IcedBench {
+     }
+ }
+
++#[test]
++fn iced_reused_renderer_matches_fresh_frames() {
++    let mut reused = IcedBench::new();
++    for tick in 1..=100 {
++        reused.frame(tick);
++        let mut fresh = IcedBench::new();
++        fresh.frame(tick);
++        assert!(
++            reused.pixmap.data() == fresh.pixmap.data(),
++            "stale draw commands changed the pixels at tick {tick}"
++        );
++    }
++}
++
+ // --------------------------------------------------------------- Slint (software whole-frame)
+
+ struct SlintPlatform(std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
+@@ -380,7 +396,6 @@ fn main() {
+         "  iced view-build / irui: {:.2}x (iced excludes layout+paint)",
+         i_view / f_tick
+     );
+-    println!("  iced whole frame / irui: {:.2}x", i_whole / f_tick);
+     println!("  slint software / irui   : {:.2}x", s_tick / f_tick);
+     println!("  irui idle / irui tick: {:.3}x", f_idle / f_tick);
+     println!(
