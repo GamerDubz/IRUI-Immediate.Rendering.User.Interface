@@ -389,6 +389,31 @@ fn reactive_tracks_multiple_signals_and_shape_changes() {
     assert!(s.skipped && app.model.builds.get() == 3);
 }
 
+struct EmptyRegion;
+impl Program for EmptyRegion {
+    type Model = ();
+    type Msg = ();
+
+    fn update(_: &mut (), _: ()) -> Task<()> {
+        Task::none()
+    }
+
+    fn view(_: &mut (), ui: &mut Ui<'_, ()>) {
+        ui.label("before");
+        ui.memo(1, 0, |_| {});
+        ui.label("after");
+    }
+}
+
+#[test]
+fn empty_memo_after_a_sibling_is_reused() {
+    let mut app = App::<EmptyRegion>::new((), Size::new(200.0, 100.0));
+    app.frame(&idle());
+    assert!(app.frame(&idle()).skipped);
+    assert_eq!(app.stats.memo_hits, 1);
+    assert!(app.find_rect("after").is_some());
+}
+
 #[cfg(feature = "shaped-text")]
 #[test]
 fn changing_all_shaped_rows_keeps_offscreen_text_out_of_the_cpu_scene() {

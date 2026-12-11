@@ -1645,7 +1645,7 @@ impl<'a, M> Ui<'a, M> {
             } else {
                 // Detach newly added children from parent and wrap them in a
                 // container with id `id`.
-                let last_new = self.arena.get(parent_idx).last_child();
+                let last_new = first_new.and_then(|_| self.arena.get(parent_idx).last_child());
                 if let Some(l) = prev_last {
                     self.arena.get_mut(l).set_next_sibling(None);
                 } else {
@@ -5594,6 +5594,31 @@ mod tests {
         let expected = app.rasterize_snapshot(100, 75, app.scene());
         assert_ne!(with_shadow, expected.fb);
         assert_eq!(app.renderer.fb, expected.fb);
+    }
+
+    #[test]
+    fn offscreen_button_shadow_can_reach_the_viewport() {
+        struct ShadowedButton;
+        impl ImmediateApp for ShadowedButton {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.add(
+                    crate::widget::Button::new("Below viewport").style(
+                        Style::default()
+                            .size(40.0, 20.0)
+                            .margin(Edges {
+                                top: 120.0,
+                                ..Edges::ZERO
+                            })
+                            .shadow(Shadow::new(Point::new(0.0, -100.0), 2.0, 0.0, Color::WHITE)),
+                    ),
+                );
+            }
+        }
+
+        let mut app =
+            App::<Immediate<ShadowedButton>>::new(ShadowedButton, Size::new(100.0, 100.0));
+        app.frame(&FrameInput::default());
+        assert_ne!(app.renderer.pixel(25, 25), app.renderer.clear);
     }
 
     #[test]

@@ -11,11 +11,8 @@ view_app!(Clipped, (bool, usize), |model, ui| {
             } else {
                 Color::BLACK
             };
-            ui.label_styled(
-                "Clipped status",
-                Style::default().size(170.0, 28.0).bg(color),
-            );
-            ui.label_styled("Overflow", Style::default().size(140.0, 80.0).bg(color));
+            ui.column(Style::default().size(170.0, 28.0).bg(color), |_| {});
+            ui.column(Style::default().size(140.0, 80.0).bg(color), |_| {});
         });
     });
 });
@@ -35,6 +32,12 @@ fn clipped_updates_match_full_paint_and_remain_local_until_clip_changes() {
             incremental.renderer.fb == reference.renderer.fb,
             "frame {state:?}"
         );
+        let expected = if state.1.is_multiple_of(2) {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
+        assert_eq!(incremental.renderer.pixel(8, 8), expected);
         if matches!(state.1, 1 | 4) {
             assert!(stats.damage_area > 0.0 && stats.damage_area < viewport.w * viewport.h);
         }
