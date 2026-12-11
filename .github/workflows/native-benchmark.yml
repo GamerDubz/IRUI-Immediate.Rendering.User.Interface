@@ -68,6 +68,10 @@ jobs:
           bin="$RUNNER_TEMP/irui-native-bin"
           builds=(base candidate)
           if [[ -x "$bin/before" ]]; then builds=(base before candidate); fi
+          mapfile -t visible_cpus < <(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0))[:2], sep="\n")')
+          app_cpu="${visible_cpus[0]}"
+          display_cpu="${visible_cpus[1]:-$app_cpu}"
+          printf 'app_cpu=%s\nxvfb_cpu=%s\n' "$app_cpu" "$display_cpu" > "$output/environment.txt"
           for scenario in small large; do
             args=(--cpu)
             if [[ "$scenario" == large ]]; then args+=(--large); fi
@@ -75,8 +79,8 @@ jobs:
               for (( slot=0; slot<${#builds[@]}; slot++ )); do
                 build="${builds[(trial + slot - 1) % ${#builds[@]}]}"
                 log="$output/$scenario-$trial-$build.log"
-                xvfb-run -a -s '-screen 0 1280x800x24' timeout 30s \
-                  "$bin/$build" "${args[@]}" | tee "$log"
+                taskset -c "$display_cpu" xvfb-run -a -s '-screen 0 1280x800x24' timeout 30s \
+                  taskset -c "$app_cpu" "$bin/$build" "${args[@]}" | tee "$log"
                 record=$(grep -m1 $'^bench\t' "$log" | cut -f3-8)
                 [[ $(cut -f1 <<< "$record") == 600 ]]
                 printf '%s\t%s\t%s\t%s\n' "$scenario" "$trial" "$build" "$record" >> "$output/cadence.tsv"

@@ -4212,9 +4212,9 @@ impl<P: Program> App<P> {
         }
 
         marks[1] = ts();
-        let dmg_bounds = if d.cpu_render {
-            // Layout damage can span an entire scrolling document. The CPU
-            // surface cannot paint outside its viewport, even during a full redraw.
+        let dmg_bounds = if track_ink {
+            // Ink damage is clipped to the CPU surface below. Limit scene
+            // construction first so offscreen changes do not trigger shaping.
             damage.bounds().intersect(vp_rect)
         } else {
             damage.bounds()
