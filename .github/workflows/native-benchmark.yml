@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/native-benchmark.yml'
       - 'crates/irui-backend-cpu/src/softbuffer_runner.rs'
+      - 'crates/irui-core/src/render.rs'
+      - 'crates/irui-frontends/src/ui.rs'
       - 'examples/bench_native.rs'
       - 'examples/bench_support/**'
 
@@ -17,41 +19,63 @@ jobs:
     timeout-minutes: 25
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      CARGO_TARGET_DIR: ${{ runner.temp }}/irui-native-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth libfontconfig1-dev libwayland-dev libxkbcommon-x11-0
       - name: Build identical native fixtures on the base and candidate
         shell: bash
         run: |
-          base="$RUNNER_TEMP/irui-benchmark-base"
-          mkdir -p "$base"
-          git archive "$BASE_SHA" | tar -x -C "$base"
-          cp examples/bench_native.rs "$base/examples/"
-          mkdir -p "$base/examples/bench_support"
-          cp examples/bench_support/mod.rs "$base/examples/bench_support/mod.rs"
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/irui-base-target"
-          cargo +stable build --manifest-path "$base/Cargo.toml" --locked --release --no-default-features --features softbuffer,shaped-text --example bench_native
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/irui-candidate-target"
-          cargo +stable build --locked --release --no-default-features --features softbuffer,shaped-text --example bench_native
+          bin="$RUNNER_TEMP/irui-native-bin"
+          output="$RUNNER_TEMP/irui-native-runs"
+          mkdir -p "$bin" "$output"
+          printf 'build\tcommit\n' > "$output/revisions.tsv"
+          build() {
+            cargo +stable build --manifest-path "$1/Cargo.toml" --locked --release --no-default-features --features softbuffer,shaped-text --example bench_native
+            cp "$CARGO_TARGET_DIR/release/examples/bench_native" "$bin/$2"
+            printf '%s\t%s\n' "$2" "$3" >> "$output/revisions.tsv"
+          }
+          for label in base before; do
+            sha="$BASE_SHA"
+            if [[ "$label" == before ]]; then
+              sha="$BEFORE_SHA"
+              if [[ ! "$sha" =~ ^[0-9a-f]{40}$ || "$sha" == "$BASE_SHA" ]] || ! git cat-file -e "$sha^{commit}"; then
+                continue
+              fi
+            fi
+            source_dir="$RUNNER_TEMP/irui-benchmark-$label"
+            mkdir -p "$source_dir"
+            git archive "$sha" | tar -x -C "$source_dir"
+            cp examples/bench_native.rs "$source_dir/examples/"
+            mkdir -p "$source_dir/examples/bench_support"
+            cp examples/bench_support/mod.rs "$source_dir/examples/bench_support/mod.rs"
+            build "$source_dir" "$label" "$sha"
+          done
+          build . candidate "$HEAD_SHA"
       - name: Rotate the base and candidate across large and small redraws
         shell: bash
         run: |
           output="$RUNNER_TEMP/irui-native-runs"
           mkdir -p "$output"
           printf 'test\ttrial\tbuild\tsamples\tmean_us\tp50_us\tp95_us\tp99_us\tmax_us\n' > "$output/cadence.tsv"
+          bin="$RUNNER_TEMP/irui-native-bin"
+          builds=(base candidate)
+          if [[ -x "$bin/before" ]]; then builds=(base before candidate); fi
           for scenario in small large; do
             args=(--cpu)
             if [[ "$scenario" == large ]]; then args+=(--large); fi
-            for trial in 1 2 3 4 5 6; do
-              order=(base candidate)
-              if (( trial % 2 == 0 )); then order=(candidate base); fi
-              for build in "${order[@]}"; do
+            for trial in {1..12}; do
+              for (( slot=0; slot<${#builds[@]}; slot++ )); do
+                build="${builds[(trial + slot - 1) % ${#builds[@]}]}"
                 log="$output/$scenario-$trial-$build.log"
                 xvfb-run -a -s '-screen 0 1280x800x24' timeout 30s \
-                  "$RUNNER_TEMP/irui-$build-target/release/examples/bench_native" "${args[@]}" | tee "$log"
+                  "$bin/$build" "${args[@]}" | tee "$log"
                 record=$(grep -m1 $'^bench\t' "$log" | cut -f3-8)
                 [[ $(cut -f1 <<< "$record") == 600 ]]
                 printf '%s\t%s\t%s\t%s\n' "$scenario" "$trial" "$build" "$record" >> "$output/cadence.tsv"

@@ -4212,7 +4212,13 @@ impl<P: Program> App<P> {
         }
 
         marks[1] = ts();
-        let dmg_bounds = damage.bounds();
+        let dmg_bounds = if d.cpu_render {
+            // Layout damage can span an entire scrolling document. The CPU
+            // surface cannot paint outside its viewport, even during a full redraw.
+            damage.bounds().intersect(vp_rect)
+        } else {
+            damage.bounds()
+        };
         let previous_clips: Vec<_> = if d.cpu_render && !identical {
             clip_commands(&d.scene).collect()
         } else {
