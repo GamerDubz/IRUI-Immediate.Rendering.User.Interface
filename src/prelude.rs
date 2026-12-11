@@ -13,6 +13,7 @@
 //! [the stability policy](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/blob/main/docs/STABILITY.md)).
 
 pub use crate::anim::{Easing, Spring};
+pub use crate::application::{app, application, immediate, Application, ImmediateApplication};
 pub use crate::core::{
     Align, Color, CursorIcon, Direction, Edges, Justify, KeyAction, KeyModifiers, NodeId, Point,
     Rect, Shadow, Signal, Size, Style, TextEditor,

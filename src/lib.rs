@@ -125,7 +125,7 @@ pub use irui_frontends::automation;
 pub use irui_frontends::{effect, extend, kit, snapshot, ui, widget};
 
 pub mod application;
-pub use application::application;
+pub use application::{app, application, immediate, Application, ImmediateApplication};
 
 /// Scene types and devices from `irui-core`, plus the terminal device.
 pub mod render {

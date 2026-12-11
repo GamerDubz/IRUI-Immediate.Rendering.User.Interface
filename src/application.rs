@@ -1,47 +1,80 @@
-//! Iced-style apps built from plain functions.
+//! Ergonomic app builders for immediate-mode and Elm/Iced-style apps.
 //!
-//! [`application`] takes the same three pieces as `iced::application`: a
-//! function that creates the state, an `update` function and a `view`
-//! function. It saves writing a [`Program`] impl for small apps.
+//! - [`app`] runs an immediate-mode closure (`|state, ui| { ... }`) with zero
+//!   trait boilerplate.
+//! - [`immediate`] wraps any [`ImmediateApp`] struct without needing
+//!   `irui::run::<Immediate<MyApp>>(...)`.
+//! - [`application`] takes the same three pieces as `iced::application`: a
+//!   `boot` function, an `update` function, and a `view` function.
+//!
+//! All three builders share `.title(...)`, `.window_size(...)`, `.theme(...)`,
+//! `.theme_fn(...)`, `.run()`, `.run_tui()`, `.run_native()`, `.into_app()`,
+//! and `.into_harness()`.
 //!
 //! ```no_run
 //! use irui::prelude::*;
-//! use irui::widget::{button, text};
-//!
-//! #[derive(Debug, Clone)]
-//! enum Message { Increment }
-//!
-//! fn update(value: &mut u64, message: Message) {
-//!     match message { Message::Increment => *value += 1 }
-//! }
-//!
-//! fn view(value: &u64, ui: &mut Ui<'_, Message>) {
-//!     ui.add(text(value));
-//!     ui.add(button("+").on_press(Message::Increment));
-//! }
 //!
 //! # #[cfg(feature = "window")]
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     irui::application(u64::default, update, view).title("Counter").run()
+//!     irui::app(0_i32, |count, ui| {
+//!         ui.column(Style::default().padding_all(16.0).gap(8.0), |ui| {
+//!             ui.label(&format!("count: {count}"));
+//!             if ui.button("+") {
+//!                 *count += 1;
+//!             }
+//!         });
+//!     })
+//!     .title("Counter")
+//!     .window_size((320.0, 160.0))
+//!     .run()
 //! }
 //! # #[cfg(not(feature = "window"))] fn main() {}
 //! ```
-//!
-//! The view gets `&State` (like Iced) plus the [`Ui`] to add widgets to,
-//! instead of returning an element tree.
 
 use std::marker::PhantomData;
 
 use crate::core::Size;
-use crate::effect::Task;
+use crate::effect::{Subscription, Task};
+use crate::extend::{ImmediateApp, NoMsg};
+use crate::theme::Theme;
 use crate::ui::{App, Program, TestHarness, Ui};
 
-/// An app made of a state value and `update`/`view` functions. Created by
-/// [`application`]; it is its own [`Program`] and model.
+enum ThemeSource<S> {
+    Default,
+    Initial(Option<Theme>),
+    Dynamic(Box<dyn Fn(&S) -> Theme>),
+}
+
+impl<S> ThemeSource<S> {
+    fn preview(&self, state: &S) -> Option<Theme> {
+        match self {
+            Self::Default => None,
+            Self::Initial(t) => *t,
+            Self::Dynamic(f) => Some(f(state)),
+        }
+    }
+
+    fn apply<M>(&mut self, state: &S, ui: &mut Ui<'_, M>) {
+        match self {
+            Self::Default => {}
+            Self::Initial(slot) => {
+                if let Some(theme) = slot.take() {
+                    ui.set_theme(theme);
+                }
+            }
+            Self::Dynamic(f) => ui.set_theme(f(state)),
+        }
+    }
+}
+
+/// An Elm/Iced-style app made of a state value and `update`/`view` functions.
+/// Created by [`application`]; it is its own [`Program`] and model.
 pub struct Application<S, M, U, V, R = ()> {
     state: S,
     update: U,
     view: V,
+    subscription: Option<Box<dyn Fn(&S) -> Subscription<M>>>,
+    theme: ThemeSource<S>,
     title: String,
     size: Size,
     _msg: PhantomData<fn(M) -> R>,
@@ -66,6 +99,8 @@ where
         state: boot(),
         update,
         view,
+        subscription: None,
+        theme: ThemeSource::Default,
         title: "IRUI".to_owned(),
         size: Size::new(800.0, 600.0),
         _msg: PhantomData,
@@ -92,6 +127,25 @@ where
         self
     }
 
+    /// Sets the initial [`Theme`] applied before the first frame.
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = ThemeSource::Initial(Some(theme));
+        self
+    }
+
+    /// Derives the [`Theme`] dynamically from the current state on each frame.
+    pub fn theme_fn(mut self, f: impl Fn(&S) -> Theme + 'static) -> Self {
+        self.theme = ThemeSource::Dynamic(Box::new(f));
+        self
+    }
+
+    /// Registers a subscription builder (such as [`Subscription::every`]),
+    /// matching Iced's `application(...).subscription(...)`.
+    pub fn subscription(mut self, f: impl Fn(&S) -> Subscription<M> + 'static) -> Self {
+        self.subscription = Some(Box::new(f));
+        self
+    }
+
     /// The current state.
     pub fn state(&self) -> &S {
         &self.state
@@ -102,17 +156,30 @@ where
         &mut self.state
     }
 
-    /// A headless [`App`] at the configured size, for rendering to a file or
-    /// driving by hand.
+    /// A headless [`App`] at the configured size, title, and initial theme.
     pub fn into_app(self) -> App<Self> {
         let size = self.size;
-        App::new(self, size)
+        let title = self.title.clone();
+        let initial_theme = self.theme.preview(&self.state);
+        let mut app = App::new(self, size);
+        app.set_title(title);
+        if let Some(theme) = initial_theme {
+            app.set_theme(theme);
+        }
+        app
     }
 
-    /// A headless [`TestHarness`] at the configured size.
+    /// A headless [`TestHarness`] at the configured size, title, and initial theme.
     pub fn into_harness(self) -> TestHarness<Self> {
         let size = self.size;
-        TestHarness::new(self, size)
+        let title = self.title.clone();
+        let initial_theme = self.theme.preview(&self.state);
+        let mut harness = TestHarness::new(self, size);
+        harness.app.set_title(title);
+        if let Some(theme) = initial_theme {
+            harness.app.set_theme(theme);
+        }
+        harness
     }
 
     /// Opens a window and runs the app until it is closed.
@@ -123,6 +190,25 @@ where
     {
         let (title, size) = (self.title.clone(), self.size);
         crate::run::<Self>(self, &title, size)
+    }
+
+    /// Runs the same app in the terminal using the crossterm TUI runner.
+    #[cfg(feature = "tui")]
+    pub fn run_tui(self) -> Result<(), Box<dyn std::error::Error>>
+    where
+        Self: 'static,
+    {
+        crate::run_tui::<Self>(self)
+    }
+
+    /// Runs the same app with native Win32 controls (Windows only).
+    #[cfg(all(feature = "win32", target_os = "windows"))]
+    pub fn run_native(self) -> Result<(), crate::HostError>
+    where
+        Self: 'static,
+    {
+        let (title, size) = (self.title.clone(), self.size);
+        crate::run_native::<Self>(self, &title, size)
     }
 }
 
@@ -139,22 +225,177 @@ where
         (app.update)(&mut app.state, msg).into()
     }
     fn view(app: &mut Self, ui: &mut Ui<'_, M>) {
+        app.theme.apply(&app.state, ui);
         (app.view)(&app.state, ui);
+    }
+    fn subscription(app: &Self) -> Subscription<M> {
+        match &app.subscription {
+            Some(f) => f(&app.state),
+            None => Subscription::none(),
+        }
+    }
+}
+
+/// An immediate-mode app driven by a state value and a closure (or
+/// [`ImmediateApp`] impl). Created by [`app`] or [`immediate`].
+pub struct ImmediateApplication<S, V> {
+    state: S,
+    view: V,
+    theme: ThemeSource<S>,
+    title: String,
+    size: Size,
+}
+
+/// Creates an immediate-mode [`ImmediateApplication`] from an initial state
+/// and a view closure (`|state, ui| { ... }`) with zero trait boilerplate.
+pub fn app<S, V>(initial: S, view: V) -> ImmediateApplication<S, V>
+where
+    V: FnMut(&mut S, &mut Ui<'_, NoMsg>),
+{
+    ImmediateApplication {
+        state: initial,
+        view,
+        theme: ThemeSource::Default,
+        title: "IRUI".to_owned(),
+        size: Size::new(800.0, 600.0),
+    }
+}
+
+/// Wraps an [`ImmediateApp`] value in an [`ImmediateApplication`] builder so
+/// it can be configured and launched with `.title(..).window_size(..).run()`
+/// without turbofish wrapper types.
+pub fn immediate<T: ImmediateApp>(
+    initial: T,
+) -> ImmediateApplication<T, fn(&mut T, &mut Ui<'_, NoMsg>)> {
+    app(initial, T::ui)
+}
+
+impl<S, V> ImmediateApplication<S, V>
+where
+    V: FnMut(&mut S, &mut Ui<'_, NoMsg>),
+{
+    /// Sets the window title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// Sets the initial window size in logical pixels; accepts a [`Size`],
+    /// `(w, h)` or `[w, h]`.
+    pub fn window_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = size.into();
+        self
+    }
+
+    /// Sets the initial [`Theme`] applied before the first frame.
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = ThemeSource::Initial(Some(theme));
+        self
+    }
+
+    /// Derives the [`Theme`] dynamically from the current state on each frame.
+    pub fn theme_fn(mut self, f: impl Fn(&S) -> Theme + 'static) -> Self {
+        self.theme = ThemeSource::Dynamic(Box::new(f));
+        self
+    }
+
+    /// The current state.
+    pub fn state(&self) -> &S {
+        &self.state
+    }
+
+    /// The current state, mutably.
+    pub fn state_mut(&mut self) -> &mut S {
+        &mut self.state
+    }
+
+    /// A headless [`App`] at the configured size, title, and initial theme.
+    pub fn into_app(self) -> App<Self> {
+        let size = self.size;
+        let title = self.title.clone();
+        let initial_theme = self.theme.preview(&self.state);
+        let mut app = App::new(self, size);
+        app.set_title(title);
+        if let Some(theme) = initial_theme {
+            app.set_theme(theme);
+        }
+        app
+    }
+
+    /// A headless [`TestHarness`] at the configured size, title, and initial theme.
+    pub fn into_harness(self) -> TestHarness<Self> {
+        let size = self.size;
+        let title = self.title.clone();
+        let initial_theme = self.theme.preview(&self.state);
+        let mut harness = TestHarness::new(self, size);
+        harness.app.set_title(title);
+        if let Some(theme) = initial_theme {
+            harness.app.set_theme(theme);
+        }
+        harness
+    }
+
+    /// Opens a window and runs the app until it is closed.
+    #[cfg(feature = "window")]
+    pub fn run(self) -> Result<(), Box<dyn std::error::Error>>
+    where
+        Self: 'static,
+    {
+        let (title, size) = (self.title.clone(), self.size);
+        crate::run::<Self>(self, &title, size)
+    }
+
+    /// Runs the same app in the terminal using the crossterm TUI runner.
+    #[cfg(feature = "tui")]
+    pub fn run_tui(self) -> Result<(), Box<dyn std::error::Error>>
+    where
+        Self: 'static,
+    {
+        crate::run_tui::<Self>(self)
+    }
+
+    /// Runs the same app with native Win32 controls (Windows only).
+    #[cfg(all(feature = "win32", target_os = "windows"))]
+    pub fn run_native(self) -> Result<(), crate::HostError>
+    where
+        Self: 'static,
+    {
+        let (title, size) = (self.title.clone(), self.size);
+        crate::run_native::<Self>(self, &title, size)
+    }
+}
+
+impl<S, V> Program for ImmediateApplication<S, V>
+where
+    V: FnMut(&mut S, &mut Ui<'_, NoMsg>),
+{
+    type Model = Self;
+    type Msg = NoMsg;
+    fn update(_: &mut Self, _: NoMsg) -> Task<NoMsg> {
+        Task::none()
+    }
+    fn view(app: &mut Self, ui: &mut Ui<'_, NoMsg>) {
+        app.theme.apply(&app.state, ui);
+        (app.view)(&mut app.state, ui);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::FrameInput;
     use crate::widget::{button, text};
+    use std::time::Duration;
 
     #[derive(Debug, Clone)]
     enum Message {
         Increment,
+        ToggleTheme,
     }
     fn update(value: &mut u64, m: Message) {
         match m {
             Message::Increment => *value += 1,
+            Message::ToggleTheme => {}
         }
     }
     fn view(value: &u64, ui: &mut Ui<'_, Message>) {
@@ -166,13 +407,14 @@ mod tests {
     fn update_can_return_a_task() {
         let mut h = application(
             u64::default,
-            |value: &mut u64, Message::Increment| {
-                *value += 1;
-                if *value == 1 {
-                    Task::done(Message::Increment)
-                } else {
-                    Task::none()
+            |value: &mut u64, msg: Message| {
+                if matches!(msg, Message::Increment) {
+                    *value += 1;
+                    if *value == 1 {
+                        return Task::done(Message::Increment);
+                    }
                 }
+                Task::none()
             },
             view,
         )
@@ -185,11 +427,99 @@ mod tests {
     #[test]
     fn counter_from_functions() {
         let mut h = application(u64::default, update, view)
+            .title("My Counter")
             .window_size((200.0, 100.0))
+            .theme(Theme::light())
             .into_harness();
+        assert_eq!(h.app.title(), "My Counter");
         assert!(h.click_text("+"));
         assert!(h.click_text("+"));
         assert_eq!(*h.app.model.state(), 2);
         assert!(h.texts().iter().any(|t| t == "2"));
+        // Idle frame after settling hits the skip gate even with `.theme(..)`.
+        let stats = h.app.frame(&FrameInput::default());
+        assert!(stats.skipped);
+    }
+
+    #[test]
+    fn application_supports_dynamic_theme_and_subscription() {
+        #[derive(Default)]
+        struct State {
+            ticks: u32,
+            light: bool,
+        }
+        let mut h = application(
+            State::default,
+            |s: &mut State, msg: Message| match msg {
+                Message::Increment => s.ticks += 1,
+                Message::ToggleTheme => s.light = !s.light,
+            },
+            |s: &State, ui: &mut Ui<'_, Message>| {
+                ui.add(text(s.ticks));
+                ui.add(button("Theme").on_press(Message::ToggleTheme));
+            },
+        )
+        .theme_fn(|s| if s.light { Theme::light() } else { Theme::dark() })
+        .subscription(|_| Subscription::every(Duration::from_millis(50), Message::Increment))
+        .into_harness();
+
+        assert_eq!(h.app.renderer.clear, Theme::dark().background);
+        let idle = h.app.frame(&FrameInput::default());
+        assert!(idle.skipped, "steady theme_fn frame must hit skip gate");
+
+        assert!(h.click_text("Theme"));
+        assert!(h.app.model.state().light);
+        assert_eq!(h.app.renderer.clear, Theme::light().background);
+
+        let sub = <Application<_, _, _, _, _> as Program>::subscription(&h.app.model);
+        assert!(!sub.is_none());
+    }
+
+    #[test]
+    fn immediate_closure_app_works_and_skips_when_idle() {
+        let mut h = app(0_i32, |count, ui| {
+            ui.label(&format!("count: {count}"));
+            if ui.button("+") {
+                *count += 1;
+            }
+        })
+        .title("Closure Counter")
+        .window_size((240.0, 120.0))
+        .theme(Theme::light())
+        .into_harness();
+
+        assert_eq!(h.app.title(), "Closure Counter");
+        assert!(h.click_text("+"));
+        h.frame(&FrameInput::default());
+        assert_eq!(*h.app.model.state(), 1);
+        assert!(h.texts().iter().any(|t| t == "count: 1"));
+        assert_eq!(h.app.renderer.clear, Theme::light().background);
+
+        let idle = h.app.frame(&FrameInput::default());
+        assert!(idle.skipped);
+    }
+
+    #[test]
+    fn immediate_struct_wrapper_works() {
+        #[derive(Default)]
+        struct Counter {
+            n: i32,
+        }
+        impl ImmediateApp for Counter {
+            fn ui(&mut self, ui: &mut Ui<'_, NoMsg>) {
+                ui.label(&format!("n={}", self.n));
+                if ui.button("Inc") {
+                    self.n += 1;
+                }
+            }
+        }
+        let mut h = immediate(Counter::default())
+            .title("Struct Counter")
+            .window_size((240.0, 120.0))
+            .into_harness();
+        assert_eq!(h.app.title(), "Struct Counter");
+        assert!(h.click_text("Inc"));
+        h.frame(&FrameInput::default());
+        assert_eq!(h.app.model.state().n, 1);
     }
 }
