@@ -258,8 +258,11 @@ ui.key(42); ui.button("target");   // next widget only
   focus); otherwise the previous nodes are reused. Read model fields
   that change through `ui.memo(key, inputs, |ui| ..)` instead, which adds
   an explicit `inputs` hash to the same rules. Regions nest, and an
-  unchanged outer region skips its inner ones. `Stats::memo_hits` and
-  `memo_misses` count reuses and rebuilds; see
+  unchanged outer region skips its inner ones. The built-in layout can
+  reuse a region's nodes and local rectangles without copying its children
+  into the frame tree. Pointer hover still follows each button's bounds,
+  including visible overflow. Use `.clip()` to limit painting to a container.
+  `Stats::memo_hits` and `memo_misses` count reuses and rebuilds; see
   `examples/bench_reactive.rs`.
 - **Focus**: text widgets auto-focus the first focusable, click-to-focus,
   Tab/BackTab cycles; editing only applies to the focused widget.

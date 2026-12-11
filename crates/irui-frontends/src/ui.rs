@@ -501,10 +501,6 @@ enum RegionDeps {
 
 impl RegionDeps {
     #[inline(always)]
-    fn is_empty(&self) -> bool {
-        matches!(self, Self::Empty)
-    }
-    #[inline(always)]
     fn as_slice(&self) -> &[(u64, u64)] {
         match self {
             Self::Empty => &[],
@@ -539,24 +535,22 @@ struct RegionExtras {
 
 #[derive(Default)]
 struct RegionCache {
-    nodes: Vec<Node>,
-    root_hash: u64,
-    root_own_hash: u64,
-    subtree_size: u32,
+    arena: Arena<Node>,
     cached_local_rects: Vec<Rect>,
     local_bounds: Rect,
     cached_layout_size: (u32, u32),
     cached_scene: Vec<DisplayItem>,
-    cached_scene_size: (u32, u32),
-    cached_scene_gen: u64,
+    cached_scene_gen: Option<u64>,
 }
 
+#[derive(Default)]
 struct RegionEntry {
     id: NodeId,
     root_node_id: NodeId,
     inputs: u64,
     deps: RegionDeps,
     checked_epoch: u64,
+    // Zero means the cache owns the nodes. Otherwise the range belongs to this arena epoch.
     capture_epoch: u64,
     viewport: Option<Size>,
     last_frame: u64,
@@ -564,31 +558,64 @@ struct RegionEntry {
     capture_len: u32,
     cacheable: bool,
     unwrapped: bool,
-    has_cache: bool,
     extras: Option<Box<RegionExtras>>,
     cache: Option<Box<RegionCache>>,
 }
 
 impl RegionEntry {
-    #[inline(always)]
     fn cached_nodes(&self) -> &[Node] {
-        if self.has_cache {
-            self.cache.as_deref().map_or(&[], |c| &c.nodes)
-        } else {
-            &[]
-        }
+        self.cache.as_ref().unwrap().arena.as_slice()
     }
-    #[inline(always)]
+
     fn cached_local_rects(&self) -> &[Rect] {
-        if self.has_cache {
-            self.cache.as_deref().map_or(&[], |c| &c.cached_local_rects)
-        } else {
-            &[]
-        }
+        &self.cache.as_ref().unwrap().cached_local_rects
     }
-    #[inline(always)]
-    fn has_cached_nodes(&self) -> bool {
-        self.has_cache
+
+    fn materialize(&mut self, nodes: &[Node], rects: &[Rect]) {
+        let start = self.capture_idx as usize;
+        let end = start + self.capture_len as usize;
+        let cache = self.cache.get_or_insert_with(Default::default);
+        cache.capture_contiguous(&nodes[start..end], start);
+        if let Some(region) = rects.get(start..end) {
+            let origin = region[0];
+            cache.cached_local_rects.extend(
+                region
+                    .iter()
+                    .map(|r| Rect::new(r.x - origin.x, r.y - origin.y, r.w, r.h)),
+            );
+            cache.record_layout(origin);
+        }
+        self.capture_epoch = 0;
+    }
+}
+
+impl RegionCache {
+    fn capture_contiguous(&mut self, nodes: &[Node], start: usize) {
+        self.arena.reset();
+        for (offset, node) in nodes.iter().enumerate() {
+            let mut copy = node.clone();
+            copy.set_first_child(copy.first_child().map(|i| i - start));
+            copy.set_last_child(copy.last_child().map(|i| i - start));
+            // The root's sibling can be a floating node allocated before the region.
+            copy.set_next_sibling(if offset == 0 {
+                None
+            } else {
+                copy.next_sibling().map(|i| i - start)
+            });
+            self.arena.alloc(copy);
+        }
+        self.cached_local_rects.clear();
+        self.cached_scene_gen = None;
+    }
+
+    fn record_layout(&mut self, rect: Rect) {
+        self.cached_layout_size = (rect.w.to_bits(), rect.h.to_bits());
+        self.local_bounds = self
+            .cached_local_rects
+            .iter()
+            .copied()
+            .fold(Rect::EMPTY, |bounds, r| bounds.union(r));
+        self.cached_scene_gen = None;
     }
 }
 
@@ -666,7 +693,7 @@ pub struct Ui<'a, M> {
     focused_button: Option<usize>,
     memo: &'a mut MemoCache,
     lazy_pairs: Vec<(usize, u32)>,
-    built_regions: Vec<(usize, u32)>,
+    built_regions: Vec<u32>,
     lazy_node_delta: usize,
     allow_lazy_memo: bool,
     prev_arena_nodes: &'a [Node],
@@ -1118,13 +1145,6 @@ impl<'a, M> Ui<'a, M> {
             0.0
         }
     }
-    #[inline]
-    fn record_nested_region(&mut self, id: NodeId, nested: &[NodeId]) {
-        if self.region_depth > 0 {
-            self.region_nested_buf.extend_from_slice(nested);
-            self.region_nested_buf.push(id);
-        }
-    }
     /// This frame's raw input (pointer, keys, text). Lets widgets built
     /// outside this module, such as [`crate::kit`], react to keys.
     pub fn input(&self) -> &FrameInput {
@@ -1209,17 +1229,22 @@ impl<'a, M> Ui<'a, M> {
     pub fn label(&mut self, text: impl AsRef<str>) {
         self.label_str(text.as_ref());
     }
+    #[inline]
+    fn refresh_label_style(&mut self) {
+        if self.ext.theme.text != self.label_theme_text {
+            self.label_theme_text = self.ext.theme.text;
+            self.label_style_id = self
+                .styles
+                .intern(Style::default().fg(self.label_theme_text));
+            self.label_style_hash = self.styles.hash_of(self.label_style_id);
+        }
+    }
+
     #[track_caller]
     #[inline]
     fn label_str(&mut self, text: &str) {
         if self.next_key.is_none() && self.next_motion.is_none() {
-            if self.ext.theme.text != self.label_theme_text {
-                self.label_theme_text = self.ext.theme.text;
-                self.label_style_id = self
-                    .styles
-                    .intern(Style::default().fg(self.label_theme_text));
-                self.label_style_hash = self.styles.hash_of(self.label_style_id);
-            }
+            self.refresh_label_style();
             let tid = self.interner.get_or_intern(text);
             let (parent, id) = self.resolve_id_unkeyed(Kind::Label, std::panic::Location::caller());
             let flags = (Kind::Label as u64) | ((tid.0 as u64) << 8);
@@ -1541,44 +1566,19 @@ impl<'a, M> Ui<'a, M> {
         let cur_epoch = if let Some(slot) = existing_slot {
             let (reusable, cur_epoch) = self.region_reusable_slot(slot, inputs);
             if reusable {
-                if !self.memo.entries[slot].has_cached_nodes() {
-                    self.materialize_region_from_prev(slot);
+                let entry = &mut self.memo.entries[slot];
+                if entry.capture_epoch != 0 {
+                    entry.materialize(self.prev_arena_nodes, self.prev_arena_rects);
                 }
-                let frame = self.memo.frame;
-                self.memo.cursor = slot + 1;
-                self.memo.hits += 1;
-                let (was_touched, can_be_lazy) = {
-                    let e = &mut self.memo.entries[slot];
-                    let wt = e.last_frame == frame;
-                    e.last_frame = frame;
-                    e.checked_epoch = cur_epoch;
-                    let ex_ok = e.extras.as_deref().is_none_or(|ex| {
-                        ex.focus.is_none() && ex.bindings.is_empty() && ex.motions.is_empty()
-                    });
-                    let rects_ok = e.has_cache
-                        && e.cache.as_deref().is_some_and(|c| {
-                            c.root_hash != 0
-                                && !c.nodes.is_empty()
-                                && c.cached_local_rects.len() == c.nodes.len()
-                        });
-                    let lazy = self.allow_lazy_memo
-                        && self.region_depth == 0
-                        && ex_ok
-                        && rects_ok
-                        && irui_layout::USES_BUILT_IN_LAYOUT;
-                    (wt, lazy)
-                };
-                if !was_touched {
+                if entry.last_frame != self.memo.frame {
+                    entry.last_frame = self.memo.frame;
                     self.memo.touched += 1;
                 }
-                if !self.memo.entries[slot].deps.is_empty() {
-                    report_deps(self.memo.entries[slot].deps.as_slice());
-                }
-                if can_be_lazy {
-                    self.replay_region_lazy(slot);
-                } else {
-                    self.replay_region_slot(slot);
-                }
+                entry.checked_epoch = cur_epoch;
+                self.memo.cursor = slot + 1;
+                self.memo.hits += 1;
+                report_deps(entry.deps.as_slice());
+                self.replay_region(slot);
                 return;
             }
             cur_epoch
@@ -1586,7 +1586,7 @@ impl<'a, M> Ui<'a, M> {
             signal_epoch()
         };
         self.memo.misses += 1;
-        let (fs, pfs, bs, ms) = (
+        let (focus_start, passive_start, binding_start, motion_start) = (
             self.focusables.len(),
             self.ext.passive_focusables.len(),
             self.bindings.len(),
@@ -1605,7 +1605,116 @@ impl<'a, M> Ui<'a, M> {
             };
         let nested_start = self.region_nested_buf.len();
         self.region_depth += 1;
-        let (idx, root_node_id, unwrapped, contiguous, track_start) = if try_unwrap {
+        let track_start = enter_track();
+        let (idx, unwrapped, contiguous) = self.build_region(parent_idx, id, key, try_unwrap, f);
+        self.region_depth -= 1;
+        let cacheable = self.customs.len() == customs_before;
+        let frame = self.memo.frame;
+        let node_len = self.arena.alive() - idx;
+        // Top-level contiguous regions defer node/rect cloning until their first
+        // cache hit, avoiding double-hashing and wasted clones when every row churns.
+        let defer_capture = is_top_level && contiguous && irui_layout::USES_BUILT_IN_LAYOUT;
+        let slot = existing_slot.unwrap_or_else(|| {
+            let slot = self.memo.entries.len();
+            self.memo.index.insert(id, slot);
+            self.memo.entries.push(RegionEntry {
+                id,
+                ..Default::default()
+            });
+            slot
+        });
+        let entry = &mut self.memo.entries[slot];
+        if entry.last_frame != frame {
+            self.memo.touched += 1;
+        }
+        entry.last_frame = frame;
+        entry.root_node_id = self.arena.get(idx).id;
+        entry.inputs = inputs;
+        entry.checked_epoch = cur_epoch;
+        entry.viewport = self.viewport;
+        entry.cacheable = cacheable;
+        entry.unwrapped = unwrapped;
+        exit_track(track_start, |deps| entry.deps.set_from(deps));
+
+        let region_nodes = if defer_capture {
+            entry.capture_epoch = self.cur_arena_epoch;
+            entry.capture_idx = idx as u32;
+            entry.capture_len = node_len as u32;
+            self.built_regions.push(slot as u32);
+            &self.arena.as_slice()[idx..]
+        } else {
+            entry.capture_epoch = 0;
+            let cache = entry.cache.get_or_insert_with(Default::default);
+            if contiguous {
+                cache.capture_contiguous(&self.arena.as_slice()[idx..], idx);
+            } else {
+                capture_subtree_into(self.arena, idx, &mut cache.arena);
+                cache.cached_local_rects.clear();
+                cache.cached_scene_gen = None;
+            }
+            cache.arena.as_slice()
+        };
+
+        let focusables = &self.focusables[focus_start..];
+        let passive = &self.ext.passive_focusables[passive_start..];
+        let bindings = &self.bindings[binding_start..];
+        let motions = &self.motions[motion_start..];
+        let nested = &self.region_nested_buf[nested_start..];
+        if focusables.is_empty()
+            && passive.is_empty()
+            && bindings.is_empty()
+            && motions.is_empty()
+            && nested.is_empty()
+            && self.access.is_empty()
+        {
+            entry.extras = None;
+        } else {
+            let extras = entry.extras.get_or_insert_with(Default::default);
+            extras.focus = self.focus_target.filter(|f| focusables.contains(f));
+            extras.has_active_focusable = focusables.len() > passive.len();
+            focusables.clone_into(&mut extras.focusables);
+            passive.clone_into(&mut extras.passive_focusables);
+            bindings.clone_into(&mut extras.bindings);
+            motions.clone_into(&mut extras.motions);
+            nested.clone_into(&mut extras.nested);
+            extras.access.clear();
+            if !self.access.is_empty() {
+                extras.access.extend(
+                    region_nodes
+                        .iter()
+                        .filter_map(|n| self.access.get(&n.id).map(|a| (n.id, a.clone()))),
+                );
+            }
+        }
+        if self.region_depth == 0 {
+            self.region_nested_buf.truncate(nested_start);
+        } else {
+            self.region_nested_buf.push(id);
+        }
+        self.memo.cursor = slot + 1;
+    }
+
+    /// [`Ui::memo`] without explicit inputs: the subtree reruns only when a
+    /// signal it read changed or input reaches it. Read all changing state
+    /// through [`Signal::get`] inside `f`.
+    #[track_caller]
+    pub fn reactive(&mut self, key: u64, f: impl FnOnce(&mut Self)) {
+        self.memo(key, 0, f);
+    }
+
+    // Reuse a single stretch container as the region root when possible.
+    // A wrapper added after the closure puts its children before it in the arena.
+    #[track_caller]
+    fn build_region(
+        &mut self,
+        parent_idx: usize,
+        id: NodeId,
+        key: u64,
+        try_unwrap: bool,
+        f: impl FnOnce(&mut Self),
+    ) -> (usize, bool, bool) {
+        if try_unwrap {
+            let nested_start = self.region_nested_buf.len();
             let start_arena = self.arena.alive();
             let floating_before = self.ext.floating.len();
             let (prev_last, prev_count, prev_has_grow) = {
@@ -1613,7 +1722,6 @@ impl<'a, M> Ui<'a, M> {
                 (p.last_child(), p.child_count, p.has_grow_child())
             };
             self.stack.push_frame(parent_idx, id);
-            let track_start = enter_track();
             f(self);
             self.stack.pop();
             let added_children = self.arena.get(parent_idx).child_count - prev_count;
@@ -1640,8 +1748,7 @@ impl<'a, M> Ui<'a, M> {
                         && self.styles.get(ch.style).width.is_none()
                 };
             if unwrap_ok {
-                let rid = self.arena.get(start_arena).id;
-                (start_arena, rid, true, true, track_start)
+                (start_arena, true, true)
             } else {
                 // Detach newly added children from parent and wrap them in a
                 // container with id `id`.
@@ -1657,13 +1764,7 @@ impl<'a, M> Ui<'a, M> {
                     p.child_count = prev_count;
                     p.set_has_grow_child(prev_has_grow);
                 }
-                if self.ext.theme.text != self.label_theme_text {
-                    self.label_theme_text = self.ext.theme.text;
-                    self.label_style_id = self
-                        .styles
-                        .intern(Style::default().fg(self.label_theme_text));
-                    self.label_style_hash = self.styles.hash_of(self.label_style_id);
-                }
+                self.refresh_label_style();
                 let mut wrap_has_grow = false;
                 let mut c = first_new;
                 while let Some(ci) = c {
@@ -1681,18 +1782,12 @@ impl<'a, M> Ui<'a, M> {
                 wrap.set_has_grow_child(wrap_has_grow);
                 let w_idx = self.arena.alloc(wrap);
                 irui_core::tree::link_child(self.arena, self.styles, parent_idx, w_idx);
-                (w_idx, id, false, added_children == 0, track_start)
+                (w_idx, false, added_children == 0)
             }
         } else {
             let idx = if self.next_motion.is_none() {
                 self.next_key = None;
-                if self.ext.theme.text != self.label_theme_text {
-                    self.label_theme_text = self.ext.theme.text;
-                    self.label_style_id = self
-                        .styles
-                        .intern(Style::default().fg(self.label_theme_text));
-                    self.label_style_hash = self.styles.hash_of(self.label_style_id);
-                }
+                self.refresh_label_style();
                 let mut node = Node::new(id, Kind::Container);
                 node.style = self.label_style_id;
                 let idx = self.arena.alloc(node);
@@ -1704,258 +1799,10 @@ impl<'a, M> Ui<'a, M> {
             };
             debug_assert_eq!(self.arena.get(idx).id, id);
             self.stack.push_frame(idx, id);
-            let track_start = enter_track();
             f(self);
             self.stack.pop();
-            (idx, id, false, true, track_start)
-        };
-        self.region_depth -= 1;
-        let cacheable = self.customs.len() == customs_before;
-        let frame = self.memo.frame;
-        let node_len = self.arena.alive() - idx;
-        // Top-level contiguous regions defer node/rect cloning until their first
-        // cache hit, avoiding double-hashing and wasted clones when every row churns.
-        let defer_capture = is_top_level && contiguous && irui_layout::USES_BUILT_IN_LAYOUT;
-        let (root_hash, root_own_hash, subtree_size) = if defer_capture {
-            (0, 0, node_len as u32)
-        } else {
-            let rh = hash_subtree(self.arena, self.styles, idx);
-            let r = self.arena.get(idx);
-            (rh, r.own_hash, r.subtree_size)
-        };
-        let has_focusables = fs < self.focusables.len();
-        let has_passive = pfs < self.ext.passive_focusables.len();
-        let has_bindings = bs < self.bindings.len();
-        let has_motions = ms < self.motions.len();
-        let has_nested = nested_start < self.region_nested_buf.len();
-        let has_access = !self.access.is_empty();
-        let any_extras = has_focusables
-            || has_passive
-            || has_bindings
-            || has_motions
-            || has_nested
-            || has_access;
-        let slot = match existing_slot {
-            Some(slot) => {
-                let e = &mut self.memo.entries[slot];
-                if e.last_frame != frame {
-                    self.memo.touched += 1;
-                }
-                e.root_node_id = root_node_id;
-                e.inputs = inputs;
-                exit_track(track_start, |deps| e.deps.set_from(deps));
-                e.checked_epoch = cur_epoch;
-                e.viewport = self.viewport;
-                if any_extras {
-                    let ex = e
-                        .extras
-                        .get_or_insert_with(|| Box::new(RegionExtras::default()));
-                    ex.focusables.clear();
-                    if has_focusables {
-                        ex.focusables.extend_from_slice(&self.focusables[fs..]);
-                    }
-                    ex.passive_focusables.clear();
-                    if has_passive {
-                        ex.passive_focusables
-                            .extend_from_slice(&self.ext.passive_focusables[pfs..]);
-                    }
-                    ex.has_active_focusable = ex.focusables.len() > ex.passive_focusables.len();
-                    ex.focus = self.focus_target.filter(|f| ex.focusables.contains(f));
-                    ex.bindings.clear();
-                    if has_bindings {
-                        ex.bindings.extend_from_slice(&self.bindings[bs..]);
-                    }
-                    ex.motions.clear();
-                    if has_motions {
-                        ex.motions.extend_from_slice(&self.motions[ms..]);
-                    }
-                    ex.nested.clear();
-                    if has_nested {
-                        ex.nested
-                            .extend_from_slice(&self.region_nested_buf[nested_start..]);
-                    }
-                    ex.access.clear();
-                    if has_access {
-                        if contiguous {
-                            for n in &self.arena.as_slice()[idx..] {
-                                if let Some(a) = self.access.get(&n.id) {
-                                    ex.access.push((n.id, a.clone()));
-                                }
-                            }
-                        } else {
-                            let captured = capture_subtree(self.arena, idx);
-                            for n in &captured {
-                                if let Some(a) = self.access.get(&n.id) {
-                                    ex.access.push((n.id, a.clone()));
-                                }
-                            }
-                        }
-                    }
-                } else if e.extras.is_some() {
-                    e.extras = None;
-                }
-                if defer_capture {
-                    e.capture_epoch = self.cur_arena_epoch;
-                    e.capture_idx = idx as u32;
-                    e.capture_len = node_len as u32;
-                    e.has_cache = false;
-                } else {
-                    e.capture_epoch = 0;
-                    e.capture_len = 0;
-                    let c = e
-                        .cache
-                        .get_or_insert_with(|| Box::new(RegionCache::default()));
-                    if contiguous {
-                        let slice = &self.arena.as_slice()[idx..];
-                        copy_region_template(&mut c.nodes, slice, idx);
-                    } else {
-                        c.nodes = capture_subtree(self.arena, idx);
-                    }
-                    c.root_hash = root_hash;
-                    c.root_own_hash = root_own_hash;
-                    c.subtree_size = subtree_size;
-                    c.cached_local_rects.clear();
-                    c.cached_layout_size = (0, 0);
-                    c.cached_scene_size = (0, 0);
-                    e.has_cache = !c.nodes.is_empty();
-                }
-                e.cacheable = cacheable;
-                e.unwrapped = unwrapped;
-                e.last_frame = frame;
-                slot
-            }
-            None => {
-                let cache = if defer_capture {
-                    None
-                } else {
-                    let nodes = if contiguous {
-                        let slice = &self.arena.as_slice()[idx..];
-                        let mut v = Vec::with_capacity(slice.len());
-                        copy_region_template(&mut v, slice, idx);
-                        v
-                    } else {
-                        capture_subtree(self.arena, idx)
-                    };
-                    Some(Box::new(RegionCache {
-                        nodes,
-                        root_hash,
-                        root_own_hash,
-                        subtree_size,
-                        ..Default::default()
-                    }))
-                };
-                let extras = if any_extras {
-                    let focusables = self.focusables[fs..].to_vec();
-                    let passive_focusables = self.ext.passive_focusables[pfs..].to_vec();
-                    let has_active_focusable = focusables.len() > passive_focusables.len();
-                    let focus = self.focus_target.filter(|f| focusables.contains(f));
-                    let access = if has_access {
-                        if let Some(c) = &cache {
-                            c.nodes
-                                .iter()
-                                .filter_map(|n| self.access.get(&n.id).map(|a| (n.id, a.clone())))
-                                .collect()
-                        } else {
-                            self.arena.as_slice()[idx..]
-                                .iter()
-                                .filter_map(|n| self.access.get(&n.id).map(|a| (n.id, a.clone())))
-                                .collect()
-                        }
-                    } else {
-                        Vec::new()
-                    };
-                    Some(Box::new(RegionExtras {
-                        focus,
-                        focusables,
-                        passive_focusables,
-                        has_active_focusable,
-                        bindings: self.bindings[bs..].to_vec(),
-                        motions: self.motions[ms..].to_vec(),
-                        access,
-                        nested: self.region_nested_buf[nested_start..].to_vec(),
-                    }))
-                } else {
-                    None
-                };
-                let has_cache = cache.as_deref().is_some_and(|c| !c.nodes.is_empty());
-                let mut deps = RegionDeps::default();
-                exit_track(track_start, |d| deps.set_from(d));
-                let slot = self.memo.entries.len();
-                self.memo.entries.push(RegionEntry {
-                    id,
-                    root_node_id,
-                    inputs,
-                    deps,
-                    checked_epoch: cur_epoch,
-                    capture_epoch: if defer_capture {
-                        self.cur_arena_epoch
-                    } else {
-                        0
-                    },
-                    viewport: self.viewport,
-                    last_frame: frame,
-                    capture_idx: idx as u32,
-                    capture_len: if defer_capture { node_len as u32 } else { 0 },
-                    cacheable,
-                    unwrapped,
-                    has_cache,
-                    extras,
-                    cache,
-                });
-                self.memo.index.insert(id, slot);
-                self.memo.touched += 1;
-                slot
-            }
-        };
-        if self.region_depth == 0 {
-            self.region_nested_buf.truncate(nested_start);
-        } else {
-            self.region_nested_buf.push(id);
+            (idx, false, true)
         }
-        self.memo.cursor = slot + 1;
-        if defer_capture {
-            self.built_regions.push((idx, slot as u32));
-        }
-    }
-
-    fn materialize_region_from_prev(&mut self, slot: usize) {
-        let e = &mut self.memo.entries[slot];
-        let (c_idx, c_len) = (e.capture_idx as usize, e.capture_len as usize);
-        let slice = &self.prev_arena_nodes[c_idx..c_idx + c_len];
-        let c = e
-            .cache
-            .get_or_insert_with(|| Box::new(RegionCache::default()));
-        copy_region_template(&mut c.nodes, slice, c_idx);
-        c.root_hash = slice[0].hash;
-        c.root_own_hash = slice[0].own_hash;
-        c.subtree_size = slice[0].subtree_size;
-        c.cached_scene_size = (0, 0);
-        if c_idx + c_len <= self.prev_arena_rects.len() {
-            let origin = self.prev_arena_rects[c_idx];
-            c.cached_local_rects.clear();
-            c.cached_local_rects.reserve(c_len);
-            let mut bounds = Rect::EMPTY;
-            for r in &self.prev_arena_rects[c_idx..c_idx + c_len] {
-                let lr = Rect::new(r.x - origin.x, r.y - origin.y, r.w, r.h);
-                bounds = bounds.union(lr);
-                c.cached_local_rects.push(lr);
-            }
-            c.local_bounds = bounds;
-            c.cached_layout_size = (origin.w.to_bits(), origin.h.to_bits());
-        } else {
-            c.cached_local_rects.clear();
-            c.cached_layout_size = (0, 0);
-        }
-        e.has_cache = !c.nodes.is_empty();
-        e.capture_epoch = 0;
-    }
-
-    /// [`Ui::memo`] without explicit inputs: the subtree reruns only when a
-    /// signal it read changed or input reaches it. Read all changing state
-    /// through [`Signal::get`] inside `f`.
-    #[track_caller]
-    pub fn reactive(&mut self, key: u64, f: impl FnOnce(&mut Self)) {
-        self.memo(key, 0, f);
     }
 
     #[inline]
@@ -1965,14 +1812,12 @@ impl<'a, M> Ui<'a, M> {
         if deps_dirty || !e.cacheable || e.inputs != inputs || e.viewport != self.viewport {
             return (false, cur_epoch);
         }
-        let has_cached = e.has_cache;
+        let has_prev_capture = e.capture_epoch != 0;
         let (c_idx, c_len) = (e.capture_idx as usize, e.capture_len as usize);
-        let has_prev_capture = !has_cached
-            && e.capture_epoch != 0
-            && e.capture_epoch == self.prev_arena_epoch
-            && c_len > 0
-            && c_idx + c_len <= self.prev_arena_nodes.len();
-        if !has_cached && !has_prev_capture {
+        if has_prev_capture
+            && (e.capture_epoch != self.prev_arena_epoch
+                || c_idx + c_len > self.prev_arena_nodes.len())
+        {
             return (false, cur_epoch);
         }
         if let Some(ex) = e.extras.as_deref() {
@@ -2036,7 +1881,7 @@ impl<'a, M> Ui<'a, M> {
                         return (false, cur_epoch);
                     };
                     let c = e.cache.as_deref().unwrap();
-                    if c.cached_local_rects.len() == c.nodes.len() && !c.local_bounds.is_empty() {
+                    if c.cached_local_rects.len() == c.arena.alive() && !c.local_bounds.is_empty() {
                         let b = Rect::new(
                             root_rect.x + c.local_bounds.x,
                             root_rect.y + c.local_bounds.y,
@@ -2047,7 +1892,7 @@ impl<'a, M> Ui<'a, M> {
                             return (false, cur_epoch);
                         }
                     } else {
-                        let hit = c.nodes.iter().any(|n| {
+                        let hit = c.arena.as_slice().iter().any(|n| {
                             self.prev_rect(n.id)
                                 .is_some_and(|r| r.inflate(8.0).contains(m))
                         });
@@ -2061,132 +1906,89 @@ impl<'a, M> Ui<'a, M> {
         (true, cur_epoch)
     }
 
-    fn replay_region_lazy(&mut self, slot: usize) {
-        let e = &self.memo.entries[slot];
-        let c = e.cache.as_deref().unwrap();
-        let r0 = &c.nodes[0];
-        let mut node = Node::new(r0.id, r0.kind);
-        node.text = r0.text;
-        node.value = r0.value;
-        node.checked = r0.checked;
-        node.set_disabled(r0.is_disabled());
-        node.set_keyboard_button(r0.is_keyboard_button());
-        node.style = r0.style;
-        node.hash = c.root_hash;
-        node.own_hash = c.root_own_hash;
-        node.custom_hash = r0.custom_hash;
-        node.subtree_size = c.subtree_size;
-        let idx = self.arena.alloc(node);
+    fn replay_region(&mut self, slot: usize) {
+        let entry = &self.memo.entries[slot];
+        let cache = entry.cache.as_ref().unwrap();
+        let nodes = cache.arena.as_slice();
+        let base = self.arena.alive();
+        let can_replay_lazy = self.allow_lazy_memo
+            && self.region_depth == 0
+            && irui_layout::USES_BUILT_IN_LAYOUT
+            && cache.cached_local_rects.len() == nodes.len()
+            && nodes[0].hash != 0
+            && entry.extras.as_ref().is_none_or(|ex| {
+                ex.focus.is_none() && ex.bindings.is_empty() && ex.motions.is_empty()
+            });
+        if can_replay_lazy {
+            // A childless placeholder keeps the full subtree hash and logical size.
+            let mut root = nodes[0].clone();
+            root.set_first_child(None);
+            root.set_last_child(None);
+            root.child_count = 0;
+            root.set_has_grow_child(false);
+            self.arena.alloc(root);
+            self.lazy_pairs.push((base, slot as u32));
+            self.lazy_node_delta += nodes.len() - 1;
+        } else {
+            for node in nodes {
+                let mut copy = node.clone();
+                copy.hash = 0;
+                copy.own_hash = 0;
+                copy.set_first_child(copy.first_child().map(|i| i + base));
+                copy.set_last_child(copy.last_child().map(|i| i + base));
+                copy.set_next_sibling(copy.next_sibling().map(|i| i + base));
+                self.arena.alloc(copy);
+            }
+        }
         irui_core::tree::link_child(
             self.arena,
             self.styles,
             self.stack.last().unwrap().arena_idx,
-            idx,
+            base,
         );
-        self.lazy_pairs.push((idx, slot as u32));
-        self.lazy_node_delta += c.nodes.len() - 1;
-        if let Some(ex) = e.extras.as_deref() {
-            if !ex.focusables.is_empty() {
-                self.focusables.extend_from_slice(&ex.focusables);
-                if !ex.passive_focusables.is_empty() {
-                    self.ext
-                        .passive_focusables
-                        .extend_from_slice(&ex.passive_focusables);
-                }
-                if let Some(f) = ex.focus {
-                    *self.focus = Some(f);
-                }
-            }
-            if !ex.access.is_empty() {
-                for (id, info) in &ex.access {
-                    self.access.insert(*id, info.clone());
-                }
-            }
-            if !ex.nested.is_empty() {
-                let frame = self.memo.frame;
-                let nested = ex.nested.clone();
-                for nid in &nested {
-                    if let Some(&ns) = self.memo.index.get(nid) {
-                        let ne = &mut self.memo.entries[ns];
-                        if ne.last_frame != frame {
-                            ne.last_frame = frame;
-                            self.memo.touched += 1;
-                        }
-                    }
-                }
-            }
-        }
-    }
 
-    fn replay_region_slot(&mut self, slot: usize) {
-        let (root_id, nested) = {
-            let e = &self.memo.entries[slot];
-            let nodes = e.cached_nodes();
-            let base = self.arena.alive();
-            for n in nodes {
-                let mut c = n.clone();
-                c.hash = 0;
-                c.own_hash = 0;
-                c.set_first_child(c.first_child().map(|i| i + base));
-                c.set_last_child(c.last_child().map(|i| i + base));
-                c.set_next_sibling(c.next_sibling().map(|i| i + base));
-                self.arena.alloc(c);
+        let id = entry.id;
+        let Some(extras) = entry.extras.as_deref() else {
+            if self.region_depth > 0 {
+                self.region_nested_buf.push(id);
             }
-            if !nodes.is_empty() {
-                irui_core::tree::link_child(
-                    self.arena,
-                    self.styles,
-                    self.stack.last().unwrap().arena_idx,
-                    base,
-                );
-            }
-            let mut nested = Vec::new();
-            if let Some(ex) = e.extras.as_deref() {
-                if !ex.focusables.is_empty() {
-                    self.focusables.extend_from_slice(&ex.focusables);
-                }
-                if !ex.passive_focusables.is_empty() {
-                    self.ext
-                        .passive_focusables
-                        .extend_from_slice(&ex.passive_focusables);
-                }
-                if let Some(f) = ex.focus {
-                    *self.focus = Some(f);
-                    if let Some(i) = nodes
-                        .iter()
-                        .position(|n| n.id == f && n.is_keyboard_button() && !n.is_disabled())
-                    {
-                        self.focused_button = Some(base + i);
-                    }
-                }
-                if !ex.bindings.is_empty() {
-                    self.bindings.extend(ex.bindings.iter().cloned());
-                }
-                if !ex.motions.is_empty() {
-                    self.motions.extend_from_slice(&ex.motions);
-                }
-                for (id, info) in &ex.access {
-                    self.access.insert(*id, info.clone());
-                }
-                if !ex.nested.is_empty() {
-                    nested = ex.nested.clone();
-                }
-            }
-            (e.id, nested)
+            return;
         };
-        if !nested.is_empty() {
-            let frame = self.memo.frame;
-            for nid in &nested {
-                if let Some(&ns) = self.memo.index.get(nid) {
-                    let ne = &mut self.memo.entries[ns];
-                    if ne.last_frame != frame {
-                        ne.last_frame = frame;
-                        self.memo.touched += 1;
-                    }
+        self.focusables.extend_from_slice(&extras.focusables);
+        self.ext
+            .passive_focusables
+            .extend_from_slice(&extras.passive_focusables);
+        if let Some(focus) = extras.focus {
+            *self.focus = Some(focus);
+            if let Some(i) = nodes
+                .iter()
+                .position(|n| n.id == focus && n.is_keyboard_button() && !n.is_disabled())
+            {
+                self.focused_button = Some(base + i);
+            }
+        }
+        self.bindings.extend_from_slice(&extras.bindings);
+        self.motions.extend_from_slice(&extras.motions);
+        for (id, info) in &extras.access {
+            self.access.insert(*id, info.clone());
+        }
+        // Reuse the nesting buffer while marking descendants of a skipped region.
+        let start = self.region_nested_buf.len();
+        self.region_nested_buf.extend_from_slice(&extras.nested);
+        for nested_id in &self.region_nested_buf[start..] {
+            if let Some(&nested_slot) = self.memo.index.get(nested_id) {
+                let nested = &mut self.memo.entries[nested_slot];
+                if nested.last_frame != self.memo.frame {
+                    nested.last_frame = self.memo.frame;
+                    self.memo.touched += 1;
                 }
             }
         }
-        self.record_nested_region(root_id, &nested);
+        if self.region_depth == 0 {
+            self.region_nested_buf.truncate(start);
+        } else {
+            self.region_nested_buf.push(id);
+        }
     }
 
     fn link_child(&mut self, parent: usize, child: usize) {
@@ -2992,9 +2794,9 @@ struct AppInner {
     cur_measured: Vec<MeasuredSlot>,
     cur_lazy: Vec<u32>,
     lazy_pairs: Vec<(usize, u32)>,
-    built_regions: Vec<(usize, u32)>,
+    built_regions: Vec<u32>,
     lazy_prev_rects: Vec<(NodeId, Rect)>,
-    region_arena: Arena<Node>,
+    hovered_scene: Vec<DisplayItem>,
     region_order: Vec<u32>,
     region_measured: Vec<MeasuredSlot>,
     region_scratch: Vec<Size>,
@@ -3092,7 +2894,7 @@ impl AppInner {
                 }
                 let e = &self.memo.entries[slot as usize];
                 if let Some(c) = e.cache.as_deref() {
-                    if let Some(k) = c.nodes.iter().position(|n| n.id == id) {
+                    if let Some(k) = c.arena.as_slice().iter().position(|n| n.id == id) {
                         if let (Some(&origin), Some(&lr)) =
                             (self.prev_rects.get(i), c.cached_local_rects.get(k))
                         {
@@ -3122,7 +2924,7 @@ impl AppInner {
                 if slot != u32::MAX {
                     let e = &self.memo.entries[slot as usize];
                     if let Some(c) = e.cache.as_deref() {
-                        for (k, rn) in c.nodes.iter().enumerate() {
+                        for (k, rn) in c.arena.as_slice().iter().enumerate() {
                             let lr = c.cached_local_rects.get(k).copied().unwrap_or(Rect::EMPTY);
                             rects.insert(
                                 rn.id,
@@ -3418,7 +3220,7 @@ impl<P: Program> App<P> {
             if slot != u32::MAX {
                 let e = &d.memo.entries[slot as usize];
                 if let Some(c) = e.cache.as_deref() {
-                    if c.cached_local_rects.len() == c.nodes.len() {
+                    if c.cached_local_rects.len() == c.arena.alive() {
                         let b = Rect::new(
                             r.x + c.local_bounds.x,
                             r.y + c.local_bounds.y,
@@ -3428,7 +3230,7 @@ impl<P: Program> App<P> {
                         if !b.contains(m) {
                             continue;
                         }
-                        for (k, rn) in c.nodes.iter().enumerate().rev() {
+                        for (k, rn) in c.arena.as_slice().iter().enumerate().rev() {
                             let lr = c.cached_local_rects[k];
                             let rr = Rect::new(r.x + lr.x, r.y + lr.y, lr.w, lr.h);
                             if rr.contains(m) {
@@ -3842,7 +3644,7 @@ impl<P: Program> App<P> {
                 let Some(c) = e.cache.as_deref() else {
                     continue;
                 };
-                if c.cached_local_rects.len() != c.nodes.len() {
+                if c.cached_local_rects.len() != c.arena.alive() {
                     continue;
                 }
                 let hit_mouse = m.is_some_and(|pt| {
@@ -3856,11 +3658,12 @@ impl<P: Program> App<P> {
                     .contains(pt)
                 });
                 let hit_id = (cap.is_some() || ac.is_some() || av.is_some())
-                    && c.nodes
+                    && c.arena
+                        .as_slice()
                         .iter()
                         .any(|n| cap == Some(n.id) || ac == Some(n.id) || av == Some(n.id));
                 if hit_mouse || hit_id {
-                    for (rn, &lr) in c.nodes.iter().zip(&c.cached_local_rects) {
+                    for (rn, &lr) in c.arena.as_slice().iter().zip(&c.cached_local_rects) {
                         d.lazy_prev_rects.push((
                             rn.id,
                             Rect::new(origin.x + lr.x, origin.y + lr.y, lr.w, lr.h),
@@ -4229,7 +4032,7 @@ impl<P: Program> App<P> {
         let hover = input.mouse;
         let memo_entries = &mut d.memo.entries;
         let layout_cache = &mut d.layout_cache;
-        let region_arena = &mut d.region_arena;
+        let hovered_scene = &mut d.hovered_scene;
         let region_order = &mut d.region_order;
         let region_measured = &mut d.region_measured;
         let region_scratch = &mut d.region_scratch;
@@ -4250,36 +4053,23 @@ impl<P: Program> App<P> {
             vp_rect,
             dmg_bounds,
             |slot, rect, interner, text, items| {
-                let e = &mut memo_entries[slot as usize];
-                let Some(c) = e.cache.as_deref_mut() else {
-                    return;
-                };
-                let sz_key = (rect.w.to_bits(), rect.h.to_bits());
-                let hovered = hover.is_some_and(|m| rect.contains(m));
-                if !hovered && c.cached_scene_size == sz_key && c.cached_scene_gen == scene_gen {
-                    translate_items_into(&c.cached_scene, rect.x, rect.y, items);
-                    return;
-                }
-                region_arena.reset();
-                for n in &c.nodes {
-                    region_arena.alloc(n.clone());
-                }
-                if c.cached_layout_size != sz_key || c.cached_local_rects.len() != c.nodes.len() {
-                    let nlen = c.nodes.len();
-                    c.cached_local_rects.clear();
-                    c.cached_local_rects.resize(nlen, Rect::EMPTY);
+                let cache = memo_entries[slot as usize].cache.as_mut().unwrap();
+                let size = (rect.w.to_bits(), rect.h.to_bits());
+                if cache.cached_layout_size != size {
+                    let count = cache.arena.alive();
+                    cache.cached_local_rects.fill(Rect::EMPTY);
                     region_order.clear();
                     region_measured.clear();
-                    region_measured.resize(nlen, MeasuredSlot::default());
+                    region_measured.resize(count, MeasuredSlot::default());
                     arrange_flat(
-                        region_arena,
+                        &cache.arena,
                         styles,
                         interner,
                         text,
                         layout_cache,
                         0,
                         Rect::new(0.0, 0.0, rect.w, rect.h),
-                        &mut c.cached_local_rects,
+                        &mut cache.cached_local_rects,
                         region_order,
                         region_scratch,
                         None,
@@ -4293,77 +4083,40 @@ impl<P: Program> App<P> {
                         false,
                         |_, _, _, _, _| None,
                     );
-                    let mut bounds = Rect::EMPTY;
-                    for &lr in &c.cached_local_rects {
-                        bounds = bounds.union(lr);
-                    }
-                    c.local_bounds = bounds;
-                    c.cached_layout_size = sz_key;
+                    cache.record_layout(rect);
                 }
-                if !hovered {
-                    c.cached_scene.clear();
-                    build_scene_flat(
-                        region_arena,
-                        styles,
-                        carets,
-                        0,
-                        &c.cached_local_rects,
-                        &[],
-                        interner,
-                        text,
-                        None,
-                        &mut c.cached_scene,
-                        None,
-                        Rect::new(-1e6, -1e6, 2e6, 2e6),
-                        Rect::EMPTY,
-                        |_, _, _, _, _| {},
-                    );
-                    c.cached_scene_size = sz_key;
-                    c.cached_scene_gen = scene_gen;
-                    translate_items_into(&c.cached_scene, rect.x, rect.y, items);
+                let local_hover = hover
+                    .map(|p| Point::new(p.x - rect.x, p.y - rect.y))
+                    .filter(|p| cache.local_bounds.contains(*p));
+                // Hover is transient. Keep the normal scene for the next pointer move.
+                let scene = if local_hover.is_some() {
+                    &mut *hovered_scene
                 } else {
-                    let local_hover = hover.map(|m| Point::new(m.x - rect.x, m.y - rect.y));
-                    let start = items.len();
+                    &mut cache.cached_scene
+                };
+                if local_hover.is_some() || cache.cached_scene_gen != Some(scene_gen) {
+                    scene.clear();
                     build_scene_flat(
-                        region_arena,
+                        &cache.arena,
                         styles,
                         carets,
                         0,
-                        &c.cached_local_rects,
+                        &cache.cached_local_rects,
                         &[],
                         interner,
                         text,
                         local_hover,
-                        items,
+                        scene,
                         None,
                         Rect::new(-1e6, -1e6, 2e6, 2e6),
                         Rect::EMPTY,
                         |_, _, _, _, _| {},
                     );
-                    for it in &mut items[start..] {
-                        match it {
-                            DisplayItem::Rect { rect: r, .. }
-                            | DisplayItem::Image { rect: r, .. }
-                            | DisplayItem::Border { rect: r, .. }
-                            | DisplayItem::Shadow { rect: r, .. }
-                            | DisplayItem::PushClip { rect: r, .. } => {
-                                r.x += rect.x;
-                                r.y += rect.y;
-                            }
-                            DisplayItem::Line { a, b, .. } => {
-                                a.x += rect.x;
-                                a.y += rect.y;
-                                b.x += rect.x;
-                                b.y += rect.y;
-                            }
-                            DisplayItem::Text(t) => {
-                                t.origin.x += rect.x;
-                                t.origin.y += rect.y;
-                            }
-                            DisplayItem::PopClip => {}
-                        }
+                    if local_hover.is_none() {
+                        cache.cached_scene_gen = Some(scene_gen);
                     }
                 }
+                translate_items_into(scene, rect.x, rect.y, items);
             },
         );
         if d.cpu_render {
@@ -4545,7 +4298,7 @@ impl<P: Program> App<P> {
             if slot != u32::MAX {
                 let e = &memo_entries[slot as usize];
                 if let Some(c) = e.cache.as_deref() {
-                    if c.cached_local_rects.len() == c.nodes.len() {
+                    if c.cached_local_rects.len() == c.arena.alive() {
                         let b = Rect::new(
                             r.x + c.local_bounds.x,
                             r.y + c.local_bounds.y,
@@ -4555,7 +4308,7 @@ impl<P: Program> App<P> {
                         if !b.contains(m) {
                             continue;
                         }
-                        for (k, rn) in c.nodes.iter().enumerate().rev() {
+                        for (k, rn) in c.arena.as_slice().iter().enumerate().rev() {
                             if rn.kind == Kind::Button {
                                 let lr = c.cached_local_rects[k];
                                 let rr = Rect::new(r.x + lr.x, r.y + lr.y, lr.w, lr.h);
@@ -4590,7 +4343,7 @@ impl<P: Program> App<P> {
             if slot != u32::MAX {
                 let e = &d.memo.entries[slot as usize];
                 if let Some(c) = e.cache.as_deref() {
-                    if c.cached_local_rects.len() == c.nodes.len() {
+                    if c.cached_local_rects.len() == c.arena.alive() {
                         let b = Rect::new(
                             r.x + c.local_bounds.x,
                             r.y + c.local_bounds.y,
@@ -4598,7 +4351,7 @@ impl<P: Program> App<P> {
                             c.local_bounds.h,
                         );
                         if b.contains(p) {
-                            for (k, rn) in c.nodes.iter().enumerate().rev() {
+                            for (k, rn) in c.arena.as_slice().iter().enumerate().rev() {
                                 let lr = c.cached_local_rects[k];
                                 let rr = Rect::new(r.x + lr.x, r.y + lr.y, lr.w, lr.h);
                                 if rr.contains(p) {
@@ -4626,8 +4379,8 @@ impl<P: Program> App<P> {
             if slot != u32::MAX {
                 let e = &d.memo.entries[slot as usize];
                 if let Some(c) = e.cache.as_deref() {
-                    if c.cached_local_rects.len() == c.nodes.len() {
-                        for (k, rn) in c.nodes.iter().enumerate().rev() {
+                    if c.cached_local_rects.len() == c.arena.alive() {
+                        for (k, rn) in c.arena.as_slice().iter().enumerate().rev() {
                             if d.interner.resolve(rn.text) == text {
                                 let lr = c.cached_local_rects[k];
                                 return Some(Rect::new(r.x + lr.x, r.y + lr.y, lr.w, lr.h));
@@ -5144,59 +4897,14 @@ fn line_range(text: &str, at: usize) -> std::ops::Range<usize> {
     start..end
 }
 
-fn copy_region_template(template: &mut Vec<Node>, source: &[Node], start: usize) {
-    template.clear();
-    template.reserve(source.len());
-    for (offset, node) in source.iter().enumerate() {
-        let mut copy = node.clone();
-        copy.set_first_child(copy.first_child().map(|index| index - start));
-        copy.set_last_child(copy.last_child().map(|index| index - start));
-        // The root's sibling belongs to the surrounding tree. A floating
-        // sibling can have been allocated before the region itself.
-        copy.set_next_sibling(if offset == 0 {
-            None
-        } else {
-            copy.next_sibling().map(|index| index - start)
-        });
-        template.push(copy);
-    }
-}
-
 fn materialize_built_regions(d: &mut AppInner, has_rects: bool) {
-    let nodes = d.arena.as_slice();
-    for &(idx, slot) in &d.built_regions {
-        let e = &mut d.memo.entries[slot as usize];
-        let len = e.capture_len as usize;
-        if len == 0 || idx + len > nodes.len() {
-            continue;
-        }
-        let slice = &nodes[idx..idx + len];
-        let c = e
-            .cache
-            .get_or_insert_with(|| Box::new(RegionCache::default()));
-        copy_region_template(&mut c.nodes, slice, idx);
-        c.root_hash = slice[0].hash;
-        c.root_own_hash = slice[0].own_hash;
-        c.subtree_size = slice[0].subtree_size;
-        c.cached_scene_size = (0, 0);
-        if has_rects && idx + len <= d.cur_rects.len() {
-            let origin = d.cur_rects[idx];
-            c.cached_local_rects.clear();
-            c.cached_local_rects.reserve(len);
-            let mut bounds = Rect::EMPTY;
-            for r in &d.cur_rects[idx..idx + len] {
-                let lr = Rect::new(r.x - origin.x, r.y - origin.y, r.w, r.h);
-                bounds = bounds.union(lr);
-                c.cached_local_rects.push(lr);
-            }
-            c.local_bounds = bounds;
-            c.cached_layout_size = (origin.w.to_bits(), origin.h.to_bits());
-        } else {
-            c.cached_local_rects.clear();
-            c.cached_layout_size = (0, 0);
-        }
-        e.has_cache = !c.nodes.is_empty();
-        e.capture_epoch = 0;
+    let rects = if has_rects {
+        d.cur_rects.as_slice()
+    } else {
+        &[]
+    };
+    for &slot in &d.built_regions {
+        d.memo.entries[slot as usize].materialize(d.arena.as_slice(), rects);
     }
 }
 
@@ -5250,7 +4958,6 @@ fn arrange_with_floating_flat(
         let styles = &d.styles;
         let cur_lazy = &d.cur_lazy;
         let memo_entries = &d.memo.entries;
-        let region_arena = &mut d.region_arena;
         let scroll_offsets = (!d.scroll_offsets.is_empty()).then_some(&d.scroll_offsets);
         arrange_flat(
             &d.arena,
@@ -5277,17 +4984,9 @@ fn arrange_with_floating_flat(
                 if slot == u32::MAX {
                     return None;
                 }
-                let e = &memo_entries[slot as usize];
-                let nodes = e.cached_nodes();
-                if nodes.is_empty() {
-                    return None;
-                }
-                region_arena.reset();
-                for n in nodes {
-                    region_arena.alloc(n.clone());
-                }
+                let region = memo_entries[slot as usize].cache.as_ref().unwrap();
                 Some(irui_core::tree::measure(
-                    region_arena,
+                    &region.arena,
                     styles,
                     interner,
                     text,

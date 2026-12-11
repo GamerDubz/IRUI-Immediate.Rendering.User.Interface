@@ -392,25 +392,33 @@ impl Axis {
 /// Snapshot a subtree as a standalone template (links remapped to template
 /// indices, root's `next_sibling` cleared) for `Ui::memo` cloning.
 pub fn capture_subtree(arena: &Arena<Node>, root: usize) -> Vec<Node> {
-    fn visit(a: &Arena<Node>, idx: usize, map: &mut FastMap<usize, usize>, out: &mut Vec<Node>) {
-        map.insert(idx, out.len());
-        out.push(a.get(idx).clone());
-        for c in child_iter(a, idx) {
-            visit(a, c, map, out);
+    let mut template = Arena::default();
+    capture_subtree_into(arena, root, &mut template);
+    template.into_vec()
+}
+
+/// Reuse a memo region's arena even when its children precede the wrapper.
+#[doc(hidden)]
+pub fn capture_subtree_into(arena: &Arena<Node>, root: usize, template: &mut Arena<Node>) {
+    fn visit(source: &Arena<Node>, idx: usize, out: &mut Arena<Node>) -> usize {
+        let mut node = source.get(idx).clone();
+        node.set_next_sibling(None);
+        let parent = out.alloc(node);
+        let mut last = None;
+        for child in child_iter(source, idx) {
+            let new = visit(source, child, out);
+            if let Some(previous) = last {
+                out.get_mut(previous).set_next_sibling(Some(new));
+            } else {
+                out.get_mut(parent).set_first_child(Some(new));
+            }
+            last = Some(new);
         }
+        out.get_mut(parent).set_last_child(last);
+        parent
     }
-    let (mut map, mut out) = (FastMap::default(), Vec::new());
-    visit(arena, root, &mut map, &mut out);
-    for (&old, &new) in &map {
-        let (src, dst) = (arena.get(old), &mut out[new]);
-        dst.set_first_child(src.first_child().and_then(|c| map.get(&c).copied()));
-        dst.set_last_child(src.last_child().and_then(|c| map.get(&c).copied()));
-        dst.set_next_sibling(src.next_sibling().and_then(|c| map.get(&c).copied()));
-    }
-    if let Some(r) = out.first_mut() {
-        r.set_next_sibling(None);
-    }
-    out
+    template.reset();
+    visit(arena, root, template);
 }
 
 /// Children of `idx` in order, without mutating the arena.
@@ -496,7 +504,7 @@ pub fn hash_subtree_tracked(
             if n.first_child().is_none() {
                 if n.hash != 0 {
                     // Pre-hashed lazy region placeholder: keep its exact subtree hash and logical size.
-                    contiguous[idx] = 1;
+                    contiguous[idx] = u8::from(n.subtree_size == 1);
                     return (n.hash, n.subtree_size, n.subtree_size == 1);
                 }
                 let own = node_own_hash(n, styles, carets);
@@ -513,7 +521,9 @@ pub fn hash_subtree_tracked(
             if nodes[c].first_child().is_none() {
                 let cn = &mut nodes[c];
                 if cn.hash != 0 && cn.subtree_size > 1 {
-                    contiguous[c] = 1;
+                    // The placeholder occupies one slot. Its logical descendants
+                    // are in a separate arena, so layout must not copy adjacent rows.
+                    contiguous[c] = 0;
                     contig = false;
                     size += cn.subtree_size;
                     h = mix_u64(h, cn.hash);
@@ -2830,6 +2840,30 @@ mod tests {
             );
             r
         }
+    }
+
+    #[test]
+    fn capture_remaps_out_of_order_children_and_excludes_the_roots_sibling() {
+        let mut cx = Cx::new();
+        let leaf = cx.add(1, Kind::Label, "leaf", Style::default());
+        let last = cx.add(2, Kind::Label, "last", Style::default());
+        let first = cx.add(3, Kind::Container, "", Style::default());
+        let root = cx.add(4, Kind::Container, "", Style::default());
+        let sibling = cx.add(5, Kind::Label, "outside", Style::default());
+        cx.push(first, leaf);
+        cx.push(root, first);
+        cx.push(root, last);
+        cx.a.get_mut(root).set_next_sibling(Some(sibling));
+
+        let nodes = capture_subtree(&cx.a, root);
+        assert_eq!(nodes.iter().map(|n| n.id).collect::<Vec<_>>(), [4, 3, 1, 2]);
+        assert_eq!(nodes[0].next_sibling(), None);
+        assert_eq!(nodes[0].first_child(), Some(1));
+        assert_eq!(nodes[0].last_child(), Some(3));
+        assert_eq!(nodes[1].first_child(), Some(2));
+        assert_eq!(nodes[1].last_child(), Some(2));
+        assert_eq!(nodes[1].next_sibling(), Some(3));
+        assert_eq!(nodes[3].next_sibling(), None);
     }
 
     #[test]

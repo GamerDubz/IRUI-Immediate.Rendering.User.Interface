@@ -276,6 +276,9 @@ impl<T> Arena<T> {
     pub fn as_slice(&self) -> &[T] {
         &self.slots
     }
+    pub(crate) fn into_vec(self) -> Vec<T> {
+        self.slots
+    }
     /// Number of live values.
     #[inline]
     pub fn alive(&self) -> usize {
