@@ -12,37 +12,6 @@ use winit::window::Window;
 
 irui_frontends::define_winit_runner_extras!();
 
-#[inline(always)]
-fn copy_pixels(dst: &mut [u32], src: &[u32]) {
-    let n = dst.len().min(src.len());
-    let (dst_chunks, dst_tail) = dst[..n].as_chunks_mut::<8>();
-    let (src_chunks, src_tail) = src[..n].as_chunks::<8>();
-    for (dst, src) in dst_chunks.iter_mut().zip(src_chunks) {
-        for i in 0..8 {
-            dst[i] = src[i] & 0x00ff_ffff;
-        }
-    }
-    for (dst, src) in dst_tail.iter_mut().zip(src_tail) {
-        *dst = src & 0x00ff_ffff;
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn copy_pixels_avx2(dst: &mut [u32], src: &[u32]) {
-    copy_pixels(dst, src);
-}
-
-fn copy_full_buffer(dst: &mut [u32], src: &[u32]) {
-    #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("avx2") {
-        // SAFETY: this branch runs only when the processor supports AVX2.
-        unsafe { copy_pixels_avx2(dst, src) };
-        return;
-    }
-    copy_pixels(dst, src);
-}
-
 fn prepare_cpu_present(
     target: &mut [u32],
     source: &[u32],
@@ -77,6 +46,19 @@ fn prepare_cpu_present(
             }
         }
     }
+    let copy = |dst: &mut [u32], src: &[u32]| {
+        let n = dst.len().min(src.len());
+        let (dc, dr) = dst[..n].as_chunks_mut::<8>();
+        let (sc, sr) = src[..n].as_chunks::<8>();
+        for (o, p) in dc.iter_mut().zip(sc) {
+            for k in 0..8 {
+                o[k] = p[k] & 0x00ff_ffff;
+            }
+        }
+        for (o, p) in dr.iter_mut().zip(sr) {
+            *o = p & 0x00ff_ffff;
+        }
+    };
     let total_pixels = u64::from(w) * u64::from(h);
     let area = rects.iter().fold(0u64, |s, r| {
         s.saturating_add(u64::from(r.width.get()) * u64::from(r.height.get()))
@@ -85,7 +67,7 @@ fn prepare_cpu_present(
         // Large redraws copy the full buffer; clear damage rects so softbuffer
         // uses a single full-window `present()` instead of `present_with_damage`.
         rects.clear();
-        copy_full_buffer(target, source);
+        copy(target, source);
     } else if age == 1 && !rects.is_empty() {
         let stride = w as usize;
         for r in rects.iter() {
@@ -93,17 +75,17 @@ fn prepare_cpu_present(
             if r.x == 0 && rw == stride {
                 let s = r.y as usize * stride;
                 let e = (r.y + r.height.get()) as usize * stride;
-                copy_pixels(&mut target[s..e], &source[s..e]);
+                copy(&mut target[s..e], &source[s..e]);
             } else {
                 for y in r.y..r.y + r.height.get() {
                     let s = y as usize * stride + r.x as usize;
                     let e = s + rw;
-                    copy_pixels(&mut target[s..e], &source[s..e]);
+                    copy(&mut target[s..e], &source[s..e]);
                 }
             }
         }
     } else {
-        copy_full_buffer(target, source);
+        copy(target, source);
     }
 }
 
@@ -277,18 +259,6 @@ pub fn run_windowed_cpu<P: Program>(
 #[cfg(test)]
 mod cpu_present_tests {
     use super::*;
-
-    #[test]
-    fn full_buffer_copy_matches_scalar_for_unaligned_slices_and_tail() {
-        let source: Vec<_> = (0..203u32).map(|i| i.wrapping_mul(0xa3b4_c5d6)).collect();
-        let mut target = [u32::MAX; 204];
-        let mut reference = target;
-        copy_full_buffer(&mut target[1..], &source[2..]);
-        copy_pixels(&mut reference[1..], &source[2..]);
-        assert_eq!(target, reference);
-        assert_eq!(target[0], u32::MAX);
-        assert_eq!(&target[202..], &[u32::MAX; 2]);
-    }
 
     #[test]
     fn present_retry_and_damage_copy() {
