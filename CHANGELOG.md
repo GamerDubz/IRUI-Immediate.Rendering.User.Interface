@@ -171,6 +171,9 @@ Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com
 
 ### Changed
 
+- Reactive subtrees and virtualized tables reuse more layout and input work.
+  The CPU renderer narrows repaint bounds when the clip commands stay stable,
+  and the software window runner presents large redraws as a full surface.
 - Escape reaches the app as input. Use platform window controls to close a
   desktop window and Ctrl+C to exit a terminal app.
 - Desktop defaults enable shaped system fonts, clipboard support and

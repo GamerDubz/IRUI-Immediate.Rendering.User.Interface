@@ -3190,6 +3190,17 @@ pub struct App<P: Program> {
     _program: std::marker::PhantomData<P>,
 }
 
+fn clip_commands(scene: &[DisplayItem]) -> impl Iterator<Item = (usize, Option<Rect>)> + '_ {
+    scene
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            DisplayItem::PushClip { rect } => Some((index, Some(*rect))),
+            DisplayItem::PopClip => Some((index, None)),
+            _ => None,
+        })
+}
+
 impl<P: Program> App<P> {
     /// An app over `model` with a `viewport`-sized CPU framebuffer. No frame is run yet.
     pub fn new(model: P::Model, viewport: Size) -> Self {
@@ -4202,11 +4213,11 @@ impl<P: Program> App<P> {
 
         marks[1] = ts();
         let dmg_bounds = damage.bounds();
-        let had_clip = d.cpu_render
-            && !identical
-            && d.scene
-                .iter()
-                .any(|item| matches!(item, DisplayItem::PushClip { .. }));
+        let previous_clips: Vec<_> = if d.cpu_render && !identical {
+            clip_commands(&d.scene).collect()
+        } else {
+            Vec::new()
+        };
         d.scene.clear();
         let scene_gen = d.scene_gen;
         let hover = input.mouse;
@@ -4350,15 +4361,24 @@ impl<P: Program> App<P> {
             },
         );
         if d.cpu_render {
-            // shortcut: clipped content can overflow its layout bounds. Repaint on tree
-            // changes until the retained tree tracks clipped subtree paint bounds.
-            if !identical
-                && (had_clip
-                    || d.scene
-                        .iter()
-                        .any(|item| matches!(item, DisplayItem::PushClip { .. })))
-            {
-                damage.add(vp_rect);
+            if !identical {
+                // Stable clip commands bound overflow on both frames. A changed command
+                // can expose previously clipped paint outside either old layout bound.
+                if clip_commands(&d.scene).eq(previous_clips.iter().copied()) {
+                    let mut depth = 0usize;
+                    for (_, clip) in previous_clips {
+                        if let Some(rect) = clip {
+                            if depth == 0 {
+                                damage.add(rect.intersect(vp_rect));
+                            }
+                            depth += 1;
+                        } else {
+                            depth = depth.saturating_sub(1);
+                        }
+                    }
+                } else {
+                    damage.add(vp_rect);
+                }
             }
             d.next_shadows.extend(
                 d.scene

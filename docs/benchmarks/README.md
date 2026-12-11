@@ -34,11 +34,129 @@ cargo run --locked --release --example bench_native --features softbuffer,shaped
 
 The offscreen wgpu cases report application-frame and device-draw timings
 when the adapter exposes timestamps. Native runs measure the interval between
-successive views in the event loop, including timer scheduling and the previous
-frame's submit and present calls. They use a 1 ms tick source. The Xvfb PR job
-rotates base and candidate over both redraw workloads on a software X11
-display. Physical display latency and cross-framework GPU comparisons require
-separate runs with the same hardware and renderer configuration.
+successive views in the event loop, including wake scheduling and the previous
+frame's submit and present calls. Each completed frame requests the next wake
+immediately. The Xvfb PR job rotates base and candidate over both redraw workloads on a software X11
+display. For the real-window Windows framework comparison, see the measured
+cadence and renderer differences below.
+
+### Windows optimization preflight
+
+The bitmap base was `de68615`. The candidate included the reactive, table,
+software presentation and clip changes. This was an exploratory Windows run
+with three rotated trials per case on a Ryzen 5 2600. Other builds were active
+during collection. Units are µs per sample. [Raw matrix](windows-optimization-matrix.csv)
+
+| Bitmap workload | Base p50 | Candidate p50 | Base p95 | Candidate p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 60-row local damage | 51.2 | 41.6 | 74.7 | 62.1 |
+| 60-row full CPU repaint | 197.2 | 182.8 | 305.3 | 284.7 |
+| Scroll through 100,000 logical table rows | 244.0 | 175.3 | 320.9 | 239.8 |
+| Local update in a clipped dashboard | 3,132.0 | 2,428.2 | 3,654.4 | 2,954.6 |
+| All 2,000 reactive rows change | 6,643.0 | 5,161.6 | 8,520.1 | 7,703.6 |
+
+The shaped runs exposed remaining costs. Updating all reactive rows took
+158.8 ms p50 with reactive tracking and 131.9 ms with plain rebuilds.
+In the same shaped profile, the mixed-script dashboard took 4.05 ms p50,
+pointer input over buttons took 0.73 ms, and wheel scrolling in the rope
+editor took 1.96 ms. With Taffy enabled, the 60-row local update rose from
+0.10 ms to 1.12 ms p50 and virtual table scrolling rose from 0.16 ms to
+0.37 ms. These timings include the whole CPU frame around the solver.
+
+A separate 10,000-frame bitmap churn run on `d75c290` measured 0.590 ms p50,
+0.837 ms p95, 1.200 ms p99, and a 2.751 ms maximum. It recorded 24 interner
+compactions, 20.34 MiB peak process RSS and a 642.5 KiB stripped executable.
+
+### Windows shaped-text framework rerun
+
+The 900 × 700 fixture changes a tick label above 60 static rows. These are
+medians of five release processes with thin LTO on Windows 11, a Ryzen 5
+2600 and Rust 1.99.0 GNU. Each process warms up for 50 frames and measures
+five 500-frame batches. The local IRUI build used `default-features = false`
+with `shaped-text` and installed `CosmicTextSystem` on the app before its
+first frame. The rerun kept the Iced draw-list reset and verifies nonempty
+Slint damage on every tick. [Raw trials](windows-shaped-frameworks.csv)
+
+| Framework and timed work | Median (µs) | Process range (µs) |
+| --- | ---: | ---: |
+| IRUI with shaped text, CPU damage paint | 81.7 | 79.6–107.5 |
+| IRUI with shaped text, forced full CPU repaint | 237.6 | 224.2–315.9 |
+| IRUI with shaped text, unchanged wakeup | 21.1 | 20.6–31.5 |
+| egui 0.38.0, layout through tessellation | 304.3 | 293.9–416.2 |
+| Iced 0.14, widget tree construction | 38.5 | 37.7–52.3 |
+| Iced 0.14 with tiny-skia 0.14.1, forced full CPU repaint | 2,458.3 | 2,440.9–3,007.3 |
+| Slint 1.19.1, software paint to a reused buffer | 262.2 | 254.7–350.1 |
+
+The Iced and IRUI full-repaint rows both cover the viewport with shaped text.
+The libraries use different font and glyph rasterization paths. The egui and
+Slint rows record their own output paths, and these headless results exclude
+window presentation. The fixture uses the view and timing code from
+[comparison PR #1](https://github.com/QromaDigital/IRUI-compare-bench/pull/1).
+
+### Windows offscreen wgpu on a GTX 1070
+
+One shaped-text release process collected 240 frames per 900 × 700 case after
+24 warm-up frames. GPU timestamps were available. The application column
+includes view, layout, preparation, submission and any timestamp readback
+wait in the timed call. The device column covers the render pass.
+[Raw timings](windows-wgpu-offscreen.tsv)
+
+| Workload | Application p50 | Device draw p50 | Application p95 |
+| --- | ---: | ---: | ---: |
+| Dashboard update | 2,215.1 µs | 25.6 µs | 2,823.8 µs |
+| Full redraw | 2,189.8 µs | 45.0 µs | 2,811.3 µs |
+| Virtual table scroll | 1,513.8 µs | 76.8 µs | 2,059.9 µs |
+
+### Windows wgpu window cadence
+
+On the same Windows machine, five rotating native-window trials measured
+600 view-to-view intervals after 300 warm-up frames. The medians of the
+small-update trials were 5.10 ms p50 and 10.19 ms p95. Alternating the full
+window background gave 5.10 ms p50 and 10.18 ms p95. The graphics surface's
+presentation pacing is part of these intervals. [Trial data](windows-wgpu-native.tsv)
+
+### Windows native GPU framework comparison
+
+Three rotating trials per framework and workload used the same GTX 1070 and
+primary monitor. Each process recorded 600 frame-start intervals after 300
+warm-up frames at a 900 × 700 logical window size. The table reports the
+median of each process statistic. IRUI scrolls its virtual `Table`. The
+comparison apps build a moving range of 26 visible rows from the same logical
+dataset. [Fixture and commands](native-gpu/README.md) · [Trial data](windows-native-gpu-frameworks.tsv)
+
+| Framework | One label p50 / p95 | Full redraw p50 / p95 | Table scroll p50 / p95 | Table peak working set | Stripped executable |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| IRUI wgpu 31 | 5.12 / 10.16 ms | 5.16 / 10.19 ms | 5.07 / 10.14 ms | 136.5 MiB | 7.33 MiB |
+| eframe 0.38 wgpu 30 | 5.11 / 10.15 ms | 5.10 / 10.16 ms | 5.11 / 10.18 ms | 168.7 MiB | 10.99 MiB |
+| Iced 0.14 wgpu 27 | 5.14 / 10.20 ms | 5.09 / 10.17 ms | 5.10 / 10.15 ms | 147.3 MiB | 8.27 MiB |
+| GPUI `0.3.16` Direct3D 11 | 4.97 / 6.06 ms | 5.00 / 6.09 ms | 4.98 / 6.09 ms | 52.2 MiB | 9.01 MiB |
+
+The wgpu apps had similar frame cadence. GPUI had shorter callback intervals
+and the lowest working set. IRUI produced the smallest stripped executable
+and used less memory than the other wgpu apps. These intervals include each
+framework's pacing and submission behavior. GPUI uses DWM scheduling and a
+zero-sync-interval Direct3D present. IRUI uses FIFO presentation. The
+measurement does not resolve device-only draw or display scanout latency.
+The GNU release builds used Rust 1.99 for the wgpu apps and 1.100.1 for GPUI.
+IRUI used fat LTO. The comparison executables used thin LTO. GPUI's GNU
+linker warned about duplicate Windows manifests and the binary ran all trials.
+
+### Linux Xvfb base and candidate redraws
+
+This Ubuntu hosted run used the same 900 × 700 native software fixture on
+the base (`de68615`) and candidate (`b0e23a2`). Each of six paired trials
+per workload recorded 600 unpaced view intervals after 300 warm-up frames.
+The numbers are medians across trials. [Trial data](linux-xvfb-optimization-cadence.tsv)
+
+| Workload | Base p50 | Candidate p50 | Base p95 | Candidate p95 |
+| --- | ---: | ---: | ---: | ---: |
+| One-label update | 70.9 µs | 68.4 µs | 89.4 µs | 92.9 µs |
+| Alternating window background | 428.6 µs | 429.5 µs | 448.3 µs | 519.7 µs |
+
+Large-redraw p95 rose 15.9%. This result covers the complete candidate and
+cannot isolate the cost of the software presentation change. The earlier
+1 ms paced fixture hit its timer ceiling on both builds.
+[GitHub Actions run](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/actions/runs/48754450967)
 
 ## Windows 60-row framework comparison
 

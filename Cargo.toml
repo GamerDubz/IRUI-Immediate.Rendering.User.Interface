@@ -147,6 +147,10 @@ tempfile = "3.27.0"
 name = "win32_native"
 required-features = ["win32"]
 
+[[example]]
+name = "bench_native"
+required-features = ["window"]
+
 [profile.release]
 opt-level = 3
 lto = "fat"
