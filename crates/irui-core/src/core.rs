@@ -15,6 +15,49 @@ use core::hash::{BuildHasher, Hasher};
 
 pub use crate::geom::*;
 
+/// Precomputed style property flags stored in [`StyleTable`] for O(1) hot-path checks.
+#[doc(hidden)]
+pub mod style_flags {
+    pub const HAS_VISUAL: u8 = 1 << 0;
+    pub const HAS_CLIP: u8 = 1 << 1;
+    pub const HAS_OPACITY: u8 = 1 << 2;
+    pub const HAS_GROW: u8 = 1 << 3;
+    pub const HAS_MARGIN: u8 = 1 << 4;
+    pub const HAS_CLAMP: u8 = 1 << 5;
+    pub const HAS_FIXED_SIZE: u8 = 1 << 6;
+}
+
+#[inline]
+fn compute_style_flags(s: &Style) -> u8 {
+    let mut f = 0u8;
+    if s.bg.is_some() || s.border.is_some() || s.shadow.is_some() {
+        f |= style_flags::HAS_VISUAL;
+    }
+    if s.clip {
+        f |= style_flags::HAS_CLIP;
+    }
+    if s.opacity < 1.0 {
+        f |= style_flags::HAS_OPACITY;
+    }
+    if s.grow > 0.0 {
+        f |= style_flags::HAS_GROW;
+    }
+    if s.margin != Edges::ZERO {
+        f |= style_flags::HAS_MARGIN;
+    }
+    if s.min_width.is_some()
+        || s.max_width.is_some()
+        || s.min_height.is_some()
+        || s.max_height.is_some()
+    {
+        f |= style_flags::HAS_CLAMP;
+    }
+    if s.width.is_some() && s.height.is_some() {
+        f |= style_flags::HAS_FIXED_SIZE;
+    }
+    f
+}
+
 /// Deduplicating table of [`Style`] values addressed by compact [`StyleId`]s.
 ///
 /// Slot `0` ([`StyleId::DEFAULT`]) is always [`Style::default()`]. Every
@@ -24,6 +67,8 @@ pub use crate::geom::*;
 pub struct StyleTable {
     styles: Vec<Style>,
     hashes: Vec<u64>,
+    flags: Vec<u8>,
+    recent: [(u64, u32); 8],
     by_hash: FastMap<u64, u32>,
 }
 
@@ -38,11 +83,16 @@ impl StyleTable {
     pub fn new() -> Self {
         let def = Style::default();
         let h = def.hash();
+        let f = compute_style_flags(&def);
         let mut by_hash = FastMap::default();
         by_hash.insert(h, 0);
+        let mut recent = [(0u64, u32::MAX); 8];
+        recent[(h as usize) & 7] = (h, 0);
         Self {
             styles: alloc::vec![def],
             hashes: alloc::vec![h],
+            flags: alloc::vec![f],
+            recent,
             by_hash,
         }
     }
@@ -52,15 +102,24 @@ impl StyleTable {
     #[inline]
     pub fn intern(&mut self, style: Style) -> StyleId {
         let h = style.hash();
+        let slot = (h as usize) & 7;
+        let (rh, ridx) = self.recent[slot];
+        if rh == h && ridx != u32::MAX && self.styles[ridx as usize] == style {
+            return StyleId(ridx);
+        }
         if let Some(&idx) = self.by_hash.get(&h) {
             if self.styles[idx as usize] == style {
+                self.recent[slot] = (h, idx);
                 return StyleId(idx);
             }
         }
         let idx = self.styles.len() as u32;
+        let f = compute_style_flags(&style);
         self.styles.push(style);
         self.hashes.push(h);
+        self.flags.push(f);
         self.by_hash.entry(h).or_insert(idx);
+        self.recent[slot] = (h, idx);
         StyleId(idx)
     }
 
@@ -79,6 +138,16 @@ impl StyleTable {
             .unwrap_or(self.hashes[0])
     }
 
+    /// Returns the precomputed [`style_flags`] bitmask for `id` in O(1).
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn flags_of(&self, id: StyleId) -> u8 {
+        self.flags
+            .get(id.0 as usize)
+            .copied()
+            .unwrap_or(self.flags[0])
+    }
+
     /// Number of unique styles currently interned (at least 1 for [`StyleId::DEFAULT`]).
     #[inline]
     pub fn len(&self) -> usize {
@@ -95,8 +164,11 @@ impl StyleTable {
     pub fn clear(&mut self) {
         self.styles.truncate(1);
         self.hashes.truncate(1);
+        self.flags.truncate(1);
         self.by_hash.clear();
         self.by_hash.insert(self.hashes[0], 0);
+        self.recent = [(0u64, u32::MAX); 8];
+        self.recent[(self.hashes[0] as usize) & 7] = (self.hashes[0], 0);
     }
 }
 
@@ -1225,14 +1297,83 @@ impl TextEditor {
 }
 
 #[cfg(feature = "std")]
+struct SignalState {
+    versions: Vec<u64>,
+    track_buf: Vec<(u64, u64)>,
+    track_starts: Vec<usize>,
+}
+
+#[cfg(feature = "std")]
+impl SignalState {
+    const fn new() -> Self {
+        Self {
+            versions: Vec::new(),
+            track_buf: Vec::new(),
+            track_starts: Vec::new(),
+        }
+    }
+    #[inline(always)]
+    fn push_dep(&mut self, id: u64, ver: u64) {
+        if let Some(&start) = self.track_starts.last() {
+            if !self.track_buf[start..].iter().any(|&(i, _)| i == id) {
+                self.track_buf.push((id, ver));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+const FAST_TRACK_TOKEN: usize = usize::MAX;
+
+#[cfg(feature = "std")]
 thread_local! {
-    static SIGNAL_VERSIONS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    // Non-Drop `const` cells compile to direct `#[thread_local]` loads/stores
+    // with zero lazy-init guard or destructor registration overhead.
     static SIGNAL_EPOCH: Cell<u64> = const { Cell::new(1) };
     static LAST_CHANGED_SIGNAL: Cell<u64> = const { Cell::new(0) };
-    static TRACK_STACK: RefCell<Vec<Vec<(u64, u64)>>> = const { RefCell::new(Vec::new()) };
     static TRACK_DEPTH: Cell<u32> = const { Cell::new(0) };
+    static FAST_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static FAST_ID: Cell<u64> = const { Cell::new(0) };
+    static FAST_VER: Cell<u64> = const { Cell::new(0) };
+    static SIGNAL_STATE: RefCell<SignalState> = const { RefCell::new(SignalState::new()) };
     static WAKERS: RefCell<Vec<alloc::sync::Arc<dyn Fn() + Send + Sync>>> = const { RefCell::new(Vec::new()) };
     static WAKER_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "std")]
+#[cold]
+#[inline(never)]
+fn spill_fast_track(st: &mut SignalState) {
+    FAST_ACTIVE.with(|a| a.set(false));
+    let start = st.track_buf.len();
+    st.track_starts.push(start);
+    let fid = FAST_ID.with(Cell::get);
+    if fid != 0 {
+        st.track_buf.push((fid, FAST_VER.with(Cell::get)));
+    }
+}
+
+#[cfg(feature = "std")]
+#[inline(always)]
+fn record_tracked_dep(id: u64, ver: u64) {
+    if FAST_ACTIVE.with(Cell::get) {
+        let fid = FAST_ID.with(Cell::get);
+        if fid == 0 {
+            FAST_ID.with(|f| f.set(id));
+            FAST_VER.with(|f| f.set(ver));
+            return;
+        }
+        if fid == id {
+            return;
+        }
+        SIGNAL_STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            spill_fast_track(&mut st);
+            st.track_buf.push((id, ver));
+        });
+    } else {
+        SIGNAL_STATE.with(|s| s.borrow_mut().push_dep(id, ver));
+    }
 }
 
 /// Register a callback invoked whenever any `Signal` actually changes value.
@@ -1263,11 +1404,27 @@ pub fn signal_epoch() -> u64 {
 pub fn last_changed_signal() -> u64 {
     LAST_CHANGED_SIGNAL.with(Cell::get)
 }
+/// Combined fast-path check for cached reactive regions: returns
+/// `(current_epoch, changed)` using zero-cost `Cell` TLS checks before
+/// touching the version table.
+#[doc(hidden)]
+#[cfg(feature = "std")]
+#[inline(always)]
+pub fn check_memo_deps(checked_epoch: u64, deps: &[(u64, u64)]) -> (u64, bool) {
+    let cur = SIGNAL_EPOCH.with(Cell::get);
+    if cur == checked_epoch || deps.is_empty() {
+        return (cur, false);
+    }
+    if cur == checked_epoch.wrapping_add(1) && deps.len() == 1 {
+        return (cur, deps[0].0 == LAST_CHANGED_SIGNAL.with(Cell::get));
+    }
+    (cur, deps_changed(deps))
+}
 /// Current version of the signal with this ID (0 if unknown).
 #[cfg(feature = "std")]
 #[inline]
 pub fn signal_version(id: u64) -> u64 {
-    SIGNAL_VERSIONS.with(|m| m.borrow().get(id as usize).copied().unwrap_or(0))
+    SIGNAL_STATE.with(|s| s.borrow().versions.get(id as usize).copied().unwrap_or(0))
 }
 /// Run `f` while recording every `Signal::get`. Returns the deps snapshot
 /// `(signal_id, version)` the app compares against next frame.
@@ -1281,13 +1438,74 @@ pub fn track<T>(f: impl FnOnce() -> T) -> (T, Vec<(u64, u64)>) {
 #[inline]
 pub fn track_into<T>(deps: &mut Vec<(u64, u64)>, f: impl FnOnce() -> T) -> T {
     deps.clear();
-    let buf = core::mem::take(deps);
-    TRACK_STACK.with(|s| s.borrow_mut().push(buf));
-    TRACK_DEPTH.with(|d| d.set(d.get() + 1));
+    let token = enter_track();
     let out = f();
-    TRACK_DEPTH.with(|d| d.set(d.get() - 1));
-    *deps = TRACK_STACK.with(|s| s.borrow_mut().pop().unwrap());
+    exit_track(token, |recorded| deps.extend_from_slice(recorded));
     out
+}
+/// Begins a tracked scope, returning a token to pass to [`exit_track`].
+#[doc(hidden)]
+#[cfg(feature = "std")]
+#[inline(always)]
+pub fn enter_track() -> usize {
+    let d = TRACK_DEPTH.with(Cell::get);
+    TRACK_DEPTH.with(|td| td.set(d + 1));
+    if d == 0 {
+        FAST_ACTIVE.with(|a| a.set(true));
+        FAST_ID.with(|f| f.set(0));
+        return FAST_TRACK_TOKEN;
+    }
+    SIGNAL_STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if FAST_ACTIVE.with(Cell::get) {
+            spill_fast_track(&mut st);
+        }
+        let start = st.track_buf.len();
+        st.track_starts.push(start);
+        start
+    })
+}
+/// Ends a tracked scope started by [`enter_track`], passing the recorded
+/// `(signal_id, version)` slice to `on_deps` and propagating reads to any
+/// enclosing tracked scope.
+#[doc(hidden)]
+#[cfg(feature = "std")]
+#[inline(always)]
+pub fn exit_track<R>(token: usize, on_deps: impl FnOnce(&[(u64, u64)]) -> R) -> R {
+    let d = TRACK_DEPTH.with(Cell::get) - 1;
+    TRACK_DEPTH.with(|td| td.set(d));
+    if token == FAST_TRACK_TOKEN && FAST_ACTIVE.with(Cell::get) {
+        FAST_ACTIVE.with(|a| a.set(false));
+        let id = FAST_ID.with(Cell::get);
+        return if id != 0 {
+            on_deps(&[(id, FAST_VER.with(Cell::get))])
+        } else {
+            on_deps(&[])
+        };
+    }
+    SIGNAL_STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let start = st.track_starts.pop().unwrap_or(0);
+        let res = on_deps(&st.track_buf[start..]);
+        if let Some(&parent_start) = st.track_starts.last() {
+            let mut write = start;
+            let total = st.track_buf.len();
+            for read in start..total {
+                let (id, v) = st.track_buf[read];
+                if !st.track_buf[parent_start..write]
+                    .iter()
+                    .any(|&(i, _)| i == id)
+                {
+                    st.track_buf[write] = (id, v);
+                    write += 1;
+                }
+            }
+            st.track_buf.truncate(write);
+        } else {
+            st.track_buf.truncate(start);
+        }
+        res
+    })
 }
 /// Adds already-recorded signal reads to the innermost [`track`] scope.
 ///
@@ -1300,15 +1518,9 @@ pub fn report_deps(deps: &[(u64, u64)]) {
     if deps.is_empty() || TRACK_DEPTH.with(Cell::get) == 0 {
         return;
     }
-    TRACK_STACK.with(|s| {
-        if let Some(top) = s.borrow_mut().last_mut() {
-            for &(id, v) in deps {
-                if !top.iter().any(|&(i, _)| i == id) {
-                    top.push((id, v));
-                }
-            }
-        }
-    });
+    for &(id, v) in deps {
+        record_tracked_dep(id, v);
+    }
 }
 /// Whether any signal in a [`track`] snapshot has changed since it was taken.
 #[cfg(feature = "std")]
@@ -1317,8 +1529,13 @@ pub fn deps_changed(deps: &[(u64, u64)]) -> bool {
     if deps.is_empty() {
         return false;
     }
-    SIGNAL_VERSIONS.with(|m| {
-        let vers = m.borrow();
+    SIGNAL_STATE.with(|s| {
+        let st = s.borrow();
+        let vers = &st.versions;
+        if deps.len() == 1 {
+            let (id, v) = deps[0];
+            return vers.get(id as usize).copied().unwrap_or(0) != v;
+        }
         deps.iter()
             .any(|&(id, v)| vers.get(id as usize).copied().unwrap_or(0) != v)
     })
@@ -1346,8 +1563,8 @@ impl<T: Clone + PartialEq> Signal<T> {
     /// A signal holding `initial`.
     pub fn new(initial: T) -> Self {
         #[cfg(feature = "std")]
-        let id = SIGNAL_VERSIONS.with(|m| {
-            let mut vers = m.borrow_mut();
+        let id = SIGNAL_STATE.with(|s| {
+            let vers = &mut s.borrow_mut().versions;
             if vers.is_empty() {
                 vers.push(0); // reserve id 0 as sentinel
             }
@@ -1370,7 +1587,7 @@ impl<T: Clone + PartialEq> Signal<T> {
         };
         #[cfg(feature = "std")]
         if TRACK_DEPTH.with(Cell::get) != 0 {
-            report_deps(&[(self.id, _ver)]);
+            record_tracked_dep(self.id, _ver);
         }
         v
     }
@@ -1394,8 +1611,8 @@ impl<T: Clone + PartialEq> Signal<T> {
     fn notify(&self, _ver: u64) {
         #[cfg(feature = "std")]
         {
-            SIGNAL_VERSIONS.with(|m| {
-                let mut vers = m.borrow_mut();
+            SIGNAL_STATE.with(|s| {
+                let vers = &mut s.borrow_mut().versions;
                 let idx = self.id as usize;
                 if idx >= vers.len() {
                     vers.resize(idx + 1, 0);

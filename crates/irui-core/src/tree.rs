@@ -328,7 +328,7 @@ pub struct AccessNode {
 /// Appends `child` to `parent`'s intrusive child list in `arena`.
 #[inline(always)]
 pub fn link_child(arena: &mut Arena<Node>, styles: &StyleTable, parent: usize, child: usize) {
-    let grow = styles.get(arena.get(child).style).grow > 0.0;
+    let grow = (styles.flags_of(arena.get(child).style) & style_flags::HAS_GROW) != 0;
     let prev = arena.get(parent).last_child();
     if let Some(last) = prev {
         arena.get_mut(last).set_next_sibling(Some(child));
@@ -958,10 +958,56 @@ impl<F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Optio
     #[inline]
     fn measure(&mut self, idx: usize, prev_idx: Option<usize>, avail: Size) -> Size {
         let node = self.arena.get(idx);
+        let sflags = self.styles.flags_of(node.style);
         let nst = self.styles.get(node.style);
-        if !matches!(node.kind, Kind::Container | Kind::Custom) {
-            if let (Some(w), Some(h)) = (nst.width, nst.height) {
-                return nst.clamp_size(Size::new(w, h));
+        match node.kind {
+            Kind::Container => {
+                if node.child_count == 0 && node.subtree_size <= 1 {
+                    let s = Size::new(
+                        nst.width.unwrap_or(nst.padding.horizontal()),
+                        nst.height.unwrap_or(nst.padding.vertical()),
+                    );
+                    return if (sflags & style_flags::HAS_CLAMP) != 0 {
+                        nst.clamp_size(s)
+                    } else {
+                        s
+                    };
+                }
+            }
+            Kind::Progress => {
+                let s = Size::new(nst.width.unwrap_or(200.0), nst.height.unwrap_or(12.0));
+                return if (sflags & style_flags::HAS_CLAMP) != 0 {
+                    nst.clamp_size(s)
+                } else {
+                    s
+                };
+            }
+            Kind::Slider => {
+                let s = Size::new(nst.width.unwrap_or(160.0), nst.height.unwrap_or(24.0));
+                return if (sflags & style_flags::HAS_CLAMP) != 0 {
+                    nst.clamp_size(s)
+                } else {
+                    s
+                };
+            }
+            Kind::Image => {
+                let s = Size::new(nst.width.unwrap_or(48.0), nst.height.unwrap_or(48.0));
+                return if (sflags & style_flags::HAS_CLAMP) != 0 {
+                    nst.clamp_size(s)
+                } else {
+                    s
+                };
+            }
+            Kind::Custom => {}
+            Kind::Label | Kind::Button | Kind::TextInput | Kind::Checkbox => {
+                if (sflags & style_flags::HAS_FIXED_SIZE) != 0 {
+                    let s = Size::new(nst.width.unwrap(), nst.height.unwrap());
+                    return if (sflags & style_flags::HAS_CLAMP) != 0 {
+                        nst.clamp_size(s)
+                    } else {
+                        s
+                    };
+                }
             }
         }
         let no_customs = self.customs.is_none_or(|c| c.is_empty());
@@ -985,6 +1031,32 @@ impl<F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Optio
                 self.cur_measured[idx] = *pm;
                 return pm.size;
             }
+        }
+        // Text-bearing built-in leaves are already O(1) cached in `TextCache`;
+        // skipping `LayoutCache::map` avoids 65k-entry HashMap churn on dynamic text.
+        if matches!(
+            node.kind,
+            Kind::Label | Kind::Button | Kind::TextInput | Kind::Checkbox
+        ) {
+            self.cache.misses += 1;
+            let size = LayoutCtx {
+                arena: self.arena,
+                styles: self.styles,
+                interner: self.interner,
+                text: self.text,
+                cache: self.cache,
+                customs: self.customs,
+                scroll_offsets: self.scroll_offsets,
+            }
+            .leaf(node, avail);
+            self.cur_measured[idx] = MeasuredSlot {
+                hash: node.hash,
+                kw,
+                kh,
+                size,
+                valid: true,
+            };
+            return size;
         }
         let key = (node.hash, kw, kh);
         if let Some(&s) = self.cache.map.get(&key) {
@@ -1063,26 +1135,39 @@ impl<F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Optio
             let mut pc = prev_first;
             for c in child_iter(self.arena, idx) {
                 let ch = self.arena.get(c);
+                let cflags = self.styles.flags_of(ch.style);
                 let cst = self.styles.get(ch.style);
                 let known = (!ax.0 && nst.width.is_some())
                     .then(|| fixed_text_input_height(ch, cst))
                     .flatten();
-                let m = cst.margin;
-                let ca = Size::new(
-                    (inner_w - m.horizontal()).max(0.0),
-                    (inner_h - m.vertical()).max(0.0),
-                );
-                let cs = known.unwrap_or_else(|| self.measure(c, pc, ca));
-                let (_, _, mm, mc) = ax.margin(m);
-                main += ax.main(cs) + mm;
-                cross = cross.max(ax.cross(cs) + mc);
+                if (cflags & style_flags::HAS_MARGIN) == 0 {
+                    let ca = Size::new(inner_w, inner_h);
+                    let cs = known.unwrap_or_else(|| self.measure(c, pc, ca));
+                    main += ax.main(cs);
+                    cross = cross.max(ax.cross(cs));
+                } else {
+                    let m = cst.margin;
+                    let ca = Size::new(
+                        (inner_w - m.horizontal()).max(0.0),
+                        (inner_h - m.vertical()).max(0.0),
+                    );
+                    let cs = known.unwrap_or_else(|| self.measure(c, pc, ca));
+                    let (_, _, mm, mc) = ax.margin(m);
+                    main += ax.main(cs) + mm;
+                    cross = cross.max(ax.cross(cs) + mc);
+                }
                 pc = pc.and_then(|p| self.prev_nodes[p].next_sibling());
             }
             let inner = ax.size(main + gap, cross);
-            nst.clamp_size(Size::new(
+            let raw = Size::new(
                 nst.width.unwrap_or(inner.w + pad.horizontal()),
                 nst.height.unwrap_or(inner.h + pad.vertical()),
-            ))
+            );
+            if (sflags & style_flags::HAS_CLAMP) != 0 {
+                nst.clamp_size(raw)
+            } else {
+                raw
+            }
         };
         if self.cache.map.len() >= MAX_LAYOUT_CACHE_ENTRIES {
             self.cache.map.clear();
@@ -1596,12 +1681,17 @@ pub fn build_scene_flat<F>(
         #[inline]
         fn visible_in(&self, node: &Node, rect: Rect, vp: Rect) -> bool {
             let style = self.styles.get(node.style);
-            if shadow_item(rect, style).is_some_and(|item| !item.bounds().intersect(vp).is_empty())
-            {
-                return true;
-            }
             match node.kind {
-                Kind::Container | Kind::Progress | Kind::Image => !rect.intersect(vp).is_empty(),
+                Kind::Container => {
+                    if style.shadow.is_some()
+                        && shadow_item(rect, style)
+                            .is_some_and(|item| !item.bounds().intersect(vp).is_empty())
+                    {
+                        return true;
+                    }
+                    !rect.intersect(vp).is_empty()
+                }
+                Kind::Progress | Kind::Image => !rect.intersect(vp).is_empty(),
                 Kind::Custom => true,
                 Kind::Label | Kind::Button | Kind::TextInput | Kind::Checkbox | Kind::Slider => {
                     let fs = style.font_size;
@@ -1646,18 +1736,25 @@ pub fn build_scene_flat<F>(
         }
         fn walk(&mut self, idx: usize, parent_alpha: f32) {
             let node = self.arena.get(idx);
-            let nst = self.styles.get(node.style);
-            let alpha = parent_alpha * nst.opacity.clamp(0.0, 1.0);
-            if alpha <= 0.001 {
-                return;
-            }
+            let nflags = self.styles.flags_of(node.style);
+            let alpha = if (nflags & style_flags::HAS_OPACITY) != 0 {
+                let a = parent_alpha * self.styles.get(node.style).opacity.clamp(0.0, 1.0);
+                if a <= 0.001 {
+                    return;
+                }
+                a
+            } else {
+                parent_alpha
+            };
             let rect = self.rects[idx];
             let slot = self.lazy_slots.get(idx).copied().unwrap_or(u32::MAX);
             if slot != u32::MAX {
                 self.emit_memo(slot, rect, parent_alpha);
                 return;
             }
-            if self.visible(node, rect) {
+            if (node.kind != Kind::Container || (nflags & style_flags::HAS_VISUAL) != 0)
+                && self.visible(node, rect)
+            {
                 let mut sc = SceneCtx {
                     arena: self.arena,
                     styles: self.styles,
@@ -1673,25 +1770,66 @@ pub fn build_scene_flat<F>(
                 };
                 sc.emit_node(node, rect);
             }
-            let pushed_clip = nst.clip && node.first_child().is_some();
+            let pushed_clip = (nflags & style_flags::HAS_CLIP) != 0 && node.first_child().is_some();
             if pushed_clip {
                 self.items.push(DisplayItem::PushClip { rect });
             }
+            let has_lazy = !self.lazy_slots.is_empty();
             let mut cur = node.first_child();
             while let Some(c) = cur {
                 let cn = self.arena.get(c);
                 cur = cn.next_sibling();
                 if cn.first_child().is_none() {
-                    let cst = self.styles.get(cn.style);
-                    let calpha = alpha * cst.opacity.clamp(0.0, 1.0);
-                    if calpha <= 0.001 {
+                    let cslot = if has_lazy {
+                        self.lazy_slots[c]
+                    } else {
+                        u32::MAX
+                    };
+                    if cslot != u32::MAX {
+                        let cflags = self.styles.flags_of(cn.style);
+                        if (cflags & style_flags::HAS_OPACITY) != 0
+                            && alpha * self.styles.get(cn.style).opacity.clamp(0.0, 1.0) <= 0.001
+                        {
+                            continue;
+                        }
+                        self.emit_memo(cslot, self.rects[c], alpha);
                         continue;
                     }
-                    let cslot = self.lazy_slots.get(c).copied().unwrap_or(u32::MAX);
+                    let cflags = self.styles.flags_of(cn.style);
+                    if cn.kind == Kind::Container && (cflags & style_flags::HAS_VISUAL) == 0 {
+                        continue;
+                    }
+                    let calpha = if (cflags & style_flags::HAS_OPACITY) != 0 {
+                        let a = alpha * self.styles.get(cn.style).opacity.clamp(0.0, 1.0);
+                        if a <= 0.001 {
+                            continue;
+                        }
+                        a
+                    } else {
+                        alpha
+                    };
                     let cr = self.rects[c];
-                    if cslot != u32::MAX {
-                        self.emit_memo(cslot, cr, alpha);
-                    } else if self.visible(cn, cr) {
+                    if self.visible(cn, cr) {
+                        if cn.kind == Kind::Label && self.carets.is_none() && calpha >= 0.999 {
+                            let st = self.styles.get(cn.style);
+                            let max_w = (cr.w - st.padding.horizontal()).max(0.0);
+                            let sw = self
+                                .text
+                                .measure_size(self.interner, cn.text, st.font_size)
+                                .w;
+                            if max_w <= 0.0 || sw <= max_w + WRAP_SLACK {
+                                self.items.push(DisplayItem::Text(TextItem {
+                                    origin: Point::new(
+                                        cr.x + st.padding.left,
+                                        cr.y + st.padding.top,
+                                    ),
+                                    text: cn.text,
+                                    size: st.font_size,
+                                    color: st.fg,
+                                }));
+                                continue;
+                            }
+                        }
                         let mut sc = SceneCtx {
                             arena: self.arena,
                             styles: self.styles,

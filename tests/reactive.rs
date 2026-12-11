@@ -327,3 +327,64 @@ fn a_memo_can_capture_after_an_earlier_floating_sibling() {
     assert!(app.find_rect("cached in flow").is_some());
     assert!(app.find_rect("floating").is_some());
 }
+
+struct MultiSigDynamic {
+    a: Signal<u32>,
+    b: Signal<u32>,
+    multi_child: Signal<bool>,
+    builds: Rc<Cell<u32>>,
+}
+view_app!(MultiSigDynamicApp, MultiSigDynamic, |m, ui| {
+    let m = &*m;
+    ui.column(Style::default(), |ui| {
+        ui.reactive(42, |ui| {
+            m.builds.set(m.builds.get() + 1);
+            let va = m.a.get();
+            let vb = m.b.get();
+            if m.multi_child.get() {
+                ui.label(format!("a={va}"));
+                ui.label(format!("b={vb}"));
+            } else {
+                ui.row(Style::default().gap(4.0), |ui| {
+                    ui.label(format!("pair={va}:{vb}"));
+                });
+            }
+        });
+    });
+});
+
+#[test]
+fn reactive_tracks_multiple_signals_and_shape_changes() {
+    let mut app = App::<MultiSigDynamicApp>::new(
+        MultiSigDynamic {
+            a: Signal::new(1),
+            b: Signal::new(2),
+            multi_child: Signal::new(false),
+            builds: Rc::new(Cell::new(0)),
+        },
+        Size::new(300.0, 150.0),
+    );
+    app.frame(&idle());
+    assert_eq!(app.model.builds.get(), 1);
+    assert!(app.scene_texts().iter().any(|t| t == "pair=1:2"));
+
+    // Idle reuses the unwrapped container.
+    let s = app.frame(&idle());
+    assert!(s.skipped && app.model.builds.get() == 1);
+
+    // Changing the second signal invalidates the multi-dep region.
+    app.model.b.set(9);
+    app.frame(&idle());
+    assert_eq!(app.model.builds.get(), 2);
+    assert!(app.scene_texts().iter().any(|t| t == "pair=1:9"));
+
+    // Dynamically switching from single container to multiple sibling children
+    // falls back to wrapped capture cleanly and still caches on idle.
+    app.model.multi_child.set(true);
+    app.frame(&idle());
+    assert_eq!(app.model.builds.get(), 3);
+    assert!(app.scene_texts().iter().any(|t| t == "a=1"));
+    assert!(app.scene_texts().iter().any(|t| t == "b=9"));
+    let s = app.frame(&idle());
+    assert!(s.skipped && app.model.builds.get() == 3);
+}
