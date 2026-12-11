@@ -1,0 +1,65 @@
+name: Xvfb native benchmark
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/native-benchmark.yml'
+      - 'crates/irui-backend-cpu/src/softbuffer_runner.rs'
+      - 'examples/bench_native.rs'
+      - 'examples/bench_support/**'
+
+permissions:
+  contents: read
+
+jobs:
+  software-cadence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth libfontconfig1-dev libwayland-dev libxkbcommon-x11-0
+      - name: Build identical native fixtures on the base and candidate
+        shell: bash
+        run: |
+          base="$RUNNER_TEMP/irui-benchmark-base"
+          mkdir -p "$base"
+          git archive "$BASE_SHA" | tar -x -C "$base"
+          cp examples/bench_native.rs "$base/examples/"
+          mkdir -p "$base/examples/bench_support"
+          cp examples/bench_support/mod.rs "$base/examples/bench_support/mod.rs"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/irui-base-target"
+          cargo +stable build --manifest-path "$base/Cargo.toml" --locked --release --no-default-features --features softbuffer,shaped-text --example bench_native
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/irui-candidate-target"
+          cargo +stable build --locked --release --no-default-features --features softbuffer,shaped-text --example bench_native
+      - name: Rotate the base and candidate across large and small redraws
+        shell: bash
+        run: |
+          output="$RUNNER_TEMP/irui-native-runs"
+          mkdir -p "$output"
+          printf 'test\ttrial\tbuild\tsamples\tmean_us\tp50_us\tp95_us\tp99_us\tmax_us\n' > "$output/cadence.tsv"
+          for scenario in small large; do
+            args=(--cpu)
+            if [[ "$scenario" == large ]]; then args+=(--large); fi
+            for trial in 1 2 3 4 5 6; do
+              order=(base candidate)
+              if (( trial % 2 == 0 )); then order=(candidate base); fi
+              for build in "${order[@]}"; do
+                log="$output/$scenario-$trial-$build.log"
+                xvfb-run -a -s '-screen 0 1280x800x24' timeout 30s \
+                  "$RUNNER_TEMP/irui-$build-target/release/examples/bench_native" "${args[@]}" | tee "$log"
+                record=$(grep -m1 $'^bench\t' "$log" | cut -f3-8)
+                [[ $(cut -f1 <<< "$record") == 600 ]]
+                printf '%s\t%s\t%s\t%s\n' "$scenario" "$trial" "$build" "$record" >> "$output/cadence.tsv"
+              done
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: xvfb-native-cadence
+          path: ${{ runner.temp }}/irui-native-runs

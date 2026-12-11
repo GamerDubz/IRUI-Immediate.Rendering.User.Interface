@@ -1,0 +1,7 @@
+workload	samples	mean_us	p50_us	p95_us	p99_us	max_us
+wgpu offscreen update	240	2085.244	2215.100	2823.800	3157.800	3268.800
+wgpu offscreen update (device draw)	240	25.856	25.600	27.648	27.648	28.672
+wgpu offscreen full redraw	240	2184.170	2189.800	2811.300	3021.200	4325.300
+wgpu offscreen full redraw (device draw)	240	44.951	44.992	47.104	47.104	47.104
+wgpu offscreen virtual table	240	1575.461	1513.800	2059.900	2244.600	2744.700
+wgpu offscreen virtual table (device draw)	240	77.486	76.800	79.872	80.800	80.896

@@ -18,7 +18,8 @@
 //! With one row changed, most of what remains is layout, hashing and
 //! painting over all 10,000 nodes, which still run every changed frame.
 use irui::*;
-use std::time::Instant;
+mod bench_support;
+use bench_support::{configure_text, measure};
 
 const ROWS: usize = 2_000;
 
@@ -73,35 +74,20 @@ fn model() -> Model {
     }
 }
 
-/// Median microseconds per call over `iters` calls, after a warm-up.
-fn median_us(iters: usize, mut f: impl FnMut()) -> f64 {
-    for _ in 0..5 {
-        f();
-    }
-    let mut t: Vec<f64> = (0..iters)
-        .map(|_| {
-            let t0 = Instant::now();
-            f();
-            t0.elapsed().as_secs_f64() * 1e6
-        })
-        .collect();
-    t.sort_by(f64::total_cmp);
-    t[t.len() / 2]
-}
-
 fn run<P: Program<Model = Model>>(name: &str) -> (f64, f64, f64) {
     let mut app = App::<P>::new(model(), Size::new(600.0, 1_000.0));
+    configure_text(&mut app);
     let s = app.frame(&FrameInput::default());
-    let idle = median_us(200, || {
+    let idle = measure(&format!("{name}: idle"), 5, 200, || {
         app.frame(&FrameInput::default());
     });
     let mut tick = 0u32;
-    let one = median_us(200, || {
+    let one = measure(&format!("{name}: one row changes"), 5, 200, || {
         tick += 1;
         app.model.cells[(tick as usize * 7) % ROWS].set(tick);
         app.frame(&FrameInput::default());
     });
-    let all = median_us(20, || {
+    let all = measure(&format!("{name}: all rows change"), 5, 120, || {
         tick += 1;
         for c in &app.model.cells {
             c.set(tick);
