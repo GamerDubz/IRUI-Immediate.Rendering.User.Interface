@@ -55,17 +55,38 @@ during collection. Units are µs per sample. [Raw matrix](windows-optimization-m
 | Local update in a clipped dashboard | 3,132.0 | 2,428.2 | 3,654.4 | 2,954.6 |
 | All 2,000 reactive rows change | 6,643.0 | 5,161.6 | 8,520.1 | 7,703.6 |
 
-The shaped runs exposed remaining costs. Updating all reactive rows took
+The original shaped preflight exposed remaining costs. Updating all reactive rows took
 158.8 ms p50 with reactive tracking and 131.9 ms with plain rebuilds.
 In the same shaped profile, the mixed-script dashboard took 4.05 ms p50,
 pointer input over buttons took 0.73 ms, and wheel scrolling in the rope
 editor took 1.96 ms. With Taffy enabled, the 60-row local update rose from
 0.10 ms to 1.12 ms p50 and virtual table scrolling rose from 0.16 ms to
 0.37 ms. These timings include the whole CPU frame around the solver.
+[Dedicated all-row rerun](#shaped-reactive-before-and-after)
 
 A separate 10,000-frame bitmap churn run on `d75c290` measured 0.590 ms p50,
 0.837 ms p95, 1.200 ms p99, and a 2.751 ms maximum. It recorded 24 interner
 compactions, 20.34 MiB peak process RSS and a 642.5 KiB stripped executable.
+
+### Shaped reactive before and after
+
+The Windows CPU fixture updated all 2,000 shaped-text rows per frame. Six
+paired trials alternated the launch order of `ba2052c` and `63937e8`. Each
+binary used the same Rust 1.99 Windows GNU release profile with
+`shaped-text,grapheme,rope`. The measured binaries exclude the window backend.
+Values below are medians of the process percentiles. [Trial data](windows-shaped-reactive-before-after.tsv)
+
+| Workload | Before p50 | After p50 | Before p95 | After p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Reactive, all rows change | 95.93 ms | 47.24 ms | 103.68 ms | 52.62 ms |
+| Plain, all rows change | 98.20 ms | 48.99 ms | 104.68 ms | 54.14 ms |
+| Reactive, one row changes | 0.47 ms | 0.28 ms | 0.72 ms | 0.41 ms |
+
+Damage bounds previously pulled offscreen rows into the CPU scene. Limiting
+scene construction to the paintable viewport cut all-row reactive p50 by
+50.8%. The paired before runs put reactive and plain p50 within 3% of each
+other. The regression test checks that offscreen text stays out of the CPU
+scene and that pixels match a fresh render.
 
 ### Windows shaped-text framework rerun
 
@@ -157,6 +178,24 @@ Large-redraw p95 rose 15.9%. This result covers the complete candidate and
 cannot isolate the cost of the software presentation change. The earlier
 1 ms paced fixture hit its timer ceiling on both builds.
 [GitHub Actions run](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/actions/runs/48754450967)
+
+### Linux full-redraw follow-up
+
+The final Xvfb run compared `de68615` (main), `ba2052c` (before), and
+`1b20bf1` (after) on one runner. The application and Xvfb were pinned to
+separate logical CPUs. Each build ran 12 rotated trials per workload, with
+600 measured intervals per trial. The table reports median process percentiles.
+[Run](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/actions/runs/48766387165) · [Trial data](linux-xvfb-redraw-before-after.tsv) · [Revisions](linux-xvfb-redraw-before-after-revisions.tsv)
+
+| Workload | Main p50 / p95 | Before p50 / p95 | After p50 / p95 |
+| --- | ---: | ---: | ---: |
+| One-label update | 44.03 / 49.02 µs | 43.96 / 49.21 µs | 44.00 / 48.93 µs |
+| Alternating window background | 614.22 / 639.76 µs | 610.84 / 636.28 µs | 612.59 / 637.50 µs |
+
+The final full-redraw p95 was within 0.4% of main and the before build. The historical 15.9%
+gap above was absent in the matched reruns. An experimental AVX2 copy gave
+329.34 µs before and 330.12 µs after on its host. The final revision uses the
+portable copy path. [AVX2 experiment](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/actions/runs/48765572180)
 
 ## Windows 60-row framework comparison
 
