@@ -34,10 +34,9 @@ cargo run --locked --release --example bench_native --features softbuffer,shaped
 
 The offscreen wgpu cases report application-frame and device-draw timings
 when the adapter exposes timestamps. Native runs measure the interval between
-successive views in the event loop, including timer scheduling and the previous
+successive views in the event loop, including wake scheduling and the previous
 frame's submit and present calls. Each completed frame requests the next wake
-immediately. The Xvfb PR job
-rotates base and candidate over both redraw workloads on a software X11
+immediately. The Xvfb PR job rotates base and candidate over both redraw workloads on a software X11
 display. Physical display latency and cross-framework GPU comparisons require
 separate runs with the same hardware and renderer configuration.
 
@@ -107,6 +106,31 @@ wait in the timed call. The device column covers the render pass.
 | Dashboard update | 2,215.1 µs | 25.6 µs | 2,823.8 µs |
 | Full redraw | 2,189.8 µs | 45.0 µs | 2,811.3 µs |
 | Virtual table scroll | 1,513.8 µs | 76.8 µs | 2,059.9 µs |
+
+### Windows wgpu window cadence
+
+On the same Windows machine, five rotating native-window trials measured
+600 view-to-view intervals after 300 warm-up frames. The medians of the
+small-update trials were 5.10 ms p50 and 10.19 ms p95. Alternating the full
+window background gave 5.10 ms p50 and 10.18 ms p95. The graphics surface's
+presentation pacing is part of these intervals. [Trial data](windows-wgpu-native.tsv)
+
+### Linux Xvfb base and candidate redraws
+
+This Ubuntu hosted run used the same 900 × 700 native software fixture on
+the base (`de68615`) and candidate (`b0e23a2`). Each of six paired trials
+per workload recorded 600 unpaced view intervals after 300 warm-up frames.
+The numbers are medians across trials. [Trial data](linux-xvfb-optimization-cadence.tsv)
+
+| Workload | Base p50 | Candidate p50 | Base p95 | Candidate p95 |
+| --- | ---: | ---: | ---: | ---: |
+| One-label update | 70.9 µs | 68.4 µs | 89.4 µs | 92.9 µs |
+| Alternating window background | 428.6 µs | 429.5 µs | 448.3 µs | 519.7 µs |
+
+Large-redraw p95 rose 15.9%. This result covers the complete candidate and
+cannot isolate the cost of the software presentation change. The earlier
+1 ms paced fixture hit its timer ceiling on both builds.
+[GitHub Actions run](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/actions/runs/48754450967)
 
 ## Windows 60-row framework comparison
 

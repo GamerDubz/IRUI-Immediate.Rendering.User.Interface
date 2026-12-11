@@ -81,14 +81,18 @@ The CLI also offers Elm, dashboard and TUI templates. [CLI guide](docs/cli.md)
 
 [Download the comparison workbook](docs/benchmarks/irui-0.2.0-benchmarks.xlsx) · [Method and raw runs](docs/benchmarks/README.md)
 
-| Windows 60-row fixture | IRUI 0.2.0 candidate | Comparison | Time / IRUI |
-| --- | ---: | ---: | ---: |
-| Forced full-window CPU repaint | **178 µs** | Iced tiny-skia **2,522 µs** | 14.18× |
-| One-label update | **44.6 µs**, including CPU damage paint | egui **392.7 µs**, through tessellation | 8.80× |
+| Windows 60-row fixture | Median per frame | Timed work |
+| --- | ---: | --- |
+| IRUI with shaped text | **81.7 µs** | CPU paint of damaged pixels |
+| IRUI with shaped text | **237.6 µs** | Forced full CPU repaint |
+| Slint 1.19.1 | **262.2 µs** | Software paint to a reused buffer |
+| egui 0.38 | **304.3 µs** | Layout through tessellation |
+| Iced 0.14 with tiny-skia | **2,458.3 µs** | Forced full CPU repaint with shaped text |
 
-The forced-repaint Iced driver clears its draw list every frame. It uses
-Iced's text stack, and IRUI uses bitmap text. The comparison measures the
-listed headless pipelines on one Ryzen 5 2600. [Cross-framework measurements](docs/benchmarks/README.md#windows-60-row-framework-comparison)
+On this fixture, Iced's forced repaint took **10.3×** as long as IRUI's.
+The Iced driver clears its draw list every frame. Both libraries shape
+text with different font and rasterization paths. These Windows headless
+runs used a Ryzen 5 2600. [Comparisons, timed scopes and raw trials](docs/benchmarks/README.md#windows-shaped-text-framework-rerun)
 
 The headless virtual table built at most 13 rows at a time, from 1,000 to
 100,000 logical rows. Its median p50 was 188–189 µs across those dataset
@@ -174,6 +178,7 @@ cargo-semver-checks.
 ## Documentation
 
 - [Guide](GUIDE.md): state, signals, virtual lists and custom widgets
+- [Roadmap](ROADMAP.md)
 - [Examples](examples/README.md): Studio, to-do, layouts and workbench walkthroughs
 - [App kit](docs/APP_KIT.md): undo/redo, toasts, command palettes and saved state
 - [Switching to IRUI](docs/migrating/README.md): guides for egui, Iced and other frameworks' users
