@@ -70,7 +70,16 @@ pub(crate) struct WidgetState {
     pub(super) modal_focus: Option<std::ops::Range<usize>>,
     pub(crate) drag: Option<Drag>,
     pub(crate) prev_mouse_down: bool,
+    pub(crate) context_menu: Option<ContextMenuState>,
     close_popup: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ContextMenuState {
+    pub(crate) target: NodeId,
+    pub(crate) popup_id: NodeId,
+    pub(crate) anchor: Point,
+    pub(crate) row: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +98,7 @@ const DRAG_THRESHOLD: f32 = 4.0;
 const POPUP_KEY: u64 = 0x504f_5055_5000;
 const BODY_KEY: u64 = 0x424f_4459_0000;
 const TIP_KEY: u64 = 0x5449_5000;
+const CTX_MENU_KEY: u64 = 0x4354_584d_454e;
 const GHOST_KEY: u64 = 0x4748_4f53_5400;
 
 struct ChevronIcon {
@@ -418,7 +428,7 @@ impl<M> Ui<'_, M> {
         self.floating(pos, style, f)
     }
 
-    pub(super) fn last_node_id(&self) -> Option<NodeId> {
+    pub(crate) fn last_node_id(&self) -> Option<NodeId> {
         let parent = self.stack.last()?.arena_idx;
         self.arena
             .get(parent)
@@ -426,17 +436,7 @@ impl<M> Ui<'_, M> {
             .map(|c| self.arena.get(c).id)
     }
 
-    /// Show `text` in a tooltip while the pointer rests on the widget made
-    /// just before this call.
-    ///
-    /// ```ignore
-    /// ui.button("Save");
-    /// ui.tooltip("Write the file to disk (Ctrl+S)");
-    /// ```
-    pub fn tooltip(&mut self, text: &str) {
-        let Some(id) = self.last_node_id() else {
-            return;
-        };
+    pub(crate) fn tooltip_for(&mut self, id: NodeId, text: &str) {
         let Some(r) = self.prev_rect(id) else {
             return;
         };
@@ -457,6 +457,93 @@ impl<M> Ui<'_, M> {
         });
     }
 
+    /// Show `text` in a tooltip while the pointer rests on the widget made
+    /// just before this call.
+    ///
+    /// ```ignore
+    /// ui.button("Save");
+    /// ui.tooltip("Write the file to disk (Ctrl+S)");
+    /// ```
+    pub fn tooltip(&mut self, text: impl AsRef<str>) {
+        if let Some(id) = self.last_node_id() {
+            self.tooltip_for(id, text.as_ref());
+        }
+    }
+
+    pub(crate) fn open_context_menu(&mut self, target: NodeId, anchor: Point, row: Option<usize>) {
+        self.ext.context_menu = Some(ContextMenuState {
+            target,
+            popup_id: 0,
+            anchor,
+            row,
+        });
+    }
+
+    pub(crate) fn show_context_menu_for(
+        &mut self,
+        target: NodeId,
+        just_opened: bool,
+        f: impl FnOnce(Option<usize>, &mut Self),
+    ) {
+        let Some(cm) = self.ext.context_menu else {
+            return;
+        };
+        if cm.target != target {
+            return;
+        }
+        if !just_opened
+            && (self.input.key == Some(KeyAction::Escape)
+                || ((self.input.click_edge || self.input.right_click)
+                    && (cm.popup_id == 0 || !self.pointer_in(cm.popup_id))))
+        {
+            self.ext.context_menu = None;
+            return;
+        }
+        let style = self.popup_style().min_width(160.0);
+        let mut closed = false;
+        let popup = self.floating_keyed(mix_u64(target, CTX_MENU_KEY), cm.anchor, style, |ui| {
+            let outer = ui.ext.close_popup;
+            ui.ext.close_popup = false;
+            f(cm.row, ui);
+            closed = ui.ext.close_popup;
+            ui.ext.close_popup = outer;
+        });
+        if closed {
+            self.ext.context_menu = None;
+        } else if let Some(slot) = self.ext.context_menu.as_mut() {
+            if slot.target == target {
+                slot.popup_id = popup;
+            }
+        }
+    }
+
+    pub(crate) fn context_menu_for(&mut self, id: NodeId, f: impl FnOnce(&mut Self)) {
+        let mut just_opened = false;
+        if !self.blocked_by_modal()
+            && self.input.right_click
+            && self.prev_rect(id).is_some_and(|r| self.hovered_rect(r))
+        {
+            let anchor = self
+                .input
+                .mouse
+                .or_else(|| self.prev_rect(id).map(|r| Point::new(r.x, r.bottom())))
+                .unwrap_or(Point::ZERO);
+            self.open_context_menu(id, anchor, None);
+            just_opened = true;
+        }
+        self.show_context_menu_for(id, just_opened, |_, ui| f(ui));
+    }
+
+    /// Attach a right-click context menu to the widget made just before this call.
+    ///
+    /// Use [`Ui::menu_item`] inside `f`; clicking an item, pressing Escape, or
+    /// clicking outside dismisses the menu automatically.
+    pub fn context_menu(&mut self, f: impl FnOnce(&mut Self)) {
+        if let Some(id) = self.last_node_id() {
+            self.context_menu_for(id, f);
+        }
+    }
+
     /// A thin line between groups: horizontal in a column, vertical in a row.
     #[track_caller]
     pub fn separator(&mut self) {
@@ -473,12 +560,12 @@ impl<M> Ui<'_, M> {
     /// A radio button. Returns true on the frame it is clicked; the caller
     /// decides what "selected" means.
     #[track_caller]
-    pub fn radio(&mut self, text: &str, selected: bool) -> bool {
+    pub fn radio(&mut self, text: impl AsRef<str>, selected: bool) -> bool {
         let id = self.node_id_peek(Kind::Checkbox);
         let hit = self.activated(id);
         self.push_node(
             Kind::Checkbox,
-            text,
+            text.as_ref(),
             Style::default().radius(9.0),
             0.0,
             selected,
@@ -489,8 +576,13 @@ impl<M> Ui<'_, M> {
     /// A radio button bound to `current`: selected when `*current == value`,
     /// and clicking it sets `*current = value`. Returns true when it changed.
     #[track_caller]
-    pub fn radio_value<T: PartialEq>(&mut self, current: &mut T, value: T, text: &str) -> bool {
-        let hit = self.radio(text, *current == value);
+    pub fn radio_value<T: PartialEq>(
+        &mut self,
+        current: &mut T,
+        value: T,
+        text: impl AsRef<str>,
+    ) -> bool {
+        let hit = self.radio(text.as_ref(), *current == value);
         if hit && *current != value {
             *current = value;
             return true;
@@ -501,7 +593,8 @@ impl<M> Ui<'_, M> {
     /// An on/off switch with a label. Click it, or focus it and press Space
     /// or Enter. Returns true when it flipped.
     #[track_caller]
-    pub fn toggle(&mut self, on: &mut bool, text: &str) -> bool {
+    pub fn toggle(&mut self, on: &mut bool, text: impl AsRef<str>) -> bool {
+        let text = text.as_ref();
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
         let hit = self.activated(id) | self.key_activated(id);
@@ -542,7 +635,7 @@ impl<M> Ui<'_, M> {
     /// A row of tabs. `selected` is the index of the active tab; clicking
     /// another tab changes it. Returns true when the selection changed.
     #[track_caller]
-    pub fn tabs(&mut self, selected: &mut usize, labels: &[&str]) -> bool {
+    pub fn tabs(&mut self, selected: &mut usize, labels: &[impl AsRef<str>]) -> bool {
         let t = self.ext.theme;
         let mut changed = false;
         let bar = Style::default()
@@ -560,7 +653,7 @@ impl<M> Ui<'_, M> {
                     Style::default().bg(Color::TRANSPARENT).fg(t.text)
                 };
                 ui.key(i as u64);
-                if ui.add(Button::new(*label).style(s)).clicked() && *selected != i {
+                if ui.add(Button::new(label.as_ref()).style(s)).clicked() && *selected != i {
                     *selected = i;
                     changed = true;
                 }
@@ -575,10 +668,11 @@ impl<M> Ui<'_, M> {
     #[track_caller]
     pub fn collapsing(
         &mut self,
-        title: &str,
+        title: impl AsRef<str>,
         default_open: bool,
         f: impl FnOnce(&mut Self),
     ) -> bool {
+        let title = title.as_ref();
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
         let mut open = match self.mem(id) {
@@ -694,11 +788,11 @@ impl<M> Ui<'_, M> {
     /// anywhere else also closes it. Returns true when the selection
     /// changed.
     #[track_caller]
-    pub fn combo_box(&mut self, selected: &mut usize, options: &[&str]) -> bool {
+    pub fn combo_box(&mut self, selected: &mut usize, options: &[impl AsRef<str>]) -> bool {
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
         let mut open = self.popup_state(id);
-        let current = options.get(*selected).copied().unwrap_or("");
+        let current = options.get(*selected).map_or("", AsRef::as_ref);
         let trigger = Style::default()
             .row()
             .align(Align::Center)
@@ -727,7 +821,7 @@ impl<M> Ui<'_, M> {
             for (i, opt) in options.iter().enumerate() {
                 ui.key(i as u64);
                 let s = ui.item_style(i == *selected);
-                if ui.add(Button::new(*opt).style(s)).clicked() {
+                if ui.add(Button::new(opt.as_ref()).style(s)).clicked() {
                     changed = *selected != i;
                     *selected = i;
                     *open = false;
@@ -740,7 +834,8 @@ impl<M> Ui<'_, M> {
     /// A button that opens a menu built by `f`. Use [`Ui::menu_item`] inside
     /// `f`; clicking an item closes the menu. Returns whether it is open.
     #[track_caller]
-    pub fn menu_button(&mut self, text: &str, f: impl FnOnce(&mut Self)) -> bool {
+    pub fn menu_button(&mut self, text: impl AsRef<str>, f: impl FnOnce(&mut Self)) -> bool {
+        let text = text.as_ref();
         let t = self.ext.theme;
         let id = self.node_id_peek(Kind::Container);
         let mut open = self.popup_state(id);
@@ -769,12 +864,12 @@ impl<M> Ui<'_, M> {
         open
     }
 
-    /// An entry in a [`Ui::menu_button`] menu. Returns true when clicked,
-    /// and closes the menu.
+    /// An entry in a [`Ui::menu_button`] or [`Ui::context_menu`] menu. Returns
+    /// true when clicked, and closes the menu.
     #[track_caller]
-    pub fn menu_item(&mut self, text: &str) -> bool {
+    pub fn menu_item(&mut self, text: impl AsRef<str>) -> bool {
         let s = self.item_style(false);
-        let hit = self.add(Button::new(text).style(s)).clicked();
+        let hit = self.add(Button::new(text.as_ref()).style(s)).clicked();
         if hit {
             self.ext.close_popup = true;
         }
@@ -785,7 +880,8 @@ impl<M> Ui<'_, M> {
     /// backdrop that blocks clicks to everything else. Show it while your
     /// model says it is open; close it from a button inside `f`.
     #[track_caller]
-    pub fn modal(&mut self, title: &str, f: impl FnOnce(&mut Self)) {
+    pub fn modal(&mut self, title: impl AsRef<str>, f: impl FnOnce(&mut Self)) {
+        let title = title.as_ref();
         let t = self.ext.theme;
         let vp = self.viewport.unwrap_or(Size::new(800.0, 600.0));
         let backdrop = Style::default()

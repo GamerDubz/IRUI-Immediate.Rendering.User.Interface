@@ -47,22 +47,28 @@
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
-use irui_core::core::Style;
+use irui_core::core::{NodeId, Rect, Style};
 
 use crate::ui::Ui;
 
 /// What happened to a widget this frame, returned by [`Ui::add`].
 ///
-/// Like egui's `Response`, but plain data: widgets in IRUI report clicks and
-/// edits, and layout queries go through [`App`](crate::ui::App) after the frame.
+/// Like egui's `Response`, but plain `Copy` data: widgets report clicks, edits,
+/// hover, and focus transitions, and attach tooltips or context menus via
+/// [`on_hover_text`](Self::on_hover_text) and [`context_menu`](Self::context_menu).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Response {
+    id: Option<NodeId>,
     clicked: bool,
     changed: bool,
     submitted: bool,
     right_clicked: bool,
     middle_clicked: bool,
     double_clicked: bool,
+    hovered: bool,
+    has_focus: bool,
+    gained_focus: bool,
+    lost_focus: bool,
 }
 
 impl Response {
@@ -76,9 +82,66 @@ impl Response {
     }
 
     fn with_pointer<M>(mut self, ui: &Ui<'_, M>) -> Self {
+        self.id = ui.last_node_id();
         self.right_clicked = ui.right_clicked_last();
         self.middle_clicked = ui.middle_clicked_last();
         self.double_clicked = ui.double_clicked_last();
+        self.hovered = ui.hover_last();
+        if let Some(id) = self.id {
+            let (has, gained, lost) = ui.focus_state_for(id);
+            self.has_focus = has;
+            self.gained_focus = gained;
+            self.lost_focus = lost;
+        }
+        self
+    }
+
+    /// The underlying node ID of the widget that produced this response.
+    pub fn id(&self) -> Option<NodeId> {
+        self.id
+    }
+
+    /// Last frame's laid-out rectangle for this widget, if available.
+    pub fn rect<M>(&self, ui: &Ui<'_, M>) -> Option<Rect> {
+        self.id.and_then(|id| ui.rect_of(id))
+    }
+
+    /// The pointer is currently over this widget (and not blocked by a modal
+    /// or floating popup).
+    pub fn hovered(&self) -> bool {
+        self.hovered
+    }
+
+    /// This widget currently holds keyboard focus.
+    pub fn has_focus(&self) -> bool {
+        self.has_focus
+    }
+
+    /// This widget gained keyboard focus on this frame.
+    pub fn gained_focus(&self) -> bool {
+        self.gained_focus
+    }
+
+    /// This widget lost keyboard focus on this frame.
+    pub fn lost_focus(&self) -> bool {
+        self.lost_focus
+    }
+
+    /// Show a floating tooltip with `text` while this widget is hovered.
+    pub fn on_hover_text<M>(self, ui: &mut Ui<'_, M>, text: impl AsRef<str>) -> Self {
+        if let Some(id) = self.id {
+            ui.tooltip_for(id, text.as_ref());
+        }
+        self
+    }
+
+    /// Attach a right-click context menu to this widget. Use [`Ui::menu_item`]
+    /// inside `f`; clicking an item, pressing Escape, or clicking outside
+    /// closes the menu.
+    pub fn context_menu<M>(self, ui: &mut Ui<'_, M>, f: impl FnOnce(&mut Ui<'_, M>)) -> Self {
+        if let Some(id) = self.id {
+            ui.context_menu_for(id, f);
+        }
         self
     }
 
@@ -117,12 +180,17 @@ impl Response {
     /// Combines two responses, like egui's `Response | Response`.
     pub fn union(self, other: Response) -> Response {
         Response {
+            id: self.id.or(other.id),
             clicked: self.clicked || other.clicked,
             changed: self.changed || other.changed,
             submitted: self.submitted || other.submitted,
             right_clicked: self.right_clicked || other.right_clicked,
             middle_clicked: self.middle_clicked || other.middle_clicked,
             double_clicked: self.double_clicked || other.double_clicked,
+            hovered: self.hovered || other.hovered,
+            has_focus: self.has_focus || other.has_focus,
+            gained_focus: self.gained_focus || other.gained_focus,
+            lost_focus: self.lost_focus || other.lost_focus,
         }
     }
 }
@@ -183,8 +251,8 @@ impl<M> Ui<'_, M> {
 
     /// A large label for section titles, like egui's `ui.heading`.
     #[track_caller]
-    pub fn heading(&mut self, text: &str) {
-        self.label_styled(text, Style::default().font_size(20.0));
+    pub fn heading(&mut self, text: impl AsRef<str>) {
+        self.label_styled(text.as_ref(), Style::default().font_size(20.0));
     }
 
     /// Empty space of `amount` logical pixels, like egui's `ui.add_space`.
@@ -839,5 +907,111 @@ mod tests {
     fn response_union() {
         let r = Response::new(true, false) | Response::new(false, true);
         assert!(r.clicked() && r.changed());
+    }
+
+    #[test]
+    fn as_ref_str_and_response_hover_focus_tooltip_context_menu() {
+        #[derive(Default)]
+        struct State {
+            first: String,
+            second: String,
+            tab: usize,
+            checked: bool,
+            hovered_btn: bool,
+            has_rect: bool,
+            first_focus: (bool, bool, bool),
+            action_count: u32,
+        }
+        struct AppProg;
+        impl Program for AppProg {
+            type Model = State;
+            type Msg = ();
+            fn update(_: &mut State, _: ()) -> Task<()> {
+                Task::none()
+            }
+            fn view(m: &mut State, ui: &mut Ui<'_, ()>) {
+                ui.column(Style::default().padding_all(12.0).gap(8.0), |ui| {
+                    ui.heading(format!("Header {}", m.action_count));
+                    ui.label(format!("Actions: {}", m.action_count));
+                    let tabs = vec!["One".to_owned(), "Two".to_owned()];
+                    ui.tabs(&mut m.tab, &tabs);
+                    ui.checkbox(&mut m.checked, format!("Check {}", m.tab));
+                    let r1 = ui.add(TextEdit::singleline(&mut m.first).hint_text("First"));
+                    m.first_focus = (r1.has_focus(), r1.gained_focus(), r1.lost_focus());
+                    let _r2 = ui.add(TextEdit::singleline(&mut m.second).hint_text("Second"));
+                    let btn = ui
+                        .add(Button::new("Inspect"))
+                        .on_hover_text(ui, "Hover tip")
+                        .context_menu(ui, |ui| {
+                            if ui.menu_item("Run Action") {
+                                m.action_count += 1;
+                            }
+                        });
+                    m.hovered_btn = btn.hovered();
+                    m.has_rect = btn.rect(ui).is_some();
+                });
+            }
+        }
+
+        let mut h = TestHarness::<AppProg>::new(State::default(), Size::new(400.0, 320.0));
+        assert!(h.texts().iter().any(|t| t == "Header 0"));
+        assert!(h.texts().iter().any(|t| t == "Actions: 0"));
+
+        // Focus transition: First input gained focus on initial frame, then loses it on Tab.
+        let inputs = h.find_all_access(AccessRole::TextInput);
+        assert_eq!(inputs.len(), 2);
+        assert!(h.app.model.first_focus.0);
+        h.frame(&FrameInput {
+            key: Some(irui_core::core::KeyAction::Tab),
+            ..Default::default()
+        });
+        assert!(!h.app.model.first_focus.0);
+        assert!(h.app.model.first_focus.2, "first input should report lost_focus");
+        h.frame(&FrameInput {
+            key: Some(irui_core::core::KeyAction::BackTab),
+            ..Default::default()
+        });
+        assert!(h.app.model.first_focus.0);
+        assert!(h.app.model.first_focus.1, "first input should report gained_focus");
+
+        // Hover + tooltip + rect query.
+        let btn_rect = h.app.find_rect("Inspect").unwrap();
+        let btn_center = Point::new(btn_rect.x + btn_rect.w * 0.5, btn_rect.y + btn_rect.h * 0.5);
+        h.frame(&FrameInput {
+            mouse: Some(btn_center),
+            ..Default::default()
+        });
+        assert!(h.app.model.hovered_btn);
+        assert!(h.app.model.has_rect);
+        assert!(h.texts().iter().any(|t| t == "Hover tip"));
+
+        // Right-click opens context menu and stays open across pointer moves.
+        assert!(h.right_click_text("Inspect"));
+        assert!(h.texts().iter().any(|t| t == "Run Action"));
+        h.frame(&FrameInput {
+            mouse: Some(Point::new(350.0, 280.0)),
+            ..Default::default()
+        });
+        assert!(h.texts().iter().any(|t| t == "Run Action"));
+
+        // Clicking menu_item runs action and closes context menu.
+        assert!(h.click_text("Run Action"));
+        assert_eq!(h.app.model.action_count, 1);
+        assert!(!h.texts().iter().any(|t| t == "Run Action"));
+
+        // Re-open and close with Escape.
+        assert!(h.right_click_text("Inspect"));
+        assert!(h.texts().iter().any(|t| t == "Run Action"));
+        h.frame(&FrameInput {
+            key: Some(irui_core::core::KeyAction::Escape),
+            ..Default::default()
+        });
+        assert!(!h.texts().iter().any(|t| t == "Run Action"));
+
+        // Re-open and close by clicking outside.
+        assert!(h.right_click_text("Inspect"));
+        assert!(h.texts().iter().any(|t| t == "Run Action"));
+        h.click_at(Point::new(390.0, 310.0));
+        assert!(!h.texts().iter().any(|t| t == "Run Action"));
     }
 }

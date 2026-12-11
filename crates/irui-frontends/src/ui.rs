@@ -505,6 +505,7 @@ pub struct Ui<'a, M> {
     bindings: &'a mut Vec<(NodeId, BoundValue)>,
     motions: &'a mut Vec<(u64, Spring)>,
     focus: &'a mut Option<NodeId>,
+    prev_focus: Option<NodeId>,
     focus_target: Option<NodeId>,
     focusables: &'a mut Vec<NodeId>,
     focused_button: Option<usize>,
@@ -709,6 +710,7 @@ impl<'a, M> Ui<'a, M> {
         root: usize,
         mut stack: Vec<UiFrame>,
     ) -> Self {
+        let prev_focus = *focus;
         let clicked = input.mouse.filter(|_| input.click_edge).and_then(|pt| {
             focusables.iter().rev().copied().find(|&id| {
                 !passive_focusables.contains(&id)
@@ -754,6 +756,7 @@ impl<'a, M> Ui<'a, M> {
             bindings,
             motions,
             focus,
+            prev_focus,
             focus_target,
             focusables,
             focused_button: None,
@@ -883,6 +886,24 @@ impl<'a, M> Ui<'a, M> {
                 .and_then(|id| self.prev_rect(id))
                 .is_some_and(|r| self.hovered_rect(r))
     }
+    /// True if the widget made just before this call is hovered by the pointer
+    /// this frame (and not blocked by a modal or floating popup).
+    pub fn hover_last(&self) -> bool {
+        !self.blocked_by_modal()
+            && self
+                .last_node_id()
+                .and_then(|id| self.prev_rect(id))
+                .is_some_and(|r| self.hovered_rect(r))
+    }
+    /// Last frame's laid-out rectangle for `id`, if it existed.
+    pub fn rect_of(&self, id: NodeId) -> Option<Rect> {
+        self.prev_rect(id)
+    }
+    pub(crate) fn focus_state_for(&self, id: NodeId) -> (bool, bool, bool) {
+        let has_focus = self.focus_target == Some(id);
+        let had_focus = self.prev_focus == Some(id);
+        (has_focus, has_focus && !had_focus, !has_focus && had_focus)
+    }
     /// True if the widget made just before this call has keyboard focus and
     /// Enter was pressed this frame.
     pub fn last_submitted(&self) -> bool {
@@ -983,7 +1004,12 @@ impl<'a, M> Ui<'a, M> {
     /// A text label.
     #[track_caller]
     #[inline]
-    pub fn label(&mut self, text: &str) {
+    pub fn label(&mut self, text: impl AsRef<str>) {
+        self.label_str(text.as_ref());
+    }
+    #[track_caller]
+    #[inline]
+    fn label_str(&mut self, text: &str) {
         if self.next_key.is_none() && self.next_motion.is_none() {
             if self.ext.theme.text != self.label_theme_text {
                 self.label_theme_text = self.ext.theme.text;
@@ -1011,8 +1037,8 @@ impl<'a, M> Ui<'a, M> {
     }
     /// A text label with a style.
     #[track_caller]
-    pub fn label_styled(&mut self, text: &str, style: Style) {
-        self.push_node(Kind::Label, text, style, 0.0, false);
+    pub fn label_styled(&mut self, text: impl AsRef<str>, style: Style) {
+        self.push_node(Kind::Label, text.as_ref(), style, 0.0, false);
     }
     /// A label from `format_args!`, formatted without allocating a new `String`.
     #[track_caller]
@@ -1044,8 +1070,8 @@ impl<'a, M> Ui<'a, M> {
     /// For styling, disabling, keyboard focus or a message, use the
     /// builder: `ui.add(Button::new("Save").style(s).enabled(ok).on_press(Msg::Save))`.
     #[track_caller]
-    pub fn button(&mut self, text: &str) -> bool {
-        self.button_impl(text, true, ButtonFocus::None, Style::default())
+    pub fn button(&mut self, text: impl AsRef<str>) -> bool {
+        self.button_impl(text.as_ref(), true, ButtonFocus::None, Style::default())
     }
     /// A styled button. Returns `true` on the frame it is clicked.
     #[deprecated(
@@ -1054,8 +1080,8 @@ impl<'a, M> Ui<'a, M> {
     )]
     #[track_caller]
     #[inline]
-    pub fn button_styled(&mut self, text: &str, s: Style) -> bool {
-        self.button_impl(text, true, ButtonFocus::None, s)
+    pub fn button_styled(&mut self, text: impl AsRef<str>, s: Style) -> bool {
+        self.button_impl(text.as_ref(), true, ButtonFocus::None, s)
     }
     /// A button that can be disabled and takes keyboard focus. Returns `true` when activated while enabled.
     #[deprecated(
@@ -1063,8 +1089,8 @@ impl<'a, M> Ui<'a, M> {
         note = "use `ui.add(Button::new(text).enabled(en).focusable(true)).clicked()`"
     )]
     #[track_caller]
-    pub fn button_enabled(&mut self, text: &str, en: bool) -> bool {
-        self.button_impl(text, en, ButtonFocus::Active, Style::default())
+    pub fn button_enabled(&mut self, text: impl AsRef<str>, en: bool) -> bool {
+        self.button_impl(text.as_ref(), en, ButtonFocus::Active, Style::default())
     }
     /// A styled button that can be disabled and takes keyboard focus.
     #[deprecated(
@@ -1072,8 +1098,8 @@ impl<'a, M> Ui<'a, M> {
         note = "use `ui.add(Button::new(text).enabled(en).focusable(true).style(s)).clicked()`"
     )]
     #[track_caller]
-    pub fn button_enabled_styled(&mut self, text: &str, en: bool, s: Style) -> bool {
-        self.button_impl(text, en, ButtonFocus::Active, s)
+    pub fn button_enabled_styled(&mut self, text: impl AsRef<str>, en: bool, s: Style) -> bool {
+        self.button_impl(text.as_ref(), en, ButtonFocus::Active, s)
     }
     /// A button that queues `msg` when clicked. Also returns whether it was clicked.
     #[deprecated(
@@ -1082,11 +1108,11 @@ impl<'a, M> Ui<'a, M> {
     )]
     #[allow(deprecated)]
     #[track_caller]
-    pub fn button_msg(&mut self, text: &str, msg: M) -> bool
+    pub fn button_msg(&mut self, text: impl AsRef<str>, msg: M) -> bool
     where
         M: Clone,
     {
-        self.button_msg_styled(text, Style::default(), msg)
+        self.button_msg_styled(text.as_ref(), Style::default(), msg)
     }
     /// A styled button that queues `msg` when clicked.
     #[deprecated(
@@ -1094,11 +1120,11 @@ impl<'a, M> Ui<'a, M> {
         note = "use `ui.add(Button::new(text).style(s).on_press(msg))`"
     )]
     #[track_caller]
-    pub fn button_msg_styled(&mut self, text: &str, s: Style, msg: M) -> bool
+    pub fn button_msg_styled(&mut self, text: impl AsRef<str>, s: Style, msg: M) -> bool
     where
         M: Clone,
     {
-        let hit = self.button_impl(text, true, ButtonFocus::None, s);
+        let hit = self.button_impl(text.as_ref(), true, ButtonFocus::None, s);
         if hit {
             self.pending.push(msg);
         }
@@ -1108,18 +1134,18 @@ impl<'a, M> Ui<'a, M> {
     ///
     /// The value comes first and the label second, as in egui (changed in 0.2).
     #[track_caller]
-    pub fn checkbox(&mut self, v: &mut bool, text: &str) -> bool {
-        self.checkbox_styled(v, text, Style::default())
+    pub fn checkbox(&mut self, v: &mut bool, text: impl AsRef<str>) -> bool {
+        self.checkbox_styled(v, text.as_ref(), Style::default())
     }
     /// A styled checkbox that flips `v` when clicked.
     #[track_caller]
-    pub fn checkbox_styled(&mut self, v: &mut bool, text: &str, s: Style) -> bool {
+    pub fn checkbox_styled(&mut self, v: &mut bool, text: impl AsRef<str>, s: Style) -> bool {
         let id = self.node_id_peek(Kind::Checkbox);
         let hit = self.activated(id);
         if hit {
             *v = !*v;
         }
-        self.push_node(Kind::Checkbox, text, s, 0.0, *v);
+        self.push_node(Kind::Checkbox, text.as_ref(), s, 0.0, *v);
         hit
     }
     /// A label bound to `sig`: when the signal changes, only this label repaints.
@@ -1150,13 +1176,13 @@ impl<'a, M> Ui<'a, M> {
     }
     /// A checkbox bound to `sig`. Returns `true` on the frame it is clicked.
     #[track_caller]
-    pub fn checkbox_signal(&mut self, text: &str, sig: &Signal<bool>) -> bool {
+    pub fn checkbox_signal(&mut self, text: impl AsRef<str>, sig: &Signal<bool>) -> bool {
         let id = self.node_id_peek(Kind::Checkbox);
         let hit = self.activated(id);
         if hit {
             sig.set(!sig.peek());
         }
-        self.push_node(Kind::Checkbox, text, Style::default(), 0.0, sig.peek());
+        self.push_node(Kind::Checkbox, text.as_ref(), Style::default(), 0.0, sig.peek());
         self.bindings.push((id, BoundValue::Bool(sig.clone())));
         hit
     }
@@ -1899,7 +1925,7 @@ impl<'a, M> Ui<'a, M> {
     /// Titled window panel (microui `begin_window` analogue): a bordered
     /// container with a title label; body widgets go inside `f`.
     #[track_caller]
-    pub fn window(&mut self, title: &str, mut s: Style, f: impl FnOnce(&mut Self)) {
+    pub fn window(&mut self, title: impl AsRef<str>, mut s: Style, f: impl FnOnce(&mut Self)) {
         if s.padding == Edges::ZERO {
             s.padding = Edges::all(12.0);
         }
@@ -1911,6 +1937,7 @@ impl<'a, M> Ui<'a, M> {
         s.direction = Direction::Column;
         s.bg.get_or_insert(t.surface);
         s.border.get_or_insert(t.border);
+        let title = title.as_ref();
         self.container(s, |ui| {
             ui.label_styled(title, Style::default().font_size(t.font_size_lg));
             f(ui);
@@ -4427,6 +4454,22 @@ impl<P: Program> TestHarness<P> {
             mouse_down: true,
             ..Default::default()
         });
+    }
+    /// Right-clicks at `p` (one frame with `right_click`).
+    pub fn right_click_at(&mut self, p: Point) {
+        self.app.frame(&FrameInput {
+            mouse: Some(p),
+            right_click: true,
+            ..Default::default()
+        });
+    }
+    /// Finds the first widget showing `text` and right-clicks its center.
+    pub fn right_click_text(&mut self, text: &str) -> bool {
+        let Some(r) = self.app.find_rect(text) else {
+            return false;
+        };
+        self.right_click_at(rect_center(r));
+        true
     }
     /// Press at `from`, move to `to` while held, then release — the
     /// gesture slider-style drags consume (kittest-style). Frame
