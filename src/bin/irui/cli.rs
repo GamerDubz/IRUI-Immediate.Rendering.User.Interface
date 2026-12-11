@@ -1,7 +1,8 @@
-use super::{mcp, replay};
-use irui::{App, Button, FrameInput, Program, Size, Style, Task, Ui};
+use super::{doctor, mcp, remote, replay, scaffold};
+use irui::{automation, App, Button, FrameInput, Program, Size, Style, Task, Ui};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs::File,
     io::{self, BufWriter, Write},
@@ -11,11 +12,17 @@ use std::{
 
 const USAGE: &str = "usage: irui <command>
 
+  new <name> [options]        Scaffold a new IRUI project (--template immediate|elm|dashboard|tui,
+                              --path <dir>, --irui-path <path>, --json)
+  doctor [--json]             Check Rust toolchain, compiled features, and GPU readiness
   version [--json]            Print the IRUI version
   features [--json]           List the compiled features
   inspect [--json]            Inspect the built-in counter scene without writing a file
+  inspect --attach <addr> [--json] Inspect a running app started with IRUI_AUTOMATION=1
   inspect --trace <trace.json> Replay a trace; print its accessibility tree without rendering
-  render [--json] [--] [path]  Write the counter scene (default: irui.ppm)
+  tree [--attach <addr>] [--json] Print the accessibility tree (built-in demo or running app)
+  screenshot --attach <addr> <out.png|out.ppm> [--json] Capture a screenshot from a running app
+  render [--json] [--] [path] Write the counter scene (default: irui.ppm)
   replay <trace.json> <new-image> Replay the built-in counter; print its accessibility tree as JSON
   mcp [--attach <addr>]       Run the MCP server over stdio; --attach drives a running
                               app started with IRUI_AUTOMATION=1 (prints its address)
@@ -158,6 +165,227 @@ fn output(msg: impl std::fmt::Display) -> Result<(), (u8, String)> {
     writeln!(io::stdout().lock(), "{msg}").map_err(|e| (1, e.to_string()))
 }
 
+fn write_rgb_image(path: &Path, w: u32, h: u32, rgb: &[u8]) -> io::Result<()> {
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "image dimensions overflow"))?;
+    if rgb.len() != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("expected {expected} RGB bytes for {w}x{h}, got {}", rgb.len()),
+        ));
+    }
+    let is_png = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    if is_png && !cfg!(feature = "png-output") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "PNG requires the png-output Cargo feature",
+        ));
+    }
+    let mut file = BufWriter::new(File::create(path)?);
+    #[cfg(feature = "png-output")]
+    if is_png {
+        let mut enc = png::Encoder::new(&mut file, w, h);
+        enc.set_color(png::ColorType::Rgb);
+        let mut writer = enc.write_header().map_err(io::Error::other)?;
+        writer.write_image_data(rgb).map_err(io::Error::other)?;
+        writer.finish().map_err(io::Error::other)?;
+        return file.flush();
+    }
+    write!(file, "P6\n{w} {h}\n255\n")?;
+    file.write_all(rgb)?;
+    file.flush()
+}
+
+fn format_tree_text(nodes: &[Value]) -> String {
+    let mut children: HashMap<Option<&str>, Vec<&Value>> = HashMap::new();
+    for node in nodes {
+        let parent = node["parent"].as_str();
+        children.entry(parent).or_default().push(node);
+    }
+    fn walk(
+        parent: Option<&str>,
+        depth: usize,
+        children: &HashMap<Option<&str>, Vec<&Value>>,
+        out: &mut String,
+    ) {
+        let Some(list) = children.get(&parent) else {
+            return;
+        };
+        for node in list {
+            for _ in 0..depth {
+                out.push_str("  ");
+            }
+            let role = node["role"].as_str().unwrap_or("Generic");
+            let label = node["label"].as_str().unwrap_or("");
+            let r = &node["rect"];
+            let x = r["x"].as_f64().unwrap_or(0.0);
+            let y = r["y"].as_f64().unwrap_or(0.0);
+            let w = r["w"].as_f64().unwrap_or(0.0);
+            let h = r["h"].as_f64().unwrap_or(0.0);
+            let mut flags = Vec::new();
+            if node["focused"].as_bool() == Some(true) {
+                flags.push("focused");
+            }
+            if node["disabled"].as_bool() == Some(true) {
+                flags.push("disabled");
+            }
+            let suffix = if flags.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", flags.join(", "))
+            };
+            if label.is_empty() {
+                out.push_str(&format!("{role} [{x:.0},{y:.0} {w:.0}x{h:.0}]{suffix}\n"));
+            } else {
+                out.push_str(&format!(
+                    "{role} {label:?} [{x:.0},{y:.0} {w:.0}x{h:.0}]{suffix}\n"
+                ));
+            }
+            if let Some(id) = node["id"].as_str() {
+                walk(Some(id), depth + 1, children, out);
+            }
+        }
+    }
+    let mut out = String::new();
+    walk(None, 0, &children, &mut out);
+    out.trim_end().to_owned()
+}
+
+fn inspect_attached(addr: &str, as_json: bool) -> Result<(), (u8, String)> {
+    let mut conn = remote::Remote::connect(addr).map_err(|e| (1, e))?;
+    let info = conn.command(&json!({"cmd": "info"})).map_err(|e| (1, e))?;
+    let texts = conn.command(&json!({"cmd": "texts"})).map_err(|e| (1, e))?;
+    let stats = conn.command(&json!({"cmd": "stats"})).map_err(|e| (1, e))?;
+    if as_json {
+        output(json!({
+            "addr": conn.addr.to_string(),
+            "info": info,
+            "texts": texts["texts"],
+            "stats": stats,
+        }))
+    } else {
+        let vp = &info["viewport"];
+        let text_lines: Vec<&str> = texts["texts"]
+            .as_array()
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        output(format!(
+            "attached: {} ({}x{})\n{}\n---\nframes={} skipped_frames={} nodes={} items={} batches={}",
+            conn.addr,
+            vp["w"].as_f64().unwrap_or(0.0) as u32,
+            vp["h"].as_f64().unwrap_or(0.0) as u32,
+            text_lines.join("\n"),
+            stats["frames"].as_u64().unwrap_or(0),
+            stats["skippedFrames"].as_u64().unwrap_or(0),
+            stats["nodes"].as_u64().unwrap_or(0),
+            stats["items"].as_u64().unwrap_or(0),
+            stats["batches"].as_u64().unwrap_or(0),
+        ))
+    }
+}
+
+fn run_tree(args: &[OsString]) -> Result<(), (u8, String)> {
+    let mut attach: Option<&str> = None;
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i]
+            .to_str()
+            .ok_or_else(|| (2, "tree arguments must be valid UTF-8".into()))?;
+        match a {
+            "--json" => as_json = true,
+            "--attach" => {
+                i += 1;
+                let addr = args
+                    .get(i)
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| (2, "--attach requires an address".into()))?;
+                attach = Some(addr);
+            }
+            _ => return Err((2, "expected tree [--attach <addr>] [--json]".into())),
+        }
+        i += 1;
+    }
+    let reply = if let Some(addr) = attach {
+        let mut conn = remote::Remote::connect(addr).map_err(|e| (1, e))?;
+        conn.command(&json!({"cmd": "tree"})).map_err(|e| (1, e))?
+    } else {
+        let mut app = demo_app(false);
+        automation::handle_request(&mut app, &json!({"cmd": "tree"}), &mut |a, i| {
+            a.frame(i);
+        })
+    };
+    if as_json {
+        output(reply)
+    } else {
+        let nodes = reply["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        output(format_tree_text(nodes))
+    }
+}
+
+fn run_screenshot(args: &[OsString]) -> Result<(), (u8, String)> {
+    let mut attach: Option<&str> = None;
+    let mut path: Option<&str> = None;
+    let mut as_json = false;
+    let mut literal = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i]
+            .to_str()
+            .ok_or_else(|| (2, "screenshot arguments must be valid UTF-8".into()))?;
+        if !literal && a == "--" {
+            literal = true;
+        } else if !literal && a == "--json" {
+            as_json = true;
+        } else if !literal && a == "--attach" {
+            i += 1;
+            let addr = args
+                .get(i)
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| (2, "--attach requires an address".into()))?;
+            attach = Some(addr);
+        } else if !literal && a.starts_with('-') {
+            return Err((2, format!("unexpected screenshot option {a:?}")));
+        } else if path.replace(a).is_some() {
+            return Err((2, "screenshot accepts only one output path".into()));
+        }
+        i += 1;
+    }
+    let addr = attach.ok_or_else(|| (2, "screenshot requires --attach <addr>".into()))?;
+    let out_path = path.ok_or_else(|| (2, "screenshot requires an output path".into()))?;
+    let mut conn = remote::Remote::connect(addr).map_err(|e| (1, e))?;
+    let shot = conn
+        .command(&json!({"cmd": "screenshot"}))
+        .map_err(|e| (1, e))?;
+    let w = shot["width"]
+        .as_u64()
+        .ok_or_else(|| (1, "screenshot reply missing width".into()))? as u32;
+    let h = shot["height"]
+        .as_u64()
+        .ok_or_else(|| (1, "screenshot reply missing height".into()))? as u32;
+    let b64 = shot["rgb"]
+        .as_str()
+        .ok_or_else(|| (1, "screenshot reply missing rgb".into()))?;
+    let rgb = automation::base64_decode(b64)
+        .ok_or_else(|| (1, "decoding screenshot: invalid base64".into()))?;
+    write_rgb_image(Path::new(out_path), w, h, &rgb)
+        .map_err(|e| (1, format!("writing {out_path:?}: {e}")))?;
+    if as_json {
+        output(json!({
+            "path": out_path,
+            "width": w,
+            "height": h,
+            "addr": conn.addr.to_string(),
+        }))
+    } else {
+        output(format!("wrote {out_path} ({w}x{h}) from {}", conn.addr))
+    }
+}
+
 fn dispatch(args: &[OsString]) -> Result<(), (u8, String)> {
     let Some((cmd, args)) = args.split_first() else {
         return Err((2, "a command is required".into()));
@@ -167,6 +395,8 @@ fn dispatch(args: &[OsString]) -> Result<(), (u8, String)> {
         .ok_or_else(|| (2, "command name must be valid UTF-8".into()))?;
     match cmd {
         "help" | "-h" | "--help" if args.is_empty() => output(USAGE),
+        "new" => scaffold::run(args),
+        "doctor" => doctor::run(args),
         "version" | "-V" | "--version" => {
             if json_option(args).map_err(|m| (2, m))? {
                 output(version_json())
@@ -185,11 +415,32 @@ fn dispatch(args: &[OsString]) -> Result<(), (u8, String)> {
             [] => output(scene_texts(&demo_app(false))),
             [f] if f == "--json" => output(inspect_json(&demo_app(false))),
             [f, p] if f == "--trace" => output(replay::inspect_file(p)?),
+            [f, a] if f == "--attach" => {
+                let addr = a
+                    .to_str()
+                    .ok_or_else(|| (2, "the attach address must be valid UTF-8".into()))?;
+                inspect_attached(addr, false)
+            }
+            [f, a, j] if f == "--attach" && j == "--json" => {
+                let addr = a
+                    .to_str()
+                    .ok_or_else(|| (2, "the attach address must be valid UTF-8".into()))?;
+                inspect_attached(addr, true)
+            }
+            [j, f, a] if j == "--json" && f == "--attach" => {
+                let addr = a
+                    .to_str()
+                    .ok_or_else(|| (2, "the attach address must be valid UTF-8".into()))?;
+                inspect_attached(addr, true)
+            }
             _ => Err((
                 2,
-                "expected inspect [--json] or inspect --trace <trace.json>".into(),
+                "expected inspect [--json], inspect --trace <trace.json>, or inspect --attach <addr> [--json]"
+                    .into(),
             )),
         },
+        "tree" => run_tree(args),
+        "screenshot" => run_screenshot(args),
         "render" => {
             let (json, path) = render_options(args).map_err(|m| (2, m))?;
             let app = demo_app(true);

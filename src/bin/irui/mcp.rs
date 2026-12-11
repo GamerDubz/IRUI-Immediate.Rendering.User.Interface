@@ -8,13 +8,12 @@
 use super::cli::{
     demo_app, features, features_json, inspect_json, scene_texts, version, version_json, CounterApp,
 };
+use super::remote::Remote;
 use super::replay;
 use irui::automation;
 use irui::App;
 use serde_json::{json, Map, Value};
-use std::io::{self, BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::io::{self, BufRead, Write};
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const BATCH_PROTOCOL: &str = "2025-03-26";
@@ -26,53 +25,6 @@ enum Phase {
     New,
     Initializing,
     Ready,
-}
-
-/// A running app reached over its automation endpoint.
-struct Remote {
-    addr: SocketAddr,
-    reader: BufReader<TcpStream>,
-    writer: TcpStream,
-}
-
-impl Remote {
-    fn connect(addr: &str) -> Result<Self, String> {
-        let addrs: Vec<SocketAddr> = addr
-            .to_socket_addrs()
-            .map_err(|e| format!("cannot resolve {addr:?}: {e}"))?
-            .filter(|a| a.ip().is_loopback())
-            .collect();
-        let stream = TcpStream::connect_timeout(
-            addrs
-                .first()
-                .ok_or("irui_attach only connects to loopback addresses, e.g. 127.0.0.1:PORT")?,
-            Duration::from_secs(5),
-        )
-        .map_err(|e| format!("cannot connect to {addr}: {e}"))?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .map_err(|e| e.to_string())?;
-        let addr = stream.peer_addr().map_err(|e| e.to_string())?;
-        let writer = stream.try_clone().map_err(|e| e.to_string())?;
-        Ok(Self {
-            addr,
-            reader: BufReader::new(stream),
-            writer,
-        })
-    }
-    fn request(&mut self, req: &Value) -> Result<Value, String> {
-        let mut line = serde_json::to_vec(req).map_err(|e| e.to_string())?;
-        line.push(b'\n');
-        self.writer
-            .write_all(&line)
-            .map_err(|e| format!("app connection lost: {e}"))?;
-        let mut buf = String::new();
-        match self.reader.read_line(&mut buf) {
-            Ok(0) => Err("the app closed the automation connection".into()),
-            Ok(_) => serde_json::from_str(&buf).map_err(|e| format!("bad reply from app: {e}")),
-            Err(e) => Err(format!("app did not answer: {e}")),
-        }
-    }
 }
 
 struct Server {
