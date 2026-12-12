@@ -32,16 +32,12 @@ See the [to-do demo](docs/images/todo-demo.gif) for drag and drop and the
 
 ## Quickstart
 
-Use Rust 1.96 or newer. Until 0.2 is available on crates.io, run
-`cargo run --locked --example quickstart` from this checkout. For the
-published 0.1 API, see the [v0.1.1 quickstart](https://github.com/QromaDigital/IRUI-ImmediateRenderingUserInterface/blob/v0.1.1/README.md#quickstart).
-
-Once 0.2 is published, add it to a new project and put this in `src/main.rs`.
+Use Rust 1.96 or newer. Add `irui` to a new project and put this in `src/main.rs`:
 
 ```sh
 cargo new counter
 cd counter
-cargo add irui@0.2
+cargo add irui
 ```
 
 ```rust
@@ -58,10 +54,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Run `cargo run` to open the window. To scaffold an app with a headless test
-and no pasted code, use the 0.2 CLI.
+and no pasted code, install the CLI:
 
 ```sh
-cargo install irui --version 0.2.0 --locked --no-default-features --features mcp
+cargo install irui --locked --no-default-features --features mcp
 irui new demo
 cd demo
 cargo run

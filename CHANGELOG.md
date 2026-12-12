@@ -2,7 +2,7 @@
 
 Notable changes to IRUI, following [Keep a Changelog](https://keepachangelog.com/).
 
-## [0.2.0]
+## [0.2.0] — 2026-12-12
 
 ### Upgrading from 0.1
 
