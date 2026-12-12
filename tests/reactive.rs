@@ -104,6 +104,49 @@ fn clicks_reach_buttons_inside_reused_regions() {
 }
 
 #[test]
+fn expanding_a_cached_row_for_input_keeps_its_own_child_rects() {
+    let mut app = App::<RowsApp>::new(Rows::new(6), Size::new(400.0, 300.0));
+    app.frame(&idle());
+    let button = app.find_rect("bump 0").unwrap();
+    app.model.cells[5].set(1);
+    app.frame(&idle());
+    app.frame(&FrameInput {
+        mouse: Some(center(button)),
+        mouse_down: true,
+        ..idle()
+    });
+    assert_eq!(app.find_rect("bump 0"), Some(button));
+    assert_eq!(app.model.builds(), [2, 1, 1, 1, 1, 2]);
+}
+
+#[cfg(not(feature = "taffy-layout"))]
+#[test]
+fn hover_over_an_overflowing_cached_button_matches_a_fresh_frame() {
+    view_app!(Overflow, usize, |tick, ui| {
+        ui.label(format!("frame {tick}"));
+        ui.memo(1, 0, |ui| {
+            ui.column(Style::default().height(12.0), |ui| {
+                ui.label("inside");
+                ui.button("outside");
+            });
+        });
+    });
+    let viewport = Size::new(200.0, 120.0);
+    let mut app = App::<Overflow>::new(0, viewport);
+    app.frame(&idle());
+    let point = center(app.find_rect("outside").unwrap());
+    for mouse in [None, Some(point), None] {
+        app.model += 1;
+        let input = FrameInput { mouse, ..idle() };
+        app.frame(&input);
+        let mut fresh = App::<Overflow>::new(app.model, viewport);
+        fresh.frame(&input);
+        assert!(app.renderer.fb == fresh.renderer.fb, "pointer {mouse:?}");
+    }
+    assert_eq!(app.stats.memo_hits, 3);
+}
+
+#[test]
 fn accessibility_survives_reuse() {
     let mut app = App::<RowsApp>::new(Rows::new(3), Size::new(400.0, 300.0));
     app.frame(&idle());
