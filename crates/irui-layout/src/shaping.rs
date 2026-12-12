@@ -118,6 +118,32 @@ impl CosmicTextSystem {
             _ => (Wrap::None, 1_000_000.0),
         };
         let mut inner = self.lock();
+        let line_height = font_size * 1.25;
+        if wrap == Wrap::None
+            && font_size > 0.0
+            && line_height <= 1_000_000.0
+            && text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+        {
+            let Inner {
+                fs, scratch_buf, ..
+            } = &mut *inner;
+            scratch_buf.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+            if let Some(line) = scratch_buf.line_shape(fs, 0) {
+                // shortcut: single unwrapped LTR line; bidirectional text needs visual ordering.
+                // Keep Cosmic Text's per-word and per-span addition order without positioning glyphs.
+                let width = line
+                    .spans
+                    .iter()
+                    .map(|span| {
+                        span.words
+                            .iter()
+                            .map(|word| word.width(font_size))
+                            .sum::<f32>()
+                    })
+                    .sum::<f32>();
+                return Size::new(width.max(0.0), line_height);
+            }
+        }
         Self::shape_into_scratch(&mut inner, text, font_size, wrap, limit);
         let (w, h) = Self::measure_buf(&inner.scratch_buf, font_size);
         Size::new(if wrap == Wrap::Word { w.min(limit) } else { w }, h)
@@ -544,6 +570,41 @@ mod tests {
                 && cmds.iter().any(|c| matches!(c, OutlineCmd::Close))
                 && cmds.iter().any(|c| matches!(c, OutlineCmd::MoveTo(..)))
         );
+    }
+
+    #[test]
+    fn single_line_measurement_matches_the_full_layout() {
+        let system = CosmicTextSystem::new();
+        let printable: String = (b' '..=b'~').map(char::from).collect();
+        for font_size in [1.5, 14.0, 18.75, 128.0] {
+            for text in [
+                "",
+                "   ",
+                "  01-23 + 45  ",
+                "AVATAR office efficient",
+                "row 1999: value 42",
+                printable.as_str(),
+                "one\r\ntwo",
+                "a\tb",
+                "en العربية",
+            ] {
+                let measured = system.measure(text, font_size);
+                let mut inner = system.lock();
+                CosmicTextSystem::shape_into_scratch(
+                    &mut inner,
+                    text,
+                    font_size,
+                    Wrap::None,
+                    1_000_000.0,
+                );
+                let (width, height) = CosmicTextSystem::measure_buf(&inner.scratch_buf, font_size);
+                assert_eq!(
+                    measured,
+                    Size::new(width, height),
+                    "{text:?} at {font_size}"
+                );
+            }
+        }
     }
 
     #[test]

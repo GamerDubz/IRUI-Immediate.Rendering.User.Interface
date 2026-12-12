@@ -924,15 +924,6 @@ pub fn arrange(
         arena, styles, interner, text, cache, idx, rect, rects, order, None,
     );
 }
-/// Compact per-node retained metadata for cache-friendly flat diffing.
-#[doc(hidden)]
-#[derive(Clone, Copy, Default)]
-pub struct FrameMeta {
-    pub id: NodeId,
-    pub own_hash: u64,
-    pub rect: Rect,
-}
-
 /// Cached previous-frame measurement entry indexed by arena slot.
 #[doc(hidden)]
 #[derive(Clone, Copy, Default)]
@@ -1308,12 +1299,30 @@ impl<F: FnMut(usize, Size, &Interner, &mut TextCache, &mut LayoutCache) -> Optio
             let mut pc = prev_first;
             let mut cur = node.first_child();
             if !ax.0 && stretch {
+                let kw = avail.w.to_bits();
+                let kh = if self.customs.is_none_or(|c| c.is_empty()) {
+                    0
+                } else {
+                    avail.h.to_bits()
+                };
                 while let Some(c) = cur {
                     let ch = self.arena.get(c);
                     let cst = self.styles.get(ch.style);
                     cur = ch.next_sibling();
-                    let cs_raw = fixed_text_input_height(ch, cst)
-                        .unwrap_or_else(|| self.measure(c, pc, avail));
+                    let measured = self.cur_measured[c];
+                    // The parent may have just measured this child at the same width.
+                    let cs_raw = if ch.kind == Kind::Container
+                        && measured.valid
+                        && measured.hash == ch.hash
+                        && measured.kw == kw
+                        && measured.kh == kh
+                    {
+                        self.cache.hits += 1;
+                        measured.size
+                    } else {
+                        fixed_text_input_height(ch, cst)
+                            .unwrap_or_else(|| self.measure(c, pc, avail))
+                    };
                     let m = cst.margin;
                     let ca = (ct.w - m.horizontal()).max(0.0);
                     let w = if is_scroll_viewport {
@@ -1501,7 +1510,7 @@ pub fn arrange_flat<F>(
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn diff_flat(
-    prev_meta: &[FrameMeta],
+    prev_rects: &[Rect],
     prev_nodes: &[Node],
     cur_nodes: &[Node],
     cur_rects: &[Rect],
@@ -1512,29 +1521,38 @@ pub fn diff_flat(
     can_skip_subtrees: bool,
 ) -> Damage {
     let mut d = Damage::default();
-    if prev_meta.is_empty() {
+    if prev_rects.is_empty() {
         for &r in cur_rects {
             d.add(r);
         }
         return d;
     }
-    let (plen, clen) = (prev_meta.len(), cur_nodes.len());
+    let (plen, clen) = (prev_rects.len(), cur_nodes.len());
     let (mut pi, mut ci) = (0usize, 0usize);
     let mut diverged = false;
     while ci < clen && pi < plen {
-        let pm = prev_meta[pi];
+        let pn = &prev_nodes[pi];
         let cn = &cur_nodes[ci];
-        if pm.id != cn.id {
+        if pn.id != cn.id {
             diverged = true;
             break;
         }
+        let pr = prev_rects[pi];
         let nr = cur_rects[ci];
         let p_is_lazy = prev_lazy.get(pi).copied().unwrap_or(u32::MAX) != u32::MAX;
         let c_is_lazy = cur_lazy.get(ci).copied().unwrap_or(u32::MAX) != u32::MAX;
+        if can_skip_subtrees && p_is_lazy && c_is_lazy {
+            if pn.hash != cn.hash || pn.subtree_size != cn.subtree_size || pr != nr {
+                d.add(pr.union(nr));
+            }
+            pi += 1;
+            ci += 1;
+            continue;
+        }
         let p_span = if p_is_lazy {
             Some(1usize)
-        } else if prev_contiguous.get(pi).copied().unwrap_or(0) != 0 && pi < prev_nodes.len() {
-            Some(prev_nodes[pi].subtree_size as usize)
+        } else if prev_contiguous.get(pi).copied().unwrap_or(0) != 0 {
+            Some(pn.subtree_size as usize)
         } else {
             None
         };
@@ -1545,13 +1563,12 @@ pub fn diff_flat(
         } else {
             None
         };
-        if can_skip_subtrees && pi < prev_nodes.len() {
+        if can_skip_subtrees {
             if let (Some(ps), Some(cs)) = (p_span, c_span) {
-                let pn = &prev_nodes[pi];
                 if (ps > 1 || cs > 1 || p_is_lazy || c_is_lazy)
                     && pn.hash == cn.hash
                     && pn.subtree_size == cn.subtree_size
-                    && pm.rect == nr
+                    && pr == nr
                 {
                     pi += ps;
                     ci += cs;
@@ -1559,15 +1576,15 @@ pub fn diff_flat(
                 }
                 // Changed region transitioning between lazy and expanded (or moved lazy region).
                 if p_is_lazy || c_is_lazy {
-                    let mut u = pm.rect.union(nr);
+                    let mut u = pr.union(nr);
                     if !c_is_lazy {
                         for &r in &cur_rects[ci..ci + cs] {
                             u = u.union(r);
                         }
                     }
                     if !p_is_lazy {
-                        for pm2 in &prev_meta[pi..pi + ps] {
-                            u = u.union(pm2.rect);
+                        for &r in &prev_rects[pi..pi + ps] {
+                            u = u.union(r);
                         }
                     }
                     d.add(u);
@@ -1577,8 +1594,8 @@ pub fn diff_flat(
                 }
             }
         }
-        if pm.own_hash != cn.own_hash || pm.rect != nr {
-            d.add(pm.rect.union(nr));
+        if pn.own_hash != cn.own_hash || pr != nr {
+            d.add(pr.union(nr));
         }
         pi += 1;
         ci += 1;
@@ -1590,8 +1607,8 @@ pub fn diff_flat(
             }
         }
         if pi < plen {
-            for pm in &prev_meta[pi..plen] {
-                d.add(pm.rect);
+            for &r in &prev_rects[pi..plen] {
+                d.add(r);
             }
         }
         return d;
@@ -1603,9 +1620,8 @@ pub fn diff_flat(
         FastMap::with_capacity_and_hasher(plen, BuildFastHasher);
     #[cfg(not(feature = "std"))]
     let mut old_map: FastMap<NodeId, (Rect, u64, u64)> = FastMap::default();
-    for (idx, pm) in prev_meta.iter().enumerate() {
-        let sh = prev_nodes.get(idx).map_or(pm.own_hash, |n| n.hash);
-        old_map.insert(pm.id, (pm.rect, pm.own_hash, sh));
+    for (pn, &pr) in prev_nodes.iter().zip(prev_rects) {
+        old_map.insert(pn.id, (pr, pn.own_hash, pn.hash));
     }
     for (idx, cn) in cur_nodes.iter().enumerate() {
         let nr = cur_rects[idx];
@@ -1735,11 +1751,9 @@ pub fn build_scene_flat<F>(
                     && self.lazy_visible_in(rect, self.damage_bounds))
         }
         fn emit_memo(&mut self, slot: u32, rect: Rect, parent_alpha: f32) {
-            if self.lazy_visible(rect) {
-                let start = self.items.len();
-                (self.emit_lazy)(slot, rect, self.interner, self.text, self.items);
-                tint_items(&mut self.items[start..], parent_alpha);
-            }
+            let start = self.items.len();
+            (self.emit_lazy)(slot, rect, self.interner, self.text, self.items);
+            tint_items(&mut self.items[start..], parent_alpha);
         }
         fn walk(&mut self, idx: usize, parent_alpha: f32) {
             let node = self.arena.get(idx);
@@ -1756,7 +1770,9 @@ pub fn build_scene_flat<F>(
             let rect = self.rects[idx];
             let slot = self.lazy_slots.get(idx).copied().unwrap_or(u32::MAX);
             if slot != u32::MAX {
-                self.emit_memo(slot, rect, parent_alpha);
+                if self.lazy_visible(rect) {
+                    self.emit_memo(slot, rect, parent_alpha);
+                }
                 return;
             }
             if (node.kind != Kind::Container || (nflags & style_flags::HAS_VISUAL) != 0)
@@ -1788,13 +1804,17 @@ pub fn build_scene_flat<F>(
                 if cn.first_child().is_none() {
                     let cslot = self.lazy_slots.get(c).copied().unwrap_or(u32::MAX);
                     if cslot != u32::MAX {
+                        let cr = self.rects[c];
+                        if !self.lazy_visible(cr) {
+                            continue;
+                        }
                         let cflags = self.styles.flags_of(cn.style);
                         if (cflags & style_flags::HAS_OPACITY) != 0
                             && alpha * self.styles.get(cn.style).opacity.clamp(0.0, 1.0) <= 0.001
                         {
                             continue;
                         }
-                        self.emit_memo(cslot, self.rects[c], alpha);
+                        self.emit_memo(cslot, cr, alpha);
                         continue;
                     }
                     let cflags = self.styles.flags_of(cn.style);
@@ -1857,6 +1877,16 @@ pub fn build_scene_flat<F>(
         }
     }
     let shaped = text.system().is_some();
+    // Damage inside the viewport cannot make any additional item visible.
+    let damage_bounds = if damage_bounds.x >= viewport.x
+        && damage_bounds.y >= viewport.y
+        && damage_bounds.right() <= viewport.right()
+        && damage_bounds.bottom() <= viewport.bottom()
+    {
+        Rect::EMPTY
+    } else {
+        damage_bounds
+    };
     let union_vp = if damage_bounds.is_empty() {
         viewport
     } else {
@@ -2799,6 +2829,34 @@ pub fn build_scene_ex_vp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_diff_detects_moved_and_changed_lazy_regions() {
+        let mut old = Node::new(1, Kind::Container);
+        old.hash = 10;
+        old.subtree_size = 3;
+        let mut new = old.clone();
+        let old_rect = Rect::new(6.0, 5.0, 20.0, 10.0);
+        let new_rect = Rect::new(8.0, 5.0, 20.0, 10.0);
+        let diff = |new_node: &Node, rect| {
+            diff_flat(
+                &[old_rect],
+                core::slice::from_ref(&old),
+                core::slice::from_ref(new_node),
+                &[rect],
+                &[1],
+                &[1],
+                &[0],
+                &[0],
+                true,
+            )
+        };
+        assert!(diff(&new, old_rect).is_empty());
+        assert_eq!(diff(&new, new_rect).bounds(), old_rect.union(new_rect));
+
+        new.hash = 11;
+        assert_eq!(diff(&new, old_rect).bounds(), old_rect);
+    }
 
     struct Cx {
         a: Arena<Node>,

@@ -536,6 +536,7 @@ struct RegionExtras {
 #[derive(Default)]
 struct RegionCache {
     arena: Arena<Node>,
+    lazy_root: Option<Node>,
     cached_local_rects: Vec<Rect>,
     local_bounds: Rect,
     cached_layout_size: (u32, u32),
@@ -584,6 +585,15 @@ impl RegionEntry {
                     .map(|r| Rect::new(r.x - origin.x, r.y - origin.y, r.w, r.h)),
             );
             cache.record_layout(origin);
+            if nodes[start].hash != 0 {
+                // Retain the full subtree hash and logical size in a childless placeholder.
+                let mut root = cache.arena.get(0).clone();
+                root.set_first_child(None);
+                root.set_last_child(None);
+                root.child_count = 0;
+                root.set_has_grow_child(false);
+                cache.lazy_root = Some(root);
+            }
         }
         self.capture_epoch = 0;
     }
@@ -604,6 +614,7 @@ impl RegionCache {
             });
             self.arena.alloc(copy);
         }
+        self.lazy_root = None;
         self.cached_local_rects.clear();
         self.cached_scene_gen = None;
     }
@@ -623,7 +634,8 @@ enum PrevRects<'a> {
     Map(&'a FastMap<NodeId, Rect>),
     Lazy {
         cell: &'a std::cell::OnceCell<FastMap<NodeId, Rect>>,
-        meta: &'a [FrameMeta],
+        nodes: &'a [Node],
+        rects: &'a [Rect],
         extra: &'a [(NodeId, Rect)],
         linear_probes: std::cell::Cell<u8>,
     },
@@ -636,22 +648,27 @@ impl PrevRects<'_> {
             Self::Map(m) => m.get(&id).copied(),
             Self::Lazy {
                 cell,
-                meta,
+                nodes,
+                rects,
                 extra,
                 linear_probes,
             } => {
-                let found = if meta.is_empty() {
+                let found = if rects.is_empty() {
                     None
                 } else if let Some(map) = cell.get() {
                     map.get(&id).copied()
-                } else if meta.len() <= 24 || (meta.len() <= 256 && linear_probes.get() < 4) {
+                } else if rects.len() <= 24 || (rects.len() <= 256 && linear_probes.get() < 4) {
                     linear_probes.set(linear_probes.get().saturating_add(1));
-                    meta.iter().rev().find(|m| m.id == id).map(|m| m.rect)
+                    nodes
+                        .iter()
+                        .zip(*rects)
+                        .rev()
+                        .find_map(|(node, &rect)| (node.id == id).then_some(rect))
                 } else {
                     cell.get_or_init(|| {
-                        let mut m = FastMap::with_capacity_and_hasher(meta.len(), BuildFastHasher);
-                        for e in *meta {
-                            m.insert(e.id, e.rect);
+                        let mut m = FastMap::with_capacity_and_hasher(rects.len(), BuildFastHasher);
+                        for (node, &rect) in nodes.iter().zip(*rects) {
+                            m.insert(node.id, rect);
                         }
                         m
                     })
@@ -1649,6 +1666,7 @@ impl<'a, M> Ui<'a, M> {
                 cache.capture_contiguous(&self.arena.as_slice()[idx..], idx);
             } else {
                 capture_subtree_into(self.arena, idx, &mut cache.arena);
+                cache.lazy_root = None;
                 cache.cached_local_rects.clear();
                 cache.cached_scene_gen = None;
             }
@@ -1915,18 +1933,12 @@ impl<'a, M> Ui<'a, M> {
             && self.region_depth == 0
             && irui_layout::USES_BUILT_IN_LAYOUT
             && cache.cached_local_rects.len() == nodes.len()
-            && nodes[0].hash != 0
+            && cache.lazy_root.is_some()
             && entry.extras.as_ref().is_none_or(|ex| {
                 ex.focus.is_none() && ex.bindings.is_empty() && ex.motions.is_empty()
             });
         if can_replay_lazy {
-            // A childless placeholder keeps the full subtree hash and logical size.
-            let mut root = nodes[0].clone();
-            root.set_first_child(None);
-            root.set_last_child(None);
-            root.child_count = 0;
-            root.set_has_grow_child(false);
-            self.arena.alloc(root);
+            self.arena.alloc(cache.lazy_root.as_ref().unwrap().clone());
             self.lazy_pairs.push((base, slot as u32));
             self.lazy_node_delta += nodes.len() - 1;
         } else {
@@ -2782,7 +2794,6 @@ struct AppInner {
     interner: Interner,
     text_cache: TextCache,
     layout_cache: LayoutCache,
-    prev_meta: Vec<FrameMeta>,
     prev_rects: Vec<Rect>,
     prev_order: Vec<u32>,
     prev_contiguous: Vec<u8>,
@@ -2806,6 +2817,7 @@ struct AppInner {
     prev_rects_cell: std::cell::OnceCell<FastMap<NodeId, Rect>>,
     last_had_motion: bool,
     scene: Vec<DisplayItem>,
+    previous_scene: Vec<DisplayItem>,
     customs: WidgetRegistry,
     access_info: FastMap<NodeId, AccessInfo>,
     hit_index: FlatSpatialIndex,
@@ -2879,7 +2891,8 @@ impl AppInner {
     fn rect_of_id(&self, id: NodeId) -> Option<Rect> {
         if let Some(r) = (PrevRects::Lazy {
             cell: &self.prev_rects_cell,
-            meta: &self.prev_meta,
+            nodes: self.prev_nodes(),
+            rects: &self.prev_rects,
             extra: &[],
             linear_probes: std::cell::Cell::new(0),
         })
@@ -2955,7 +2968,6 @@ impl AppInner {
         self.prev_arena.reset();
         self.arena_holds_prev = false;
         self.prev_arena_epoch = self.prev_arena_epoch.wrapping_add(1).max(1);
-        self.prev_meta.clear();
         self.prev_rects.clear();
         self.prev_order.clear();
         self.prev_contiguous.clear();
@@ -3001,6 +3013,42 @@ fn clip_commands(scene: &[DisplayItem]) -> impl Iterator<Item = (usize, Option<R
             DisplayItem::PopClip => Some((index, None)),
             _ => None,
         })
+}
+
+fn add_clip_damage(
+    previous: &[DisplayItem],
+    current: &[DisplayItem],
+    viewport: Rect,
+    damage: &mut Damage,
+) {
+    let mut previous_clips = clip_commands(previous);
+    let mut depth = 0usize;
+    let mut outer_clip = None;
+    for (index, clip) in clip_commands(current) {
+        if previous_clips.next() != Some((index, clip)) {
+            damage.add(viewport);
+            return;
+        }
+        if let Some(rect) = clip {
+            if depth == 0 {
+                outer_clip = Some((index + 1, rect));
+            }
+            depth += 1;
+        } else {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                if let Some((start, rect)) = outer_clip.take() {
+                    // Matching clip positions alone say nothing about overflow from changed items.
+                    if previous[start..index] != current[start..index] {
+                        damage.add(rect.intersect(viewport));
+                    }
+                }
+            }
+        }
+    }
+    if previous_clips.next().is_some() || outer_clip.is_some() {
+        damage.add(viewport);
+    }
 }
 
 impl<P: Program> App<P> {
@@ -3681,7 +3729,8 @@ impl<P: Program> App<P> {
                 &mut d.interner,
                 PrevRects::Lazy {
                     cell: &d.prev_rects_cell,
-                    meta: &d.prev_meta,
+                    nodes: d.prev_arena.as_slice(),
+                    rects: &d.prev_rects,
                     extra: &d.lazy_prev_rects,
                     linear_probes: std::cell::Cell::new(0),
                 },
@@ -3930,7 +3979,7 @@ impl<P: Program> App<P> {
         }
 
         let mut damage = diff_flat(
-            &d.prev_meta,
+            &d.prev_rects,
             d.prev_arena.as_slice(),
             d.arena.as_slice(),
             &d.cur_rects,
@@ -4022,11 +4071,9 @@ impl<P: Program> App<P> {
         } else {
             damage.bounds()
         };
-        let previous_clips: Vec<_> = if d.cpu_render && !identical {
-            clip_commands(&d.scene).collect()
-        } else {
-            Vec::new()
-        };
+        if d.cpu_render && !identical {
+            std::mem::swap(&mut d.scene, &mut d.previous_scene);
+        }
         d.scene.clear();
         let scene_gen = d.scene_gen;
         let hover = input.mouse;
@@ -4121,23 +4168,7 @@ impl<P: Program> App<P> {
         );
         if d.cpu_render {
             if !identical {
-                // Stable clip commands bound overflow on both frames. A changed command
-                // can expose previously clipped paint outside either old layout bound.
-                if clip_commands(&d.scene).eq(previous_clips.iter().copied()) {
-                    let mut depth = 0usize;
-                    for (_, clip) in previous_clips {
-                        if let Some(rect) = clip {
-                            if depth == 0 {
-                                damage.add(rect.intersect(vp_rect));
-                            }
-                            depth += 1;
-                        } else {
-                            depth = depth.saturating_sub(1);
-                        }
-                    }
-                } else {
-                    damage.add(vp_rect);
-                }
+                add_clip_damage(&d.previous_scene, &d.scene, vp_rect, &mut damage);
             }
             d.next_shadows.extend(
                 d.scene
@@ -4229,15 +4260,6 @@ impl<P: Program> App<P> {
         std::mem::swap(&mut d.prev_contiguous, &mut d.cur_contiguous);
         std::mem::swap(&mut d.prev_measured, &mut d.cur_measured);
         std::mem::swap(&mut d.prev_lazy, &mut d.cur_lazy);
-        d.prev_meta.clear();
-        d.prev_meta.reserve(n_nodes);
-        for (n, &rect) in d.arena.as_slice().iter().zip(&d.prev_rects) {
-            d.prev_meta.push(FrameMeta {
-                id: n.id,
-                own_hash: n.own_hash,
-                rect,
-            });
-        }
         d.arena_holds_prev = true;
         d.last_had_motion = has_motion;
         d.retained_cell.take();

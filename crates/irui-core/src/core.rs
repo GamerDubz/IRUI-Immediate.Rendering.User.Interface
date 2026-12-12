@@ -1382,8 +1382,7 @@ mod signal_tls {
 
     thread_local! {
         // Non-Drop cells can use direct TLS loads without a lazy-init guard.
-        pub(super) static SIGNAL_EPOCH: Cell<u64> = const { Cell::new(1) };
-        pub(super) static LAST_CHANGED_SIGNAL: Cell<u64> = const { Cell::new(0) };
+        pub(super) static SIGNAL_CHANGE: Cell<(u64, u64)> = const { Cell::new((1, 0)) };
         pub(super) static TRACK_DEPTH: Cell<u32> = const { Cell::new(0) };
         pub(super) static FAST_ACTIVE: Cell<bool> = const { Cell::new(false) };
         pub(super) static FAST_ID: Cell<u64> = const { Cell::new(0) };
@@ -1452,14 +1451,14 @@ pub fn register_wakeup<F: Fn() + Send + Sync + 'static>(f: F) {
 #[cfg(feature = "std")]
 #[inline(always)]
 pub fn signal_epoch() -> u64 {
-    SIGNAL_EPOCH.with(Cell::get)
+    SIGNAL_CHANGE.with(Cell::get).0
 }
 /// ID of the signal that caused the latest [`signal_epoch`] bump.
 #[doc(hidden)]
 #[cfg(feature = "std")]
 #[inline(always)]
 pub fn last_changed_signal() -> u64 {
-    LAST_CHANGED_SIGNAL.with(Cell::get)
+    SIGNAL_CHANGE.with(Cell::get).1
 }
 /// Combined fast-path check for cached reactive regions: returns
 /// `(current_epoch, changed)` using zero-cost `Cell` TLS checks before
@@ -1468,12 +1467,12 @@ pub fn last_changed_signal() -> u64 {
 #[cfg(feature = "std")]
 #[inline(always)]
 pub fn check_memo_deps(checked_epoch: u64, deps: &[(u64, u64)]) -> (u64, bool) {
-    let cur = SIGNAL_EPOCH.with(Cell::get);
+    let (cur, last_changed) = SIGNAL_CHANGE.with(Cell::get);
     if cur == checked_epoch || deps.is_empty() {
         return (cur, false);
     }
     if cur == checked_epoch.wrapping_add(1) && deps.len() == 1 {
-        return (cur, deps[0].0 == LAST_CHANGED_SIGNAL.with(Cell::get));
+        return (cur, deps[0].0 == last_changed);
     }
     (cur, deps_changed(deps))
 }
@@ -1676,8 +1675,9 @@ impl<T: Clone + PartialEq> Signal<T> {
                 }
                 vers[idx] = _ver;
             });
-            SIGNAL_EPOCH.with(|e| e.set(e.get().wrapping_add(1)));
-            LAST_CHANGED_SIGNAL.with(|l| l.set(self.id));
+            SIGNAL_CHANGE.with(|change| {
+                change.set((change.get().0.wrapping_add(1), self.id));
+            });
             let wc = WAKER_COUNT.with(Cell::get);
             if wc == 1 {
                 if let Some(cb) = WAKERS.with(|w| w.borrow().first().cloned()) {
