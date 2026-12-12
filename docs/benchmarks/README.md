@@ -88,6 +88,50 @@ scene construction to the paintable viewport cut all-row reactive p50 by
 other. The regression test checks that offscreen text stays out of the CPU
 scene and that pixels match a fresh render.
 
+### Measuring shaped text without positioning glyphs
+
+Six paired Windows release trials used the shaped headless reactive fixture
+on main (`9ed82dd`) and the candidate. For unwrapped printable ASCII,
+the candidate measures the full Cosmic Text shape from its word advances
+without producing positioned glyphs. Kerning and ligatures still come from
+shaping the complete string. The parity test compares the size to a full
+layout with both the pinned and published Cosmic Text versions.
+[Trial data](windows-shaped-width.tsv)
+
+| Workload | Main p50 / p95 | Candidate p50 / p95 |
+| --- | ---: | ---: |
+| One reactive row | 0.195 / 0.238 ms | 0.194 / 0.276 ms |
+| All 2,000 reactive rows | 47.380 / 53.516 ms | 45.039 / 50.321 ms |
+| All 2,000 plain rows | 47.420 / 54.564 ms | 46.892 / 52.322 ms |
+
+The all-row reactive p50 fell by 4.9%. Single-row medians were within
+1 µs, and its p95 increased in this run.
+
+### Single-row reactive follow-up
+
+The unchanged `bench_reactive` fixture ran on Windows with the same
+`--no-default-features --features shaped-text` release configuration for
+all three builds. Each trial ran the full fixture on logical CPU 10, and
+the six trials used every launch order once. Values are medians of the
+per-process percentiles over 200 measured single-row frames.
+[Trial data](windows-shaped-single-row.tsv)
+
+| Build | Single-row p50 | Single-row p95 |
+| --- | ---: | ---: |
+| Main (`9ed82dd`) | 0.286 ms | 0.593 ms |
+| Shaped-width candidate | 0.327 ms | 1.085 ms |
+| With memo and layout reuse | 0.188 ms | 0.318 ms |
+
+Six more pairs alternated main and the final build with normal Windows
+scheduling. The same-run single-row results were 0.267 ms p50 and
+0.497 ms p95 on main, and 0.200 ms p50 and 0.321 ms p95 with the fix.
+The absolute p95 was higher than the earlier 0.238 ms main reading.
+
+Frame traces put most of the time before pixel drawing. The optimized
+frame reuses prepared memoized nodes, matching column measurements, and
+the retained arena and rects for damage comparison. The damage regression
+covers both a moved memoized region and a change to its contents.
+
 ### Windows shaped-text framework rerun
 
 The 900 × 700 fixture changes a tick label above 60 static rows. These are

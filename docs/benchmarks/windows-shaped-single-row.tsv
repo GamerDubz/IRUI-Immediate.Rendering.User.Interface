@@ -1,0 +1,181 @@
+scheduling	trial	build	workload	frames	mean_us	p50_us	p95_us	p99_us	max_us
+cpu10	1	main	plain: idle	200	1654.089	1461.400	3760.800	5468.300	7437.700
+cpu10	1	main	plain: one row changes	200	2324.672	2118.000	3997.400	8496.500	16591.200
+cpu10	1	main	plain: all rows change	120	104294.532	88465.800	212681.800	314429.500	460414.900
+cpu10	1	main	reactive: idle	200	166.943	162.600	229.300	283.200	604.100
+cpu10	1	main	reactive: one row changes	200	385.084	360.000	587.600	794.600	2157.600
+cpu10	1	main	reactive: all rows change	120	78410.579	73502.500	129516.500	168680.000	195470.300
+cpu10	1	shaped-width	plain: idle	200	1528.326	1407.100	2494.400	5175.200	6709.700
+cpu10	1	shaped-width	plain: one row changes	200	2302.600	2087.300	3200.300	8383.900	16578.200
+cpu10	1	shaped-width	plain: all rows change	120	133993.633	108296.300	296182.300	368851.100	445074.800
+cpu10	1	shaped-width	reactive: idle	200	145.673	125.800	151.400	419.700	1552.300
+cpu10	1	shaped-width	reactive: one row changes	200	513.475	351.300	506.800	734.600	31583.100
+cpu10	1	shaped-width	reactive: all rows change	120	83525.467	76487.200	133854.900	182150.700	188518.900
+cpu10	1	single-row-final	plain: idle	200	1850.203	1633.600	3189.400	5215.300	10062.100
+cpu10	1	single-row-final	plain: one row changes	200	4917.380	2716.300	14676.800	21303.300	28566.000
+cpu10	1	single-row-final	plain: all rows change	120	139841.257	108883.000	353889.000	484481.100	484624.300
+cpu10	1	single-row-final	reactive: idle	200	76.599	71.800	113.600	134.700	144.700
+cpu10	1	single-row-final	reactive: one row changes	200	216.551	168.000	308.000	405.800	2776.300
+cpu10	1	single-row-final	reactive: all rows change	120	69982.408	62822.800	111803.200	147965.900	212638.700
+cpu10	2	main	plain: idle	200	1899.986	1583.200	3958.800	5987.800	7242.200
+cpu10	2	main	plain: one row changes	200	2088.479	2003.200	3560.700	5748.900	6142.000
+cpu10	2	main	plain: all rows change	120	69157.655	66157.000	101740.800	144662.800	250502.900
+cpu10	2	main	reactive: idle	200	146.854	134.400	229.500	347.100	531.900
+cpu10	2	main	reactive: one row changes	200	418.421	385.600	629.600	1117.400	2486.000
+cpu10	2	main	reactive: all rows change	120	71046.494	62779.800	119014.300	159130.500	234261.700
+cpu10	2	single-row-final	plain: idle	200	1173.313	1028.100	1510.900	3204.000	5256.600
+cpu10	2	single-row-final	plain: one row changes	200	1670.756	1348.300	2112.100	5488.400	17657.000
+cpu10	2	single-row-final	plain: all rows change	120	64655.758	58249.800	92040.200	164065.600	293035.900
+cpu10	2	single-row-final	reactive: idle	200	90.918	73.200	119.300	133.200	160.000
+cpu10	2	single-row-final	reactive: one row changes	200	173.909	165.900	213.400	269.500	392.900
+cpu10	2	single-row-final	reactive: all rows change	120	65414.378	53473.900	120614.500	235772.300	280370.500
+cpu10	2	shaped-width	plain: idle	200	1484.077	1161.000	3915.800	5018.800	8734.300
+cpu10	2	shaped-width	plain: one row changes	200	1585.488	1352.700	2740.900	5071.400	8428.400
+cpu10	2	shaped-width	plain: all rows change	120	72079.028	64915.500	116802.400	148822.200	148961.700
+cpu10	2	shaped-width	reactive: idle	200	114.004	96.700	226.100	325.600	716.700
+cpu10	2	shaped-width	reactive: one row changes	200	343.009	220.300	757.300	1943.100	3522.000
+cpu10	2	shaped-width	reactive: all rows change	120	59715.691	54648.800	80442.500	138853.000	153454.700
+cpu10	3	shaped-width	plain: idle	200	1203.949	1043.500	1895.000	2396.700	5024.200
+cpu10	3	shaped-width	plain: one row changes	200	1913.962	1458.900	3905.400	7312.500	18712.300
+cpu10	3	shaped-width	plain: all rows change	120	64049.618	56001.500	102135.000	119502.200	168854.900
+cpu10	3	shaped-width	reactive: idle	200	162.532	132.800	302.300	511.000	1491.300
+cpu10	3	shaped-width	reactive: one row changes	200	787.559	448.500	2526.500	5461.200	11554.400
+cpu10	3	shaped-width	reactive: all rows change	120	71397.132	67680.800	100657.000	147673.700	181021.900
+cpu10	3	main	plain: idle	200	1603.984	1464.800	2332.400	8302.600	11872.800
+cpu10	3	main	plain: one row changes	200	2065.395	1984.700	3005.200	4309.000	9385.000
+cpu10	3	main	plain: all rows change	120	86994.675	78326.500	131159.100	201983.800	235679.300
+cpu10	3	main	reactive: idle	200	139.920	97.700	191.200	1309.500	1599.400
+cpu10	3	main	reactive: one row changes	200	421.658	318.900	897.500	1756.300	2642.300
+cpu10	3	main	reactive: all rows change	120	82414.675	73585.000	132957.300	254471.300	368884.100
+cpu10	3	single-row-final	plain: idle	200	1399.626	1323.500	2149.200	3418.600	6064.600
+cpu10	3	single-row-final	plain: one row changes	200	2261.388	2070.200	4132.100	5475.600	6032.600
+cpu10	3	single-row-final	plain: all rows change	120	77193.470	68736.600	109258.900	169890.400	478681.800
+cpu10	3	single-row-final	reactive: idle	200	118.970	95.000	156.900	577.900	1776.000
+cpu10	3	single-row-final	reactive: one row changes	200	224.061	176.900	327.900	636.400	2130.700
+cpu10	3	single-row-final	reactive: all rows change	120	79941.673	74790.500	125526.700	156062.000	160119.600
+cpu10	4	shaped-width	plain: idle	200	1047.066	905.100	1514.500	2296.700	9495.100
+cpu10	4	shaped-width	plain: one row changes	200	1520.036	1271.800	2576.900	4134.800	4618.900
+cpu10	4	shaped-width	plain: all rows change	120	72705.339	68397.600	112375.500	124534.500	153379.200
+cpu10	4	shaped-width	reactive: idle	200	208.632	129.800	529.000	1387.100	2530.800
+cpu10	4	shaped-width	reactive: one row changes	200	560.177	370.800	1278.400	2957.300	9356.000
+cpu10	4	shaped-width	reactive: all rows change	120	74506.541	69829.900	119190.300	152913.000	178991.000
+cpu10	4	single-row-final	plain: idle	200	1139.698	997.500	1692.100	3313.600	6122.200
+cpu10	4	single-row-final	plain: one row changes	200	2651.165	2077.800	5814.400	10486.000	13058.500
+cpu10	4	single-row-final	plain: all rows change	120	75832.232	67762.400	131670.900	168157.000	192640.700
+cpu10	4	single-row-final	reactive: idle	200	93.864	87.900	113.000	147.800	476.900
+cpu10	4	single-row-final	reactive: one row changes	200	205.120	199.800	298.800	509.700	538.600
+cpu10	4	single-row-final	reactive: all rows change	120	76324.636	69205.000	125755.400	145498.000	152997.500
+cpu10	4	main	plain: idle	200	1388.595	1329.900	2138.700	2888.200	4166.100
+cpu10	4	main	plain: one row changes	200	1561.101	1253.400	2719.300	4555.100	5198.500
+cpu10	4	main	plain: all rows change	120	68208.687	58870.200	114962.500	156207.900	166289.800
+cpu10	4	main	reactive: idle	200	88.692	75.700	137.900	152.100	153.800
+cpu10	4	main	reactive: one row changes	200	221.118	198.300	331.100	355.100	1123.900
+cpu10	4	main	reactive: all rows change	120	56880.022	51613.700	81182.200	106277.900	122078.700
+cpu10	5	single-row-final	plain: idle	200	1132.791	954.200	1689.800	2358.400	6954.400
+cpu10	5	single-row-final	plain: one row changes	200	2277.002	1923.600	4668.900	5929.000	12541.600
+cpu10	5	single-row-final	plain: all rows change	120	63897.406	57435.400	100596.500	152528.900	157807.400
+cpu10	5	single-row-final	reactive: idle	200	115.417	113.100	137.300	245.200	366.600
+cpu10	5	single-row-final	reactive: one row changes	200	258.149	243.300	353.600	583.000	1875.100
+cpu10	5	single-row-final	reactive: all rows change	120	70084.067	61211.200	116582.400	163624.100	185534.900
+cpu10	5	main	plain: idle	200	1100.698	998.500	1620.900	3121.100	4003.700
+cpu10	5	main	plain: one row changes	200	1489.378	1304.100	2383.600	2995.500	3408.300
+cpu10	5	main	plain: all rows change	120	74893.927	67293.200	123866.700	183788.800	185146.800
+cpu10	5	main	reactive: idle	200	116.212	106.200	168.000	375.500	1235.200
+cpu10	5	main	reactive: one row changes	200	349.894	236.600	597.800	1565.800	6249.600
+cpu10	5	main	reactive: all rows change	120	89596.928	87338.000	136437.200	167680.500	167926.000
+cpu10	5	shaped-width	plain: idle	200	1993.017	1578.700	4663.700	11199.800	15811.000
+cpu10	5	shaped-width	plain: one row changes	200	2408.459	2063.900	4420.600	8669.300	17478.900
+cpu10	5	shaped-width	plain: all rows change	120	80251.768	72633.700	129599.800	149956.800	167517.800
+cpu10	5	shaped-width	reactive: idle	200	191.007	132.000	218.700	289.900	10164.900
+cpu10	5	shaped-width	reactive: one row changes	200	460.293	291.200	1087.500	3794.200	5232.400
+cpu10	5	shaped-width	reactive: all rows change	120	93911.592	85952.200	143905.600	181281.700	238522.600
+cpu10	6	single-row-final	plain: idle	200	2474.502	1847.100	5896.300	12176.900	24253.600
+cpu10	6	single-row-final	plain: one row changes	200	3668.838	2863.000	7954.100	9726.200	16785.800
+cpu10	6	single-row-final	plain: all rows change	120	96701.111	78725.800	203564.200	347860.500	512283.300
+cpu10	6	single-row-final	reactive: idle	200	173.943	124.500	427.900	967.600	1787.200
+cpu10	6	single-row-final	reactive: one row changes	200	386.623	286.200	858.900	2293.200	3543.400
+cpu10	6	single-row-final	reactive: all rows change	120	72285.599	66585.500	104764.100	134693.400	163081.000
+cpu10	6	shaped-width	plain: idle	200	1338.456	966.800	2366.000	5752.300	19109.600
+cpu10	6	shaped-width	plain: one row changes	200	2326.500	1927.000	5049.300	9766.000	14576.800
+cpu10	6	shaped-width	plain: all rows change	120	85709.550	73575.500	140847.600	239715.000	294613.100
+cpu10	6	shaped-width	reactive: idle	200	107.687	79.900	162.100	310.300	522.500
+cpu10	6	shaped-width	reactive: one row changes	200	462.903	302.100	1082.000	3120.400	5670.300
+cpu10	6	shaped-width	reactive: all rows change	120	66259.064	59434.300	110612.400	147974.900	170511.300
+cpu10	6	main	plain: idle	200	1065.010	907.500	1558.400	3168.100	5865.700
+cpu10	6	main	plain: one row changes	200	2030.317	1822.700	3279.100	5657.500	13088.900
+cpu10	6	main	plain: all rows change	120	69972.489	59230.200	107349.400	349010.900	366772.400
+cpu10	6	main	reactive: idle	200	99.181	78.900	144.700	225.400	610.500
+cpu10	6	main	reactive: one row changes	200	268.176	253.100	364.100	448.000	488.000
+cpu10	6	main	reactive: all rows change	120	55835.038	52232.200	78541.000	90251.600	99639.000
+windows-default	1	main	plain: idle	200	1045.803	1014.000	1344.600	1436.600	1559.600
+windows-default	1	main	plain: one row changes	200	1561.950	1418.000	2181.900	2544.800	2864.000
+windows-default	1	main	plain: all rows change	120	66760.209	63693.500	90498.200	103602.500	121738.900
+windows-default	1	main	reactive: idle	200	125.545	126.700	161.900	226.900	407.500
+windows-default	1	main	reactive: one row changes	200	336.511	297.400	564.200	747.200	1038.200
+windows-default	1	main	reactive: all rows change	120	55900.169	54027.100	72308.100	89555.400	106190.000
+windows-default	1	single-row-final	plain: idle	200	1361.170	1190.400	2028.000	5365.400	6067.600
+windows-default	1	single-row-final	plain: one row changes	200	2005.935	1935.900	2837.700	3674.500	6239.200
+windows-default	1	single-row-final	plain: all rows change	120	71026.690	69204.600	93805.800	101402.600	117413.000
+windows-default	1	single-row-final	reactive: idle	200	114.446	100.900	200.700	276.700	424.600
+windows-default	1	single-row-final	reactive: one row changes	200	220.765	201.600	339.300	647.600	978.100
+windows-default	1	single-row-final	reactive: all rows change	120	64992.646	62844.900	80651.800	90263.400	120451.700
+windows-default	2	single-row-final	plain: idle	200	1284.345	1117.700	1906.700	2630.300	4566.800
+windows-default	2	single-row-final	plain: one row changes	200	1405.613	1329.800	1949.800	2230.600	2276.900
+windows-default	2	single-row-final	plain: all rows change	120	58133.653	57253.100	69710.000	78444.200	85750.300
+windows-default	2	single-row-final	reactive: idle	200	81.824	72.000	114.300	248.700	397.800
+windows-default	2	single-row-final	reactive: one row changes	200	288.062	272.600	601.400	865.500	890.700
+windows-default	2	single-row-final	reactive: all rows change	120	56084.973	53699.200	71583.400	80277.100	86781.300
+windows-default	2	main	plain: idle	200	1372.716	1349.800	1905.900	2076.000	2141.000
+windows-default	2	main	plain: one row changes	200	2646.730	2463.900	3875.200	7443.700	11516.300
+windows-default	2	main	plain: all rows change	120	72548.261	71367.000	89130.400	93031.500	93745.300
+windows-default	2	main	reactive: idle	200	96.946	89.400	135.400	281.300	420.700
+windows-default	2	main	reactive: one row changes	200	315.181	272.200	429.900	649.700	902.000
+windows-default	2	main	reactive: all rows change	120	75087.978	71657.600	88824.500	152682.900	212265.500
+windows-default	3	main	plain: idle	200	1428.962	1397.300	2037.400	2495.400	2702.300
+windows-default	3	main	plain: one row changes	200	1722.546	1575.400	2573.900	3361.800	3823.500
+windows-default	3	main	plain: all rows change	120	78115.219	77287.900	96272.900	111984.400	119491.200
+windows-default	3	main	reactive: idle	200	122.370	110.000	184.800	291.000	323.300
+windows-default	3	main	reactive: one row changes	200	407.490	366.200	709.500	939.800	1256.400
+windows-default	3	main	reactive: all rows change	120	59789.796	59401.700	68710.200	74661.100	75079.500
+windows-default	3	single-row-final	plain: idle	200	1174.697	1049.600	1617.800	1788.900	1967.100
+windows-default	3	single-row-final	plain: one row changes	200	1411.012	1317.000	2034.600	2370.300	2928.200
+windows-default	3	single-row-final	plain: all rows change	120	56492.627	55996.900	63334.900	65310.400	65771.000
+windows-default	3	single-row-final	reactive: idle	200	97.473	90.900	119.000	129.100	140.300
+windows-default	3	single-row-final	reactive: one row changes	200	209.566	186.000	302.900	508.600	685.000
+windows-default	3	single-row-final	reactive: all rows change	120	53371.834	52449.700	61581.800	68369.900	80935.700
+windows-default	4	single-row-final	plain: idle	200	946.525	882.600	1333.500	1437.500	2121.200
+windows-default	4	single-row-final	plain: one row changes	200	1329.675	1278.900	1790.000	2681.600	3108.000
+windows-default	4	single-row-final	plain: all rows change	120	57760.543	55521.100	75958.600	95147.400	95987.700
+windows-default	4	single-row-final	reactive: idle	200	78.871	73.700	130.500	141.000	149.300
+windows-default	4	single-row-final	reactive: one row changes	200	192.681	197.900	224.400	276.400	333.000
+windows-default	4	single-row-final	reactive: all rows change	120	54030.843	49576.000	75825.600	105529.300	152956.600
+windows-default	4	main	plain: idle	200	1054.376	1012.700	1441.000	1563.200	1891.300
+windows-default	4	main	plain: one row changes	200	1354.743	1206.300	2044.200	2380.100	2524.500
+windows-default	4	main	plain: all rows change	120	65482.261	60277.700	93427.200	125547.600	134938.000
+windows-default	4	main	reactive: idle	200	89.383	78.700	142.700	171.800	215.800
+windows-default	4	main	reactive: one row changes	200	258.560	253.400	313.100	352.900	387.500
+windows-default	4	main	reactive: all rows change	120	59125.339	56957.600	75994.200	89098.700	95967.200
+windows-default	5	main	plain: idle	200	1132.963	1052.000	1476.100	1733.100	2024.300
+windows-default	5	main	plain: one row changes	200	1536.401	1441.600	2242.700	2505.600	2717.700
+windows-default	5	main	plain: all rows change	120	59803.145	58034.000	75196.500	84852.100	85864.600
+windows-default	5	main	reactive: idle	200	81.203	74.800	121.500	153.400	165.400
+windows-default	5	main	reactive: one row changes	200	300.460	225.200	646.400	800.600	884.000
+windows-default	5	main	reactive: all rows change	120	70467.437	71178.100	85880.500	103846.100	175980.900
+windows-default	5	single-row-final	plain: idle	200	1009.069	1002.300	1317.200	1530.200	1913.500
+windows-default	5	single-row-final	plain: one row changes	200	2046.244	1932.800	3410.200	4899.000	6070.300
+windows-default	5	single-row-final	plain: all rows change	120	56401.074	55497.100	66624.300	71109.100	82545.600
+windows-default	5	single-row-final	reactive: idle	200	93.244	90.700	112.700	117.600	135.900
+windows-default	5	single-row-final	reactive: one row changes	200	189.032	175.400	251.600	280.800	340.800
+windows-default	5	single-row-final	reactive: all rows change	120	57582.589	53216.400	85726.900	103905.000	117095.400
+windows-default	6	single-row-final	plain: idle	200	1243.422	1117.900	1845.900	2044.600	2930.400
+windows-default	6	single-row-final	plain: one row changes	200	1355.502	1285.100	1896.200	2744.400	3670.700
+windows-default	6	single-row-final	plain: all rows change	120	56447.804	53444.500	74143.300	95998.400	126540.700
+windows-default	6	single-row-final	reactive: idle	200	123.400	109.900	206.200	351.000	417.200
+windows-default	6	single-row-final	reactive: one row changes	200	317.151	245.500	762.800	1257.100	1468.400
+windows-default	6	single-row-final	reactive: all rows change	120	66402.337	64367.500	90419.000	107092.700	111369.600
+windows-default	6	main	plain: idle	200	1081.650	1030.900	1409.900	1550.200	1829.800
+windows-default	6	main	plain: one row changes	200	1490.574	1376.300	2058.000	2727.100	4178.600
+windows-default	6	main	plain: all rows change	120	56022.396	55161.500	67423.700	76530.000	77787.700
+windows-default	6	main	reactive: idle	200	107.053	97.300	151.100	213.200	281.600
+windows-default	6	main	reactive: one row changes	200	297.768	260.900	395.500	740.200	819.900
+windows-default	6	main	reactive: all rows change	120	64527.726	60632.800	89895.800	133281.000	140029.700

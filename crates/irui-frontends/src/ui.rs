@@ -540,9 +540,7 @@ struct RegionExtras {
 #[derive(Default)]
 struct RegionCache {
     nodes: Vec<Node>,
-    root_hash: u64,
-    root_own_hash: u64,
-    subtree_size: u32,
+    lazy_root: Option<Node>,
     cached_local_rects: Vec<Rect>,
     local_bounds: Rect,
     cached_layout_size: (u32, u32),
@@ -596,7 +594,8 @@ enum PrevRects<'a> {
     Map(&'a FastMap<NodeId, Rect>),
     Lazy {
         cell: &'a std::cell::OnceCell<FastMap<NodeId, Rect>>,
-        meta: &'a [FrameMeta],
+        nodes: &'a [Node],
+        rects: &'a [Rect],
         extra: &'a [(NodeId, Rect)],
         linear_probes: std::cell::Cell<u8>,
     },
@@ -609,22 +608,27 @@ impl PrevRects<'_> {
             Self::Map(m) => m.get(&id).copied(),
             Self::Lazy {
                 cell,
-                meta,
+                nodes,
+                rects,
                 extra,
                 linear_probes,
             } => {
-                let found = if meta.is_empty() {
+                let found = if rects.is_empty() {
                     None
                 } else if let Some(map) = cell.get() {
                     map.get(&id).copied()
-                } else if meta.len() <= 24 || (meta.len() <= 256 && linear_probes.get() < 4) {
+                } else if rects.len() <= 24 || (rects.len() <= 256 && linear_probes.get() < 4) {
                     linear_probes.set(linear_probes.get().saturating_add(1));
-                    meta.iter().rev().find(|m| m.id == id).map(|m| m.rect)
+                    nodes
+                        .iter()
+                        .zip(*rects)
+                        .rev()
+                        .find_map(|(node, &rect)| (node.id == id).then_some(rect))
                 } else {
                     cell.get_or_init(|| {
-                        let mut m = FastMap::with_capacity_and_hasher(meta.len(), BuildFastHasher);
-                        for e in *meta {
-                            m.insert(e.id, e.rect);
+                        let mut m = FastMap::with_capacity_and_hasher(rects.len(), BuildFastHasher);
+                        for (node, &rect) in nodes.iter().zip(*rects) {
+                            m.insert(node.id, rect);
                         }
                         m
                     })
@@ -1557,9 +1561,7 @@ impl<'a, M> Ui<'a, M> {
                     });
                     let rects_ok = e.has_cache
                         && e.cache.as_deref().is_some_and(|c| {
-                            c.root_hash != 0
-                                && !c.nodes.is_empty()
-                                && c.cached_local_rects.len() == c.nodes.len()
+                            c.lazy_root.is_some() && c.cached_local_rects.len() == c.nodes.len()
                         });
                     let lazy = self.allow_lazy_memo
                         && self.region_depth == 0
@@ -1716,13 +1718,9 @@ impl<'a, M> Ui<'a, M> {
         // Top-level contiguous regions defer node/rect cloning until their first
         // cache hit, avoiding double-hashing and wasted clones when every row churns.
         let defer_capture = is_top_level && contiguous && irui_layout::USES_BUILT_IN_LAYOUT;
-        let (root_hash, root_own_hash, subtree_size) = if defer_capture {
-            (0, 0, node_len as u32)
-        } else {
-            let rh = hash_subtree(self.arena, self.styles, idx);
-            let r = self.arena.get(idx);
-            (rh, r.own_hash, r.subtree_size)
-        };
+        if !defer_capture {
+            hash_subtree(self.arena, self.styles, idx);
+        }
         let has_focusables = fs < self.focusables.len();
         let has_passive = pfs < self.ext.passive_focusables.len();
         let has_bindings = bs < self.bindings.len();
@@ -1811,9 +1809,7 @@ impl<'a, M> Ui<'a, M> {
                     } else {
                         c.nodes = capture_subtree(self.arena, idx);
                     }
-                    c.root_hash = root_hash;
-                    c.root_own_hash = root_own_hash;
-                    c.subtree_size = subtree_size;
+                    c.lazy_root = c.nodes.first().and_then(lazy_region_root);
                     c.cached_local_rects.clear();
                     c.cached_layout_size = (0, 0);
                     c.cached_scene_size = (0, 0);
@@ -1837,10 +1833,8 @@ impl<'a, M> Ui<'a, M> {
                         capture_subtree(self.arena, idx)
                     };
                     Some(Box::new(RegionCache {
+                        lazy_root: nodes.first().and_then(lazy_region_root),
                         nodes,
-                        root_hash,
-                        root_own_hash,
-                        subtree_size,
                         ..Default::default()
                     }))
                 };
@@ -1926,9 +1920,7 @@ impl<'a, M> Ui<'a, M> {
             .cache
             .get_or_insert_with(|| Box::new(RegionCache::default()));
         copy_region_template(&mut c.nodes, slice, c_idx);
-        c.root_hash = slice[0].hash;
-        c.root_own_hash = slice[0].own_hash;
-        c.subtree_size = slice[0].subtree_size;
+        c.lazy_root = lazy_region_root(&slice[0]);
         c.cached_scene_size = (0, 0);
         if c_idx + c_len <= self.prev_arena_rects.len() {
             let origin = self.prev_arena_rects[c_idx];
@@ -2064,19 +2056,7 @@ impl<'a, M> Ui<'a, M> {
     fn replay_region_lazy(&mut self, slot: usize) {
         let e = &self.memo.entries[slot];
         let c = e.cache.as_deref().unwrap();
-        let r0 = &c.nodes[0];
-        let mut node = Node::new(r0.id, r0.kind);
-        node.text = r0.text;
-        node.value = r0.value;
-        node.checked = r0.checked;
-        node.set_disabled(r0.is_disabled());
-        node.set_keyboard_button(r0.is_keyboard_button());
-        node.style = r0.style;
-        node.hash = c.root_hash;
-        node.own_hash = c.root_own_hash;
-        node.custom_hash = r0.custom_hash;
-        node.subtree_size = c.subtree_size;
-        let idx = self.arena.alloc(node);
+        let idx = self.arena.alloc(c.lazy_root.as_ref().unwrap().clone());
         irui_core::tree::link_child(
             self.arena,
             self.styles,
@@ -2980,7 +2960,6 @@ struct AppInner {
     interner: Interner,
     text_cache: TextCache,
     layout_cache: LayoutCache,
-    prev_meta: Vec<FrameMeta>,
     prev_rects: Vec<Rect>,
     prev_order: Vec<u32>,
     prev_contiguous: Vec<u8>,
@@ -3004,6 +2983,7 @@ struct AppInner {
     prev_rects_cell: std::cell::OnceCell<FastMap<NodeId, Rect>>,
     last_had_motion: bool,
     scene: Vec<DisplayItem>,
+    previous_scene: Vec<DisplayItem>,
     customs: WidgetRegistry,
     access_info: FastMap<NodeId, AccessInfo>,
     hit_index: FlatSpatialIndex,
@@ -3077,7 +3057,8 @@ impl AppInner {
     fn rect_of_id(&self, id: NodeId) -> Option<Rect> {
         if let Some(r) = (PrevRects::Lazy {
             cell: &self.prev_rects_cell,
-            meta: &self.prev_meta,
+            nodes: self.prev_nodes(),
+            rects: &self.prev_rects,
             extra: &[],
             linear_probes: std::cell::Cell::new(0),
         })
@@ -3153,7 +3134,6 @@ impl AppInner {
         self.prev_arena.reset();
         self.arena_holds_prev = false;
         self.prev_arena_epoch = self.prev_arena_epoch.wrapping_add(1).max(1);
-        self.prev_meta.clear();
         self.prev_rects.clear();
         self.prev_order.clear();
         self.prev_contiguous.clear();
@@ -3199,6 +3179,42 @@ fn clip_commands(scene: &[DisplayItem]) -> impl Iterator<Item = (usize, Option<R
             DisplayItem::PopClip => Some((index, None)),
             _ => None,
         })
+}
+
+fn add_clip_damage(
+    previous: &[DisplayItem],
+    current: &[DisplayItem],
+    viewport: Rect,
+    damage: &mut Damage,
+) {
+    let mut previous_clips = clip_commands(previous);
+    let mut depth = 0usize;
+    let mut outer_clip = None;
+    for (index, clip) in clip_commands(current) {
+        if previous_clips.next() != Some((index, clip)) {
+            damage.add(viewport);
+            return;
+        }
+        if let Some(rect) = clip {
+            if depth == 0 {
+                outer_clip = Some((index + 1, rect));
+            }
+            depth += 1;
+        } else {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                if let Some((start, rect)) = outer_clip.take() {
+                    // Matching clip positions alone say nothing about overflow from changed items.
+                    if previous[start..index] != current[start..index] {
+                        damage.add(rect.intersect(viewport));
+                    }
+                }
+            }
+        }
+    }
+    if previous_clips.next().is_some() || outer_clip.is_some() {
+        damage.add(viewport);
+    }
 }
 
 impl<P: Program> App<P> {
@@ -3878,7 +3894,8 @@ impl<P: Program> App<P> {
                 &mut d.interner,
                 PrevRects::Lazy {
                     cell: &d.prev_rects_cell,
-                    meta: &d.prev_meta,
+                    nodes: d.prev_arena.as_slice(),
+                    rects: &d.prev_rects,
                     extra: &d.lazy_prev_rects,
                     linear_probes: std::cell::Cell::new(0),
                 },
@@ -4127,7 +4144,7 @@ impl<P: Program> App<P> {
         }
 
         let mut damage = diff_flat(
-            &d.prev_meta,
+            &d.prev_rects,
             d.prev_arena.as_slice(),
             d.arena.as_slice(),
             &d.cur_rects,
@@ -4219,11 +4236,9 @@ impl<P: Program> App<P> {
         } else {
             damage.bounds()
         };
-        let previous_clips: Vec<_> = if d.cpu_render && !identical {
-            clip_commands(&d.scene).collect()
-        } else {
-            Vec::new()
-        };
+        if d.cpu_render && !identical {
+            std::mem::swap(&mut d.scene, &mut d.previous_scene);
+        }
         d.scene.clear();
         let scene_gen = d.scene_gen;
         let hover = input.mouse;
@@ -4368,23 +4383,7 @@ impl<P: Program> App<P> {
         );
         if d.cpu_render {
             if !identical {
-                // Stable clip commands bound overflow on both frames. A changed command
-                // can expose previously clipped paint outside either old layout bound.
-                if clip_commands(&d.scene).eq(previous_clips.iter().copied()) {
-                    let mut depth = 0usize;
-                    for (_, clip) in previous_clips {
-                        if let Some(rect) = clip {
-                            if depth == 0 {
-                                damage.add(rect.intersect(vp_rect));
-                            }
-                            depth += 1;
-                        } else {
-                            depth = depth.saturating_sub(1);
-                        }
-                    }
-                } else {
-                    damage.add(vp_rect);
-                }
+                add_clip_damage(&d.previous_scene, &d.scene, vp_rect, &mut damage);
             }
             d.next_shadows.extend(
                 d.scene
@@ -4476,15 +4475,6 @@ impl<P: Program> App<P> {
         std::mem::swap(&mut d.prev_contiguous, &mut d.cur_contiguous);
         std::mem::swap(&mut d.prev_measured, &mut d.cur_measured);
         std::mem::swap(&mut d.prev_lazy, &mut d.cur_lazy);
-        d.prev_meta.clear();
-        d.prev_meta.reserve(n_nodes);
-        for (n, &rect) in d.arena.as_slice().iter().zip(&d.prev_rects) {
-            d.prev_meta.push(FrameMeta {
-                id: n.id,
-                own_hash: n.own_hash,
-                rect,
-            });
-        }
         d.arena_holds_prev = true;
         d.last_had_motion = has_motion;
         d.retained_cell.take();
@@ -5144,6 +5134,24 @@ fn line_range(text: &str, at: usize) -> std::ops::Range<usize> {
     start..end
 }
 
+fn lazy_region_root(root: &Node) -> Option<Node> {
+    if root.hash == 0 {
+        return None;
+    }
+    let mut node = Node::new(root.id, root.kind);
+    node.text = root.text;
+    node.value = root.value;
+    node.checked = root.checked;
+    node.set_disabled(root.is_disabled());
+    node.set_keyboard_button(root.is_keyboard_button());
+    node.style = root.style;
+    node.hash = root.hash;
+    node.own_hash = root.own_hash;
+    node.custom_hash = root.custom_hash;
+    node.subtree_size = root.subtree_size;
+    Some(node)
+}
+
 fn copy_region_template(template: &mut Vec<Node>, source: &[Node], start: usize) {
     template.clear();
     template.reserve(source.len());
@@ -5175,9 +5183,7 @@ fn materialize_built_regions(d: &mut AppInner, has_rects: bool) {
             .cache
             .get_or_insert_with(|| Box::new(RegionCache::default()));
         copy_region_template(&mut c.nodes, slice, idx);
-        c.root_hash = slice[0].hash;
-        c.root_own_hash = slice[0].own_hash;
-        c.subtree_size = slice[0].subtree_size;
+        c.lazy_root = lazy_region_root(&slice[0]);
         c.cached_scene_size = (0, 0);
         if has_rects && idx + len <= d.cur_rects.len() {
             let origin = d.cur_rects[idx];

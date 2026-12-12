@@ -1,0 +1,73 @@
+case	trial	build	workload	frames	mean_us	p50_us	p95_us	p99_us	max_us
+reactive	1	main	plain: idle	200	903.198	870.600	1175.900	1311.400	1320.900
+reactive	1	main	plain: one row changes	200	1214.649	1135.100	1472.800	1783.100	2474.000
+reactive	1	main	plain: all rows change	120	48455.663	46864.500	56497.500	65805.700	67995.600
+reactive	1	main	reactive: idle	200	75.044	74.100	82.800	86.400	105.800
+reactive	1	main	reactive: one row changes	200	201.976	194.300	226.600	328.300	552.800
+reactive	1	main	reactive: all rows change	120	47410.872	46926.900	50684.700	55941.600	57066.900
+reactive	1	shaped-width	plain: idle	200	917.639	874.200	1243.100	1320.200	1647.300
+reactive	1	shaped-width	plain: one row changes	200	1168.558	1121.500	1558.000	1736.000	1788.100
+reactive	1	shaped-width	plain: all rows change	120	48219.253	47442.800	52520.700	54767.500	54940.600
+reactive	1	shaped-width	reactive: idle	200	77.060	73.900	85.300	123.900	135.300
+reactive	1	shaped-width	reactive: one row changes	200	212.569	195.200	300.200	443.800	547.700
+reactive	1	shaped-width	reactive: all rows change	120	45325.250	44900.800	49732.200	51494.300	51674.700
+reactive	2	shaped-width	plain: idle	200	956.357	900.900	1192.400	1346.900	1402.600
+reactive	2	shaped-width	plain: one row changes	200	1218.812	1135.800	1526.300	1747.000	1781.200
+reactive	2	shaped-width	plain: all rows change	120	46893.481	46402.500	50789.900	54033.800	54462.300
+reactive	2	shaped-width	reactive: idle	200	75.918	74.900	82.300	90.000	97.800
+reactive	2	shaped-width	reactive: one row changes	200	202.874	193.200	252.700	315.800	381.500
+reactive	2	shaped-width	reactive: all rows change	120	45325.490	44952.000	49803.300	51951.600	52137.100
+reactive	2	main	plain: idle	200	892.787	869.400	993.500	1197.100	1298.800
+reactive	2	main	plain: one row changes	200	1213.782	1134.900	1659.600	1952.100	2922.600
+reactive	2	main	plain: all rows change	120	48412.279	47140.000	56570.600	61954.900	63464.200
+reactive	2	main	reactive: idle	200	84.585	74.500	114.000	135.800	144.600
+reactive	2	main	reactive: one row changes	200	265.555	251.700	347.700	385.400	408.800
+reactive	2	main	reactive: all rows change	120	48655.794	47759.300	53563.500	56772.900	72938.300
+reactive	3	shaped-width	plain: idle	200	889.337	868.300	997.500	1299.500	1323.300
+reactive	3	shaped-width	plain: one row changes	200	1170.345	1126.700	1353.500	1911.100	2087.100
+reactive	3	shaped-width	plain: all rows change	120	47472.692	47031.300	51466.000	54941.700	56981.100
+reactive	3	shaped-width	reactive: idle	200	76.753	74.000	83.000	130.700	249.400
+reactive	3	shaped-width	reactive: one row changes	200	200.729	192.900	236.400	291.900	471.900
+reactive	3	shaped-width	reactive: all rows change	120	45292.378	44991.700	48900.600	50183.600	52895.400
+reactive	3	main	plain: idle	200	897.116	869.400	1045.800	1299.300	1396.300
+reactive	3	main	plain: one row changes	200	1181.664	1128.000	1538.100	1793.700	1884.100
+reactive	3	main	plain: all rows change	120	48897.448	48367.700	53115.700	56761.000	56954.500
+reactive	3	main	reactive: idle	200	82.116	74.900	114.100	121.000	141.700
+reactive	3	main	reactive: one row changes	200	226.480	197.800	293.200	460.200	640.500
+reactive	3	main	reactive: all rows change	120	48633.195	48066.200	53554.400	55078.200	57514.100
+reactive	4	main	plain: idle	200	932.508	876.500	1239.800	1311.200	1325.400
+reactive	4	main	plain: one row changes	200	1228.434	1145.000	1499.800	1856.000	2363.900
+reactive	4	main	plain: all rows change	120	48982.912	47699.700	55272.000	73786.100	74149.300
+reactive	4	main	reactive: idle	200	79.668	77.300	95.700	107.300	115.800
+reactive	4	main	reactive: one row changes	200	202.659	194.300	247.700	310.900	438.600
+reactive	4	main	reactive: all rows change	120	48135.821	47001.400	53478.300	57529.900	60468.500
+reactive	4	shaped-width	plain: idle	200	930.684	874.800	1316.100	1406.700	1561.400
+reactive	4	shaped-width	plain: one row changes	200	1265.796	1156.600	1713.300	2304.400	2636.900
+reactive	4	shaped-width	plain: all rows change	120	47526.344	46753.300	52196.500	54711.800	58290.200
+reactive	4	shaped-width	reactive: idle	200	77.932	76.800	84.800	98.900	110.200
+reactive	4	shaped-width	reactive: one row changes	200	203.397	192.800	301.700	308.700	336.100
+reactive	4	shaped-width	reactive: all rows change	120	46211.607	45086.500	51927.200	59436.000	63522.800
+reactive	5	shaped-width	plain: idle	200	920.425	893.000	1048.800	1300.500	1369.300
+reactive	5	shaped-width	plain: one row changes	200	1196.852	1139.900	1372.000	1600.800	1944.400
+reactive	5	shaped-width	plain: all rows change	120	47443.825	45960.200	52720.000	72831.800	98056.100
+reactive	5	shaped-width	reactive: idle	200	77.807	74.400	93.500	120.200	130.500
+reactive	5	shaped-width	reactive: one row changes	200	199.827	194.400	228.600	265.100	283.800
+reactive	5	shaped-width	reactive: all rows change	120	46089.406	45378.300	50838.700	54048.000	58313.600
+reactive	5	main	plain: idle	200	878.074	867.900	919.700	1147.900	1179.300
+reactive	5	main	plain: one row changes	200	1181.152	1124.700	1546.000	1857.900	1946.300
+reactive	5	main	plain: all rows change	120	49676.273	49012.700	53856.300	56304.100	56882.700
+reactive	5	main	reactive: idle	200	83.518	74.500	114.800	125.600	129.800
+reactive	5	main	reactive: one row changes	200	198.272	193.800	214.300	244.900	286.900
+reactive	5	main	reactive: all rows change	120	47309.741	46992.700	51151.300	53454.100	54062.700
+reactive	6	main	plain: idle	200	902.554	872.000	1033.200	1296.500	1336.600
+reactive	6	main	plain: one row changes	200	1185.561	1124.500	1568.900	1811.000	1955.200
+reactive	6	main	plain: all rows change	120	46729.595	46172.800	52162.700	54819.000	62087.100
+reactive	6	main	reactive: idle	200	82.521	74.600	113.400	122.300	127.900
+reactive	6	main	reactive: one row changes	200	202.117	194.800	228.400	308.000	353.500
+reactive	6	main	reactive: all rows change	120	48967.348	48161.500	54543.900	55565.500	56865.900
+reactive	6	shaped-width	plain: idle	200	926.118	877.500	1083.600	1198.700	1260.700
+reactive	6	shaped-width	plain: one row changes	200	1264.985	1205.300	1639.200	1856.600	1979.200
+reactive	6	shaped-width	plain: all rows change	120	47748.245	47058.300	52448.400	56137.200	56879.900
+reactive	6	shaped-width	reactive: idle	200	94.419	94.900	119.200	147.300	173.900
+reactive	6	shaped-width	reactive: one row changes	200	225.042	196.200	379.000	506.100	725.100
+reactive	6	shaped-width	reactive: all rows change	120	47571.678	46629.400	54175.100	58645.100	59566.600
